@@ -1,11 +1,11 @@
-//! The SCORE editor as a desktop app: the web app (`web/dist`) in the
+//! Keaton as a desktop app: the web app (`web/dist`) in the
 //! system's web view (WKWebView on macOS), with a native menu bar, file
 //! dialogs, files read and written where they are, files opened from the
 //! Finder or dropped on the window (several at once: the pages of a score,
 //! each a file of its own), and a question before unsaved changes are lost. The page finds these through `window.__TAURI__`
 //! (`web/src/desktop.ts`). AI assistants reach the open score through an MCP
 //! endpoint ([`mcp`]), or the executable run with `--mcp-stdio` ([`stdio`]).
-//! WinScore opens `.mus` files ([`default_app`]).
+//! Keaton opens `.mus` files ([`default_app`]).
 
 pub mod default_app;
 pub mod mcp;
@@ -145,7 +145,7 @@ async fn confirm(app: AppHandle, message: String, ok: String) -> bool {
     let mut dialog = app
         .dialog()
         .message(message)
-        .title("WinScore")
+        .title("Keaton")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(ok, "Cancel".into()));
     if let Some(window) = app.get_webview_window(MAIN) {
@@ -173,12 +173,12 @@ fn page_ready(closing: tauri::State<'_, Closing>, mcp: tauri::State<'_, mcp::Mcp
     mcp.page_ready();
 }
 
-/// Makes WinScore the app that opens .mus files; what happened, in words.
+/// Makes Keaton the app that opens .mus files; what happened, in words.
 #[tauri::command]
 fn make_default(app: AppHandle) -> Result<String, String> {
     default_app::set_default(&app.config().identifier)?;
     settings::update(&app, |s| s.default_app_set = true);
-    Ok("WinScore now opens .mus files".into())
+    Ok("Keaton now opens .mus files".into())
 }
 
 /// The page agreed to close: the app quits.
@@ -211,18 +211,18 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, text: &str, keys: Option<&str>| MenuItem::with_id(app, id, text, true, keys);
     let separator = || PredefinedMenuItem::separator(app);
     let about = AboutMetadata {
-        name: Some("WinScore".into()),
-        comments: Some("An editor for scores in Leland Smith's SCORE format".into()),
+        name: Some("Keaton".into()),
+        comments: Some("A graphical music editor, built on Leland Smith's SCORE".into()),
         ..Default::default()
     };
     let app_menu = Submenu::with_items(
         app,
-        "WinScore",
+        "Keaton",
         true,
         &[
-            &PredefinedMenuItem::about(app, Some("About WinScore"), Some(about))?,
+            &PredefinedMenuItem::about(app, Some("About Keaton"), Some(about))?,
             &separator()?,
-            &item("default-app", "Open .mus Files with WinScore", None)?,
+            &item("default-app", "Open .mus Files with Keaton", None)?,
             &separator()?,
             &PredefinedMenuItem::services(app, None)?,
             &separator()?,
@@ -231,7 +231,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::show_all(app, None)?,
             &separator()?,
             // The app's own Quit: the system's ends the app before the page can ask about unsaved changes.
-            &item("quit", "Quit WinScore", Some("CmdOrCtrl+Q"))?,
+            &item("quit", "Quit Keaton", Some("CmdOrCtrl+Q"))?,
         ],
     )?;
     let file = Submenu::with_items(

@@ -1,32 +1,27 @@
-# SCORE editor
+# Keaton
 
-An editor for scores in the file format of Leland Smith's music engraving program SCORE and its Windows version WinScore: a Rust library that reads, renders, edits and writes `.mus` files, and a graphical editor built on it (Rust via WebAssembly), in the browser at https://pfefferniels.github.io/winscore/ and as a Mac app (`desktop/README.md`). Items are put on the page with the mouse, in insertion modes chosen by key (N a note, S a slur, T a text …), and every parameter is set in the side panel. A score of several pages, a `.mus` file for each (SONATA01.MUS, SONATA02.MUS …), opens and saves together: the pages have tabs in the bar at the top, F2 and F3 go to the previous and next one, and items copied on one page paste onto another. The Mac app opens `.mus` files from the Finder, and AI assistants such as Claude Code can read and edit the open score through its MCP server.
+A graphical music editor: like a vector graphics editor, but specialised in music. Notes, beams, slurs, lines, symbols and text are put on the page with the mouse and a few keys, every parameter of an item is at hand in the side panel, and nothing moves unless you ask it to. This suits notations that the usual notation programs make hard, such as the less common ones in contemporary music.
+
+Keaton is built on SCORE, Leland Smith's music engraving program. It reads and writes SCORE's `.mus` files, places and draws items as SCORE does, with SCORE's own symbol libraries, and its commands follow those of SCORE and its Windows version, WinScore. It runs in the browser at https://pfefferniels.github.io/keaton/ and as a Mac app (`desktop/README.md`), where AI assistants such as Claude Code can also read and edit the open score.
 
 ![The editor at work: a piece of clusters, typeset from an empty page with the mouse and the keys](docs/demo.gif)
 
-The editor at work, a little faster than life: no. 8 of the pieces for the palms in Kurtág's Játékok, first the print, then the piece typeset from an empty page with the mouse and the keys (`web/scripts/demo.mjs` records it, see `web/README.md`).
+The editor at work, a little faster than life: no. 8 of the pieces for the palms in Kurtág's Játékok, first the print, then the piece typeset from an empty page with the mouse and the keys (`web/scripts/demo.mjs` records it).
 
-## Layout
+The name comes from the [Keaton Music Typewriter](https://musicprintinghistory.org/keaton-music-typewriter/), patented by Robert H. Keaton in 1936 and 1953. It typed each symbol wherever its needle pointed on the staff paper.
 
-| Path | Contents |
-|---|---|
-| `rust/crates/score-format` | `.mus` read/write, `.DRW` symbol libraries, `.FMT` font metrics |
-| `rust/crates/score-render` | items to display lists and SVG |
-| `rust/crates/score-input` | the music input language (`IN`), converted to items |
-| `rust/crates/score-layout` | layout commands: line up (`LI`), justify (`J`), both (`LJ`, `LJA`) |
-| `rust/crates/score-edit` | editing model: item ids, selection, undo, edit commands |
-| `rust/crates/score-web` | the WebAssembly API the browser app uses |
-| `rust/crates/score-cli` | `score-cli render in.mus -o out.svg`, `score-cli dump in.mus` |
-| `web/` | the editor, a web app (`web/README.md`) |
-| `desktop/` | the editor as a desktop app for macOS, built with Tauri (`desktop/README.md`) |
-| `assets/` | symbol libraries, font metrics and sample scores from the WinScore 5.01 package (`assets/README.md`) |
-| `docs/` | the demo above, as an animated image |
-
-## Build and test
+## Build
 
 ```sh
 cd rust && cargo test --workspace
 cd web && npm install && npm run dev
 ```
 
-`.github/workflows/web.yml` runs the Rust tests, the web build and its smoke test on every push and deploys `main` to GitHub Pages. `.github/workflows/mac.yml` builds the Mac app's disk image on every push (the run's artifact **WinScore-macOS**) and attaches it to a release for a tag `v…`.
+`rust/` holds the library that reads, renders, lays out and edits `.mus` files. `web/` is the editor (`web/README.md`), and `desktop/` is the same editor as a Mac app (`desktop/README.md`).
+
+## Credits
+
+- **SCORE** and **WinScore** are by Leland Smith (1925–2013). The symbol libraries, font metrics and sample scores in `assets/` come from the WinScore 5.01 package and SCORE 4 for DOS, both kept at the Internet Archive ([winscore-5.01](https://archive.org/details/winscore-5.01), [score_202308](https://archive.org/details/score_202308); `assets/README.md`). The editing commands follow Smith's WinScore help, and the renderer places items by the formulas of WinScore's engine.
+- **Fonts**: TeX Gyre (GUST e-foundry) and URW base35 (URW++, released by Artifex) stand in for SCORE's PostScript fonts (`web/fonts/README.md`, which also has their licences).
+- **Demo**: György Kurtág, *Játékok*.
+- Built with Rust, [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen), [Vite](https://vite.dev) and [Tauri](https://tauri.app).

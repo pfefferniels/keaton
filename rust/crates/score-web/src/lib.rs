@@ -1,4 +1,4 @@
-//! WebAssembly API of the SCORE editor.
+//! WebAssembly API of Keaton.
 //!
 //! The browser shell opens `.mus` bytes as a [`Score`], asks it for the
 //! rendered page as an [`EncodedList`] (layout documented in [`encode`]),

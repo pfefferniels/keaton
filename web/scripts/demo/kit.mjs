@@ -308,7 +308,7 @@ export async function open({ out, fast = false, shots = null, stop = null }) {
   /** What the score holds, through the tools the app offers assistants (it does not show on the screen). */
   let rpc = 0;
   async function tool(name, input = {}) {
-    const answer = await page.evaluate((m) => window.winscore.mcp(m), { jsonrpc: '2.0', id: ++rpc, method: 'tools/call', params: { name, arguments: input } });
+    const answer = await page.evaluate((m) => window.keaton.mcp(m), { jsonrpc: '2.0', id: ++rpc, method: 'tools/call', params: { name, arguments: input } });
     const text = answer?.result?.content?.find((c) => c.type === 'text')?.text;
     if (answer?.error || answer?.result?.isError) throw new Error(text ?? JSON.stringify(answer?.error));
     return JSON.parse(text);

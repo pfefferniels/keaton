@@ -150,7 +150,7 @@ const ui = {
   message: $<HTMLSpanElement>('message'),
 };
 
-const PANEL_KEY = 'winscore.panel';
+const PANEL_KEY = 'keaton.panel';
 /** The width below which the stylesheet lays the app out for a phone: the panel goes under the page. */
 const NARROW = '(max-width: 640px)';
 /** A touch screen. */
@@ -351,7 +351,7 @@ function refreshStatus() {
   const name = page?.fileName ?? '';
   const modified = page?.modified ?? false;
   const of = state.pages.length > 1 ? ` (page ${state.current + 1} of ${state.pages.length})` : '';
-  const title = open ? `${name}${of}${modified ? ' — Edited' : ''}` : 'WinScore';
+  const title = open ? `${name}${of}${modified ? ' — Edited' : ''}` : 'Keaton';
   if (desktop && title !== shownTitle) desktop.setTitle(title);
   shownTitle = title;
   ui.doc.hidden = !open;
@@ -1757,7 +1757,7 @@ const mcpHost: McpHost = {
 /** Whether assistants may run scripts in the page (run_script): the desktop app's setting, else allowed (tests). */
 let scriptsAllowed = true;
 
-/** Answers MCP messages: the desktop app's clients, and tests through `window.winscore.mcp`. */
+/** Answers MCP messages: the desktop app's clients, and tests through `window.keaton.mcp`. */
 const mcp = createMcpServer(mcpHost);
 
 /** The MCP dialog: whether assistants may control the window, and how to connect them. */
@@ -1773,8 +1773,8 @@ async function showMcp(app: NonNullable<typeof desktop>) {
       ? `Not available: ${status.error}`
       : status.enabled
         ? `Listening at ${status.url}`
-        : 'Off: assistants cannot reach WinScore.';
-    dialog.querySelector<HTMLInputElement>('#mcp-http')!.value = `claude mcp add --transport http --scope user winscore ${status.url}`;
+        : 'Off: assistants cannot reach Keaton.';
+    dialog.querySelector<HTMLInputElement>('#mcp-http')!.value = `claude mcp add --transport http --scope user keaton ${status.url}`;
     dialog.querySelector<HTMLInputElement>('#mcp-stdio')!.value = `"${status.executable}" --mcp-stdio`;
   };
   fill(await app.mcpStatus());
@@ -1813,7 +1813,7 @@ async function takeOpened() {
 
 /** The menu bar's commands, files opened from outside and closing, in the desktop app. */
 function bindDesktop(app: NonNullable<typeof desktop>) {
-  document.title = 'WinScore';
+  document.title = 'Keaton';
   const zoom = (step: 1 | -1) => state.score && view.setZoom(stepZoom(view.zoom, step));
   const commands: Record<string, () => void> = {
     new: () => void newScore(),
@@ -1879,7 +1879,7 @@ async function main() {
   refreshStatus();
   renderSelection(ui.item, [], handlers, false);
   // For tests and the browser's console: items selected by number, as the panel numbers them.
-  Object.assign(window, { winscore: { select: (items: number[]) => select(items, true), mcp: (message: unknown) => mcp.handle(message) } });
+  Object.assign(window, { keaton: { select: (items: number[]) => select(items, true), mcp: (message: unknown) => mcp.handle(message) } });
   await applyQuery();
   started = true;
   await takeOpened();

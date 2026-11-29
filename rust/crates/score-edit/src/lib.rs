@@ -1,4 +1,4 @@
-//! Editing model of the SCORE editor.
+//! Editing model of Keaton.
 //!
 //! An [`Editor`] holds an open `.mus` file. Every item gets an [`ItemId`]
 //! that stays valid while items before it come and go; the renderer's

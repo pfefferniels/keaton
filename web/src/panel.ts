@@ -279,7 +279,7 @@ function sections(members: Member[], handlers: PanelHandlers): HTMLElement[] {
   });
 }
 
-const ALL_PARAMS_KEY = 'winscore.allParams';
+const ALL_PARAMS_KEY = 'keaton.allParams';
 
 function allParamsOpen(): boolean {
   try {

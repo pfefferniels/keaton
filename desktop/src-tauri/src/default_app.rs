@@ -1,4 +1,4 @@
-//! WinScore as the app that opens `.mus` files. The bundle declares the
+//! Keaton as the app that opens `.mus` files. The bundle declares the
 //! type and claims it as its owner (tauri.conf.json's `fileAssociations`:
 //! `rank` Owner, an exported type), which Launch Services follows where no
 //! other choice was made; on macOS the app also asks Launch Services to make
@@ -6,7 +6,7 @@
 //! the menu command asks.
 
 /// The type the bundle exports for `.mus` files (tauri.conf.json).
-pub const EXPORTED_TYPE: &str = "io.github.pfefferniels.winscore.mus";
+pub const EXPORTED_TYPE: &str = "io.github.pfefferniels.keaton.mus";
 
 #[cfg(target_os = "macos")]
 mod launch_services {

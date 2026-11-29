@@ -23,7 +23,7 @@ try {
   };
   /** Selects item `index` (numbered from 0, as the panel does), scrolled into view, and gives the keyboard to the page. */
   const pick = async (index) => {
-    await page.evaluate((i) => window.winscore.select([i]), index);
+    await page.evaluate((i) => window.keaton.select([i]), index);
     await page.focus('#viewport');
   };
   /** A point on the screen where a click selects item `index`, found on a grid across its box from the middle out. */
@@ -573,14 +573,14 @@ try {
   await page.goto('http://localhost:4178/?sample=mozart.mus');
   await page.waitForSelector('#app[data-ready="true"]');
   let rpc = 0;
-  const mcp = async (method, params = {}) => (await page.evaluate((m) => window.winscore.mcp(m), { jsonrpc: '2.0', id: ++rpc, method, params })).result;
+  const mcp = async (method, params = {}) => (await page.evaluate((m) => window.keaton.mcp(m), { jsonrpc: '2.0', id: ++rpc, method, params })).result;
   const tool = async (name, args = {}) => {
     const result = await mcp('tools/call', { name, arguments: args });
     const text = result.content.find((c) => c.type === 'text')?.text ?? '';
     return { result, text, data: result.isError ? null : JSON.parse(text.startsWith('{') || text.startsWith('[') ? text : 'null') };
   };
   const init = await mcp('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke' } });
-  assert.equal(init.serverInfo.name, 'winscore');
+  assert.equal(init.serverInfo.name, 'keaton');
   assert.ok((await mcp('tools/list')).tools.some((t) => t.name === 'add_notes'));
   assert.equal((await tool('get_document')).data.items, 344);
   const [melody] = (await tool('list_items', { staff: 8, code: 1, limit: 1 })).data.items;

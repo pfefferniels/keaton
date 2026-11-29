@@ -1,7 +1,7 @@
 //! The MCP (Model Context Protocol) endpoint: AI assistants such as Claude
 //! Code read and edit the score open in the window through it, over the
 //! protocol's Streamable HTTP transport at `http://127.0.0.1:7341/mcp`
-//! (`WINSCORE_MCP_PORT` sets another port).
+//! (`KEATON_MCP_PORT` sets another port).
 //!
 //! The app only carries the messages: each JSON-RPC message goes to the page
 //! as an `mcp-request` event, and the page (`web/src/mcp.ts`) answers it with
@@ -32,9 +32,9 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a request waits for the page to start (the app started by the stdio bridge).
 const STARTUP_WAIT: Duration = Duration::from_secs(30);
 
-/// The port: `WINSCORE_MCP_PORT`, else [`DEFAULT_PORT`].
+/// The port: `KEATON_MCP_PORT`, else [`DEFAULT_PORT`].
 pub fn port() -> u16 {
-    std::env::var("WINSCORE_MCP_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(DEFAULT_PORT)
+    std::env::var("KEATON_MCP_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(DEFAULT_PORT)
 }
 
 pub fn url() -> String {
@@ -100,7 +100,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                 }
             });
         }
-        Err(err) => *lock(&mcp.error) = Some(format!("127.0.0.1:{} cannot be used ({err}); is another WinScore running?", port())),
+        Err(err) => *lock(&mcp.error) = Some(format!("127.0.0.1:{} cannot be used ({err}); is another Keaton running?", port())),
     }
 }
 
@@ -195,7 +195,7 @@ fn forward<R: Runtime>(app: &AppHandle<R>, message: Value) -> Option<Value> {
     let started = Instant::now();
     while !mcp.page_ready.load(Ordering::SeqCst) {
         if started.elapsed() > STARTUP_WAIT {
-            return request.then(|| error(id.clone(), -32000, "WinScore's window has not started"));
+            return request.then(|| error(id.clone(), -32000, "Keaton's window has not started"));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -206,7 +206,7 @@ fn forward<R: Runtime>(app: &AppHandle<R>, message: Value) -> Option<Value> {
     }
     if app.emit_to(MAIN, "mcp-request", json!({ "id": key, "message": message })).is_err() {
         lock(&mcp.pending).remove(&key);
-        return request.then(|| error(id.clone(), -32000, "WinScore's window cannot be reached"));
+        return request.then(|| error(id.clone(), -32000, "Keaton's window cannot be reached"));
     }
     if !request {
         return None;
@@ -216,7 +216,7 @@ fn forward<R: Runtime>(app: &AppHandle<R>, message: Value) -> Option<Value> {
         Ok(reply) => Some(reply),
         Err(_) => {
             lock(&mcp.pending).remove(&key);
-            Some(error(id, -32000, "WinScore did not answer in time"))
+            Some(error(id, -32000, "Keaton did not answer in time"))
         }
     }
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "WinScore",
+  "productName": "Keaton",
   "version": "0.1.0",
-  "identifier": "io.github.pfefferniels.winscore",
+  "identifier": "io.github.pfefferniels.keaton",
   "build": {
     "beforeDevCommand": "npm --prefix ../web run dev",
     "devUrl": "http://localhost:5173",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "WinScore",
+        "title": "Keaton",
         "width": 1400,
         "height": 900,
         "minWidth": 720,
@@ -34,8 +34,8 @@
       "dmg"
     ],
     "category": "Music",
-    "shortDescription": "Editor for SCORE .mus files",
-    "longDescription": "An editor for scores in the file format of Leland Smith's music engraving program SCORE and its Windows version WinScore.",
+    "shortDescription": "A graphical music editor",
+    "longDescription": "A graphical music editor, like a vector graphics editor specialised in music, built on Leland Smith's music engraving program SCORE: it opens, edits and saves SCORE's .mus files.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -55,7 +55,7 @@
         "rank": "Owner",
         "mimeType": "application/x-score",
         "exportedType": {
-          "identifier": "io.github.pfefferniels.winscore.mus",
+          "identifier": "io.github.pfefferniels.keaton.mus",
           "conformsTo": [
             "public.data",
             "public.content"
@@ -78,5 +78,5 @@
       "signingIdentity": "-"
     }
   },
-  "mainBinaryName": "WinScore"
+  "mainBinaryName": "Keaton"
 }

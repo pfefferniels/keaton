@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: WinScore-macOS
+          name: Keaton-macOS
           path: ${{ steps.dmg.outputs.path }}
           if-no-files-found: error
 

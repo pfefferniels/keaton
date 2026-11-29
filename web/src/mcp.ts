@@ -91,9 +91,9 @@ interface Tool {
 }
 
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const SERVER = { name: 'winscore', title: 'WinScore', version: '0.1.0' };
+const SERVER = { name: 'keaton', title: 'Keaton', version: '0.1.0' };
 
-const INSTRUCTIONS = `WinScore edits the score open in its window: a file of Leland Smith's music engraving program SCORE (.mus). Changes appear in the window at once, and each tool call that changes the score is one undo step there.
+const INSTRUCTIONS = `Keaton edits the score open in its window: a file of Leland Smith's music engraving program SCORE (.mus). Changes appear in the window at once, and each tool call that changes the score is one undo step there.
 
 How SCORE places things: staves are numbered from the bottom of the page up (staff 1 lowest). On a staff, P3 is the horizontal position, 0 at its left end to 200 at its right end; P4 is the vertical position in scale steps from the staff's reference level, whatever the clef: on a five-line staff 3 is the bottom line, 7 the middle line, 11 the top line, 1 the first ledger line below. Every item is a list of numbers P1 … Pn: P1 its code (1 note, 2 rest, 3 clef, 4 line or hairpin, 5 slur, tie or ending, 6 beam, 7 trill, ottava or pedal line, 8 staff, 9 symbol, 10 number, 12 box or circle, 14 barline, 16 text, 17 key signature, 18 meter), P2 its staff, P3 and P4 its place. Notes of a chord share a P3. SCORE draws what the numbers say: it does not respace music or add accidentals by itself.
 
@@ -1025,7 +1025,7 @@ export function createMcpServer(host: McpHost) {
         const tool = tools.find((t) => t.name === params.name);
         if (!tool) return fail(-32602, `Unknown tool: ${String(params.name)}`);
         if (!(tool.enabled?.() ?? true)) {
-          return reply({ content: [{ type: 'text', text: `${tool.title} is turned off in WinScore (Help ▸ AI Assistants (MCP)…); the other tools do the same step by step.` }], isError: true });
+          return reply({ content: [{ type: 'text', text: `${tool.title} is turned off in Keaton (Help ▸ AI Assistants (MCP)…); the other tools do the same step by step.` }], isError: true });
         }
         try {
           return reply(await tool.run((params.arguments ?? {}) as Args));

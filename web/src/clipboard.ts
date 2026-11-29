@@ -6,7 +6,7 @@
 // keep the browser's own copy and paste.
 
 /** How copied items start on the system clipboard, before the base64 of their .mus file. */
-const MARKER = 'winscore-items:';
+const MARKER = 'keaton-items:';
 
 export interface ClipboardHooks {
   /** Whether a score is open to copy from and paste into. */

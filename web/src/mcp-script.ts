@@ -39,7 +39,7 @@ const MAX_LOG_LINES = 500;
 
 const CLEFS = ['treble', 'bass', 'alto', 'tenor', 'percussion'];
 
-export const SCRIPT_DESCRIPTION = `Runs JavaScript in WinScore against the page shown, as one undo step: for edits that are worked out or touch many items (transpose a passage, a mark under every first beat, respacing) and for reading or analysing the whole page, instead of many single tool calls. code is the body of a function, run synchronously (no await) with score and console; what it returns comes back as JSON, with what console.log wrote. If it throws, everything it changed is undone; the window shows the result at once.
+export const SCRIPT_DESCRIPTION = `Runs JavaScript in Keaton against the page shown, as one undo step: for edits that are worked out or touch many items (transpose a passage, a mark under every first beat, respacing) and for reading or analysing the whole page, instead of many single tool calls. code is the body of a function, run synchronously (no await) with score and console; what it returns comes back as JSON, with what console.log wrote. If it throws, everything it changed is undone; the window shows the result at once.
 
 score:
 - items({staff, code, from, to}) → items in file order (code: 1 note, 2 rest, 3 clef, 5 slur/tie, 6 beam, 9 symbol, 14 barline, 16 text, 17 key signature, 18 meter …, or a list of codes; from/to: a P3 range); item(id); selection()

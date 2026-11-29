@@ -59,7 +59,7 @@ export interface Desktop {
   setMcpEnabled(on: boolean): Promise<McpStatus>;
   /** Allows assistants to run scripts, or not, for this and later launches. */
   setMcpScripts(on: boolean): Promise<McpStatus>;
-  /** Makes WinScore the app that opens .mus files (macOS); what it did. */
+  /** Makes Keaton the app that opens .mus files (macOS); what it did. */
   makeDefault(): Promise<string>;
 }
 

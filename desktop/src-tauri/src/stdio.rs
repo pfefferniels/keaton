@@ -15,7 +15,7 @@ use crate::mcp;
 
 /// The bundle identifier of tauri.conf.json, which macOS starts the app by.
 #[cfg(target_os = "macos")]
-const IDENTIFIER: &str = "io.github.pfefferniels.winscore";
+const IDENTIFIER: &str = "io.github.pfefferniels.keaton";
 const LAUNCH_WAIT: Duration = Duration::from_secs(40);
 
 /// Posts one message; the answer's body, or none (202, a notification).
@@ -35,7 +35,7 @@ fn post(port: u16, body: &str) -> io::Result<Option<String>> {
     match status {
         200 => Ok(Some(body.trim().to_owned())),
         202 => Ok(None),
-        _ => Err(io::Error::other(format!("WinScore answered HTTP {status}"))),
+        _ => Err(io::Error::other(format!("Keaton answered HTTP {status}"))),
     }
 }
 
@@ -88,7 +88,7 @@ pub fn run() -> i32 {
             Err(err) => {
                 // A request still gets its answer: what went wrong.
                 let id = serde_json::from_str::<Value>(&line).ok().and_then(|m| m.get("method").and(m.get("id")).cloned());
-                id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("WinScore: {err}") } }).to_string())
+                id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("Keaton: {err}") } }).to_string())
             }
         };
         if let Some(answer) = answer {

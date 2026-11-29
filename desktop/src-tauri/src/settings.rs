@@ -1,5 +1,5 @@
 //! The app's settings, kept in `settings.json` in its configuration folder
-//! (on macOS `~/Library/Application Support/io.github.pfefferniels.winscore`).
+//! (on macOS `~/Library/Application Support/io.github.pfefferniels.keaton`).
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
@@ -11,7 +11,7 @@ pub struct Settings {
     pub mcp_off: bool,
     /// Assistants may not run scripts in the page (the MCP tool `run_script`).
     pub mcp_scripts_off: bool,
-    /// WinScore has made itself the app that opens .mus files once already.
+    /// Keaton has made itself the app that opens .mus files once already.
     pub default_app_set: bool,
 }
 

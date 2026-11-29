@@ -4,12 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#ffffff" />
-    <title>WinScore Web</title>
+    <title>Keaton</title>
   </head>
   <body>
     <div id="app" class="app" data-open="false">
       <header class="appbar">
-        <span class="brand" title="WinScore Web">
+        <span class="brand" title="Keaton">
           <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></svg>
         </span>
         <span class="sep"></span>
@@ -119,16 +119,16 @@
       <dialog id="mcp-dialog" class="mcp-dialog">
         <form method="dialog">
           <h2>AI assistants (MCP)</h2>
-          <p class="muted">Claude Code and other assistants that speak the Model Context Protocol can read and edit the score open in this window while WinScore runs. Each change they make is one undo step here, and you see it at once.</p>
+          <p class="muted">Claude Code and other assistants that speak the Model Context Protocol can read and edit the score open in this window while Keaton runs. Each change they make is one undo step here, and you see it at once.</p>
           <label class="mcp-switch"><input id="mcp-enabled" type="checkbox" /> Let assistants on this computer read and edit the open score</label>
           <p id="mcp-state" class="muted"></p>
           <label class="mcp-switch"><input id="mcp-scripts" type="checkbox" /> Let them run scripts</label>
-          <p class="muted">A script is code an assistant writes to make many changes at once, such as transposing a passage; it runs in WinScore with WinScore's rights, as one undo step. Turned off, assistants make the same changes one step at a time.</p>
+          <p class="muted">A script is code an assistant writes to make many changes at once, such as transposing a passage; it runs in Keaton with Keaton's rights, as one undo step. Turned off, assistants make the same changes one step at a time.</p>
           <h3>Claude Code</h3>
           <p class="muted">Run once in a terminal:</p>
           <div class="mcp-command"><input id="mcp-http" type="text" readonly spellcheck="false" /><button type="button" data-copy="mcp-http">Copy</button></div>
           <h3>Assistants that start their servers themselves</h3>
-          <p class="muted">Give them this command (Claude Desktop: <code>"command"</code> with <code>"args": ["--mcp-stdio"]</code>); it starts WinScore if it is not running.</p>
+          <p class="muted">Give them this command (Claude Desktop: <code>"command"</code> with <code>"args": ["--mcp-stdio"]</code>); it starts Keaton if it is not running.</p>
           <div class="mcp-command"><input id="mcp-stdio" type="text" readonly spellcheck="false" /><button type="button" data-copy="mcp-stdio">Copy</button></div>
           <div class="dialog-actions">
             <span class="spacer"></span>

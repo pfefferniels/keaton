@@ -1,6 +1,6 @@
-# WinScore Web
+# Keaton on the web
 
-Browser shell of the SCORE editor. The Rust crate `rust/crates/score-web` (WebAssembly, via wasm-bindgen) opens, renders, hit-tests, edits and saves `.mus` files. This TypeScript/Vite app paints its display lists on a canvas and handles input.
+Browser shell of Keaton. The Rust crate `rust/crates/score-web` (WebAssembly, via wasm-bindgen) opens, renders, hit-tests, edits and saves `.mus` files. This TypeScript/Vite app paints its display lists on a canvas and handles input.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ npm install
 npm run dev        # builds the wasm, copies the samples, serves http://localhost:5173
 ```
 
-**Published** at https://pfefferniels.github.io/winscore/: `.github/workflows/web.yml` runs the Rust tests, the build and the smoke test on every push and deploys `dist/` from `main` to GitHub Pages.
+**Published** at https://pfefferniels.github.io/keaton/: `.github/workflows/web.yml` runs the Rust tests, the build and the smoke test on every push and deploys `dist/` from `main` to GitHub Pages.
 
 `npm run build` writes a self-contained static site to `web/dist/` (relative paths; wasm, fonts and samples included). `npm run preview` serves it at http://localhost:4173.
 
@@ -93,7 +93,7 @@ The page is drawn by the Rust renderer alone. The app bar holds Undo and Redo, t
 | `src/item-fields.ts` | the settings of each item code: labels, controls, and how they read and write the parameters |
 | `src/fonts.ts`, `src/fonts.css` | engine font names → bundled faces |
 | `src/desktop.ts` | the desktop app's side: file panels, files, alerts, the menu bar's commands, files opened from outside, closing |
-| `src/mcp.ts` | the desktop app's MCP server: the tools AI assistants read and edit the open score with (`desktop/README.md`); `window.winscore.mcp` answers its messages in any build, for tests |
+| `src/mcp.ts` | the desktop app's MCP server: the tools AI assistants read and edit the open score with (`desktop/README.md`); `window.keaton.mcp` answers its messages in any build, for tests |
 | `src/mcp-script.ts` | the MCP tool `run_script`: JavaScript an assistant writes, run against an API over the page shown as one undo step |
 | `src/print.ts`, `src/svg-fonts.ts` | print and SVG export: the page's SVG in the document for print, its faces embedded in exported files |
 | `scripts/` | wasm build, asset copy, screenshots, the smoke test (`smoke.mjs`), the demo videos (`demo.mjs`, `demo/`) |
