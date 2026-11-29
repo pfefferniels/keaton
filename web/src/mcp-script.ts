@@ -13,7 +13,7 @@
 import type { Change } from './editor';
 import type { McpHost } from './mcp';
 import { withFont } from './text-dialog';
-import type { Facts } from './tools';
+import { headWidthOf, type Facts } from './tools';
 import type { Score } from './wasm/score_web.js';
 
 /** What the script tool needs of the MCP server. */
@@ -165,8 +165,8 @@ export function runScript(kit: ScriptKit, code: string, label: string): ScriptOu
       // What noteFrom needs, read from the score as it is now (the window's are as it was last drawn).
       const staffLines = () => {
         const numbers = editor.staves();
-        const staves: { staff: number; lowest: number; lines: number }[] = [];
-        for (let i = 0; i + 7 <= numbers.length; i += 7) staves.push({ staff: numbers[i]!, lowest: Math.round(numbers[i + 5]!), lines: numbers[i + 6]! });
+        const staves: { staff: number; step: number; lowest: number; lines: number }[] = [];
+        for (let i = 0; i + 7 <= numbers.length; i += 7) staves.push({ staff: numbers[i]!, step: numbers[i + 4]!, lowest: Math.round(numbers[i + 5]!), lines: numbers[i + 6]! });
         return staves.sort((a, b) => a.staff - b.staff);
       };
       const clefParams = (staff: number, p3: number): { p4: number; p5: number } | null => {
@@ -187,6 +187,7 @@ export function runScript(kit: ScriptKit, code: string, label: string): ScriptOu
           const lines = staffLines().find((s) => s.staff === staff);
           return lines ? lines.lowest + lines.lines - 1 : 7;
         },
+        headWidth: (staff) => headWidthOf(staffLines().find((s) => s.staff === staff)?.step ?? 175),
       };
       const clefName = (staff: number, p3: number) => {
         const clef = clefParams(staff, p3);

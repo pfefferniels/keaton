@@ -25,7 +25,7 @@ import { embedFonts } from './svg-fonts';
 import { createSymbolDialog } from './symbol-dialog';
 import { createTextDialog, editInPlace, withFont } from './text-dialog';
 import { createToolbar } from './toolbar';
-import { createTools, type Facts, type Tool } from './tools';
+import { createTools, headWidthOf, type Facts, type Tool } from './tools';
 import { cssPerUnit, stepZoom, toDevice, ZOOM_LEVELS } from './view';
 
 interface Sample {
@@ -1217,6 +1217,9 @@ const facts: Facts = {
     const [bottom, top] = outerLines(staff);
     return (bottom + top) / 2;
   },
+  headWidth(staff) {
+    return headWidthOf(scoreLayout().staves.get(staff)?.step ?? NORMAL_STEP);
+  },
 };
 
 const tools = createTools();
@@ -1275,7 +1278,7 @@ function sketchFor(tool: Tool, at: Point, from: Point | null): Sketch | null {
     const start = pressed ?? here;
     const startAt = { x: (pressed ? from! : at).x, y: levelY(start.staff, start.p4) };
     const end = pressed ? { x: at.x, y: levelY(start.staff, tool.level === 'both' ? levelOn(start.staff, at.y) : start.p4) } : null;
-    return sketch({ look: tool.look(), from: startAt, to: end, step, label: tool.describe(start, facts) });
+    return sketch({ look: tool.look(start, facts), from: startAt, to: end, step, label: tool.describe(start, facts) });
   }
   if (tool.shape === 'reach') {
     const start = pressed ?? here;

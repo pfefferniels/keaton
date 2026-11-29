@@ -169,11 +169,16 @@ function paintSpan(ctx: CanvasRenderingContext2D, look: Look, from: Point, to: P
       line({ x: from.x, y: from.y - open }, to);
       line({ x: from.x, y: from.y + open }, to);
       break;
-    case 'beam':
-      ctx.lineWidth = Math.max(3 * dpr, step);
+    case 'beam-up':
+    case 'beam-down': {
+      // The line dragged is the edge the stems end at; the beam is a step thick from there towards its notes.
+      const thick = Math.max(3 * dpr, step);
+      const inward = look === 'beam-up' ? thick / 2 : -thick / 2;
+      ctx.lineWidth = thick;
       ctx.lineCap = 'butt';
-      line(from, to);
+      line({ x: from.x, y: from.y + inward }, { x: to.x, y: to.y + inward });
       break;
+    }
     case 'dashed':
       ctx.setLineDash([6 * dpr, 4 * dpr]);
       line(from, to);

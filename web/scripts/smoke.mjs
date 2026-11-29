@@ -192,6 +192,31 @@ try {
   assert.equal(await page.textContent('#item h2'), 'Item 346 · Slur, tie, ending');
   for (let i = 0; i < 3; i++) await page.click('#undo');
   assert.equal(await page.getAttribute('#app', 'data-items'), '344');
+  // G draws a beam where it is dragged. SCORE places a beam by the notes it joins, a stem's length
+  // (7 steps) away, and for stems up a head's width to the left of where it is drawn.
+  await page.keyboard.press('g');
+  const beamOf = async (stems) => {
+    await page.click(`[data-option="stems:${stems}"]`);
+    await page.mouse.move(noteAt.x, noteAt.y);
+    await page.mouse.down();
+    await page.mouse.move(noteAt.x + 100, noteAt.y, { steps: 5 });
+    assert.equal(await page.getAttribute('#stage', 'data-preview'), 'Beam (1) · staff 1');
+    await page.mouse.up();
+    assert.equal(await page.textContent('#item h2'), 'Item 344 · Beam');
+    const [p3, p4, p5, p6, p7] = await Promise.all([3, 4, 5, 6, 7].map(async (n) => Number(await page.inputValue(`#all-p${n}`))));
+    await page.click('#undo');
+    return { p3, p4, p5, p6, p7 };
+  };
+  const beamDown = await beamOf('down');
+  const beamUp = await beamOf('up');
+  assert.deepEqual([beamDown.p4, beamDown.p5, beamDown.p7], [firstLevel + 7, firstLevel + 7, 21]);
+  assert.deepEqual([beamUp.p4, beamUp.p5, beamUp.p7], [firstLevel - 7, firstLevel - 7, 11]);
+  // A head is 17/6 P3 units wide on a staff of size 1; this one's size is 0.9.
+  assert.ok(Math.abs(beamDown.p3 - beamUp.p3 - (17 / 6) * 0.9) < 0.02, `a head's width apart: P3 ${beamDown.p3} for stems down, ${beamUp.p3} for stems up`);
+  assert.ok(Math.abs(beamDown.p6 - beamDown.p3 - (beamUp.p6 - beamUp.p3)) < 0.02, 'both beams span the drag');
+  await page.click('[data-option="stems:auto"]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '344');
   // Insert lists the modes; one chosen there waits for the click. A clef clicked mid-staff is a small one.
   await menu('insert', 'tool:clef');
   assert.equal(await page.getAttribute('#viewport', 'data-tool'), 'clef');

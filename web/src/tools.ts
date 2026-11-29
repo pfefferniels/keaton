@@ -38,6 +38,8 @@ export interface Facts {
   clefAt(staff: number, p3: number): { p4: number; p5: number } | null;
   /** The level of a staff's middle line: 7 on five lines. */
   middle(staff: number): number;
+  /** The width of a note head on a staff, in P3 units: a stem up stands that far right of its note's P3. */
+  headWidth(staff: number): number;
 }
 
 /**
@@ -49,7 +51,7 @@ export interface Facts {
 export type Shape = 'point' | 'span' | 'reach' | 'text' | 'staff';
 
 /** What the preview draws under the pointer. */
-export type Look = 'head' | 'mark' | 'arc-up' | 'arc-down' | 'bracket' | 'line' | 'dashed' | 'wedge-open' | 'wedge-close' | 'beam' | 'barline' | 'text' | 'staff';
+export type Look = 'head' | 'mark' | 'arc-up' | 'arc-down' | 'bracket' | 'line' | 'dashed' | 'wedge-open' | 'wedge-close' | 'beam-up' | 'beam-down' | 'barline' | 'text' | 'staff';
 
 export interface Tool {
   id: string;
@@ -75,13 +77,23 @@ export interface Tool {
   make(from: Place, to: Place | null, facts: Facts): number[] | null;
   /** Words for the preview, e.g. "F♯4 · quarter · staff 2". */
   describe(at: Place, facts: Facts): string;
-  look(): Look;
+  /** What the preview draws; for a span pressed at `from`, which may decide it (a beam's side). */
+  look(from?: Place, facts?: Facts): Look;
   /** After an item is made: a number counts on. */
   placed?(): void;
 }
 
 /** A click shorter than this many P3 spaces makes a span of SCORE's default length. */
 const MIN_SPAN = 1;
+/** A normal stem's length in scale steps: a beam lies that far beyond the notes its P4 and P5 name. */
+const STEM = 7;
+
+/**
+ * A note head's width in P3 units on a staff whose scale step is `step` page
+ * units: 17 of the 7 step units in a scale step, and 150 page units to a P3
+ * unit whatever the staff's size.
+ */
+export const headWidthOf = (step: number) => ((17 / 7) * step) / 150;
 /** Clefs before this position stand at the start of the line (P3 2), others are small clef changes. */
 const LINE_START = 6;
 
@@ -492,6 +504,8 @@ export function createTools(): Tool[] {
     ['up', '↑', 'Stems up'],
     ['down', '↓', 'Stems down'],
   ]);
+  /** Stems up for a beam dragged from the middle line up, unless the option says. */
+  const beamUp = (from: Place, facts: Facts) => beamStems.value === 'up' || (beamStems.value === 'auto' && from.p4 >= facts.middle(from.staff));
   const beam: Tool = {
     id: 'beam',
     key: 'g',
@@ -506,12 +520,23 @@ export function createTools(): Tool[] {
     make(from, to, facts) {
       const p = spanned(facts, 'BEAM', from, to, 'both', 7);
       if (!p) return null;
-      const up = beamStems.value === 'up' || (beamStems.value === 'auto' && from.p4 >= facts.middle(from.staff));
+      // SCORE places a beam by the notes it joins: it draws the beam a stem's length beyond
+      // P4 and P5, and for stems up a head's width right of P3 and P6, where those stems
+      // stand. The line dragged is the beam itself, the edge the stems end at.
+      const up = beamUp(from, facts);
+      const reach = up ? -STEM : STEM;
+      p[3] = p[3]! + reach;
+      p[4] = p[4]! + reach;
+      if (up) {
+        const head = facts.headWidth(from.staff);
+        p[2] = Math.round((p[2]! - head) * 100) / 100;
+        p[5] = Math.round((p[5]! - head) * 100) / 100;
+      }
       p[6] = (up ? 10 : 20) + Number(beams.value);
       return p;
     },
     describe: (place) => `Beam (${beams.value}) · staff ${place.staff}`,
-    look: () => 'beam',
+    look: (from, facts) => (from && facts && !beamUp(from, facts) ? 'beam-down' : 'beam-up'),
   };
 
   const LINE_STYLE: Record<string, [word: string, p7: number | null]> = {
