@@ -49,7 +49,10 @@ function itemsIn(text: string): Uint8Array | null {
 function pageHasKeys(target: EventTarget | null): boolean {
   const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
   const editable = target instanceof HTMLElement && target.isContentEditable;
-  const selectedText = document.getSelection()?.toString() ?? '';
+  // Text selected in the page itself. What stays selected inside a field that was left (a value
+  // typed in the side panel, say) is no such text: its selection is collapsed, though it still reads as text.
+  const selection = document.getSelection();
+  const selectedText = selection && !selection.isCollapsed ? selection.toString() : '';
   return !field && !editable && selectedText === '' && document.querySelector('dialog[open]') === null;
 }
 
@@ -60,14 +63,20 @@ function pageHasKeys(target: EventTarget | null): boolean {
  */
 export function bindClipboard(hooks: ClipboardHooks, pasteKey = false): Clipboard {
   let copied: Uint8Array | null = null;
+  /** Copies on their way to the system clipboard: until they are there, it still holds what was copied before. */
+  let writing = 0;
 
   /** Keeps `items` for Edit ▸ Paste and puts them on the system clipboard; false when nothing was selected. */
   const keep = (items: Uint8Array): boolean => {
     if (items.length === 0) return false;
     copied = items;
-    navigator.clipboard?.writeText(MARKER + toBase64(items)).catch(() => {
+    const written = navigator.clipboard?.writeText(MARKER + toBase64(items));
+    if (written) {
+      writing += 1;
       // Without the system clipboard the items can still be pasted in this tab.
-    });
+      const settled = () => (writing -= 1);
+      written.then(settled, settled);
+    }
     return true;
   };
 
@@ -105,7 +114,8 @@ export function bindClipboard(hooks: ClipboardHooks, pasteKey = false): Clipboar
 
   document.addEventListener('paste', (e) => {
     if (!pageHasKeys(e.target) || !hooks.ready()) return;
-    const items = itemsIn(e.clipboardData?.getData('text/plain') ?? '') ?? copied;
+    // A paste that overtakes the copy before it would get what was copied earlier from the system clipboard.
+    const items = (writing > 0 ? null : itemsIn(e.clipboardData?.getData('text/plain') ?? '')) ?? copied;
     if (!items) return;
     e.preventDefault();
     hooks.paste(items);

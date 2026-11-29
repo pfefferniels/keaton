@@ -142,6 +142,15 @@ try {
   await page.waitForFunction(() => /sharp/.test(document.querySelector('[data-option="symbol"]')?.textContent ?? ''));
   await page.mouse.click(blank.x + 200, blank.y + 150);
   assert.deepEqual(await all(5, 6), ['7', '0.25']);
+  // After a value typed into a field of the panel and Escape, ⌘C copies the item, not the field's text.
+  await page.click('#p6');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('0.3');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  await page.waitForFunction(() => document.getElementById('app').dataset.items === '6');
   page.once('dialog', (dialog) => dialog.accept());
   await menu('file', 'new');
   assert.equal(await page.getAttribute('#app', 'data-items'), '0');
