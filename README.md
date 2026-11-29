@@ -6,7 +6,7 @@ Keaton is built on SCORE, Leland Smith's music engraving program. It reads and w
 
 ![The editor at work: a piece of clusters, typeset from an empty page with the mouse and the keys](docs/demo.gif)
 
-The editor at work, a little faster than life: no. 8 of the pieces for the palms in Kurtág's Játékok, first the print, then the piece typeset from an empty page with the mouse and the keys (`web/scripts/demo.mjs` records it).
+*Editing no. 8 in Kurtág's Játékok, sped up by about 5×.*
 
 The name comes from the [Keaton Music Typewriter](https://musicprintinghistory.org/keaton-music-typewriter/), patented by Robert H. Keaton in 1936 and 1953. It typed each symbol wherever its needle pointed on the staff paper.
 
