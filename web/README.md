@@ -31,6 +31,8 @@ Frame times while dragging: `npm run build && npm run perf [FILE.mus …]` (defa
 Screenshots of the built app: `npm run build && node scripts/screenshots.mjs OUT_DIR [name='sample=mozart.mus&zoom=200' …]` (needs `npx playwright install chromium` once).
 
 
+A screen video of the editor at work: `npm run build && npm run demo [OUT.mp4] [intro=PICTURE]` (`scripts/demo.mjs`, needs ffmpeg) typesets a piece from an empty page with the mouse and the keys, as someone at the editor would, and writes it as a 1920 × 1080 video, default `demo.mp4`: staves, braces, clefs, the notes, all of them made large clusters at once in the side panel, beams, each stem dragged to its beam by its handle, repeat and dashed barlines, clef changes, octave signs and texts. A pointer and the keys pressed are drawn over the window; `intro=PICTURE` shows a picture first, such as the print the piece is set from, which fades into the editor.
+
 Crops of the painted page for judging the painter by eye: `node scripts/zoom-shots.mjs OUT_DIR [sample=mozart.mus] [at=X,Y] [size=W,H] [zooms=50,100,400] [dprs=1,2] [dist=DIR]` writes one crop per zoom and pixel ratio, its top-left corner at page point `at` (engine units); `dist` takes another build, for comparing before and after.
 
 ## Using it
@@ -94,6 +96,6 @@ The page is drawn by the Rust renderer alone. The app bar holds Undo and Redo, t
 | `src/mcp.ts` | the desktop app's MCP server: the tools AI assistants read and edit the open score with (`desktop/README.md`); `window.winscore.mcp` answers its messages in any build, for tests |
 | `src/mcp-script.ts` | the MCP tool `run_script`: JavaScript an assistant writes, run against an API over the page shown as one undo step |
 | `src/print.ts`, `src/svg-fonts.ts` | print and SVG export: the page's SVG in the document for print, its faces embedded in exported files |
-| `scripts/` | wasm build, asset copy, screenshots, the smoke test (`smoke.mjs`) |
+| `scripts/` | wasm build, asset copy, screenshots, the smoke test (`smoke.mjs`), the demo video (`demo.mjs`) |
 
 The flat encoding (`Uint32Array` shape records, `Int32Array` coordinates, text runs as JSON) is documented in `rust/crates/score-web/src/encode.rs`.

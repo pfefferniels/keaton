@@ -3,6 +3,7 @@
 rust/target*/
 web/node_modules/
 web/dist/
+web/*.mp4
 *:Zone.Identifier*
 .claude/
 progress/

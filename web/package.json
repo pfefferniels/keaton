@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "screenshots": "node scripts/screenshots.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "perf": "node scripts/perf.mjs"
+    "perf": "node scripts/perf.mjs",
+    "demo": "node scripts/demo.mjs"
   },
   "devDependencies": {
     "playwright": "^1.63.0",
