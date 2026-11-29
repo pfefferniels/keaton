@@ -132,7 +132,11 @@ fn symbols_from_the_picker_are_code_9_items() {
     let change = e.insert_symbol(fermata.number, 1.0, 80.0, 12.0).unwrap();
     let item = e.item(change.inserted[0]).unwrap();
     assert_eq!((item.code(), item.param(3), item.param(4), item.param(5)), (9, 80.0, 12.0, 31.0));
-    assert_eq!(e.selection(), change.inserted);
+    // The music font's symbols at a quarter size, as the word FER gives a fermata; others as they are.
+    assert_eq!(item.param(6), 0.25);
+    let pedal = e.insert_symbol(70, 1.0, 90.0, -2.0).unwrap();
+    assert_eq!(e.item(pedal.inserted[0]).unwrap().param(6), 0.0);
+    assert_eq!(e.selection(), pedal.inserted);
 }
 
 #[test]

@@ -40,6 +40,8 @@ export interface Facts {
   middle(staff: number): number;
   /** The width of a note head on a staff, in P3 units: a stem up stands that far right of its note's P3. */
   headWidth(staff: number): number;
+  /** The levels of a staff's bottom and top lines: 3 and 11 on five lines. */
+  lines(staff: number): [bottom: number, top: number];
 }
 
 /**
@@ -87,6 +89,12 @@ export interface Tool {
 const MIN_SPAN = 1;
 /** A normal stem's length in scale steps: a beam lies that far beyond the notes its P4 and P5 name. */
 const STEM = 7;
+/** The levels of the bottom and top lines of a five-line staff, which barlines run between. */
+const FIVE_LINES = [3, 11];
+/** The barline type of a bracket, which reaches two steps beyond the staves. */
+const BRACKET = 9;
+/** Symbols below this number are the music font's, kept at four times the size they have in music. */
+const MUSIC_FONT_SYMBOLS = 50;
 
 /**
  * A note head's width in P3 units on a staff whose scale step is `step` page
@@ -463,6 +471,18 @@ export function createTools(): Tool[] {
       p[1] = low;
       p[3] = high - low + 1;
       p[4] = Number(barKind.value);
+      // SCORE runs a barline from level 3 of its lowest staff to level 11 of its highest, the
+      // outer lines of five (a bracket two steps beyond), whatever lines those staves have.
+      // Where they have others, P10 and P11 put its ends on those: but a staff of one line
+      // alone keeps SCORE's barline through it.
+      const [bottom, top] = [facts.lines(low)[0], facts.lines(high)[1]];
+      if ((bottom !== FIVE_LINES[0] || top !== FIVE_LINES[1]) && (high > low || top > bottom)) {
+        const beyond = Number(barKind.value) === BRACKET ? 2 : 0;
+        const ends = padded(p, 11);
+        ends[9] = bottom - beyond;
+        ends[10] = top + beyond;
+        return ends;
+      }
       return p;
     },
     describe: (place) => `${optionLabel(barKind)} ${Number(barKind.value) >= 8 ? '' : 'barline '}· staff ${place.staff}`.replace('  ', ' '),
@@ -559,7 +579,7 @@ export function createTools(): Tool[] {
     id: 'line',
     key: 'l',
     label: 'Line',
-    title: 'Line: drag from one end to the other',
+    title: 'Line: drag from one end to the other, straight up or down for a vertical one',
     icon: ICONS.line,
     code: 4,
     shape: 'span',
@@ -568,8 +588,17 @@ export function createTools(): Tool[] {
     noun: () => (lineStyle.value === 'line' ? 'line' : `${optionLabel(lineStyle).toLowerCase()} line`),
     make(from, to, facts) {
       const [word, p7] = LINE_STYLE[lineStyle.value] ?? LINE_STYLE.line!;
-      const p = spanned(facts, word, from, to, 'both', 7);
-      if (p && p7 !== null) p[6] = p7;
+      // Dragged straight up or down: a vertical line where it was pressed, which SCORE
+      // gives both ends' positions alike and runs upward from P4 to P5.
+      const upright = to !== null && Math.abs(to.p3 - from.p3) < MIN_SPAN && Math.abs(to.p4 - from.p4) >= 1;
+      const p = spanned(facts, word, from, upright ? null : to, 'both', 7);
+      if (!p) return null;
+      if (upright) {
+        p[3] = Math.min(from.p4, to.p4);
+        p[4] = Math.max(from.p4, to.p4);
+        p[5] = p[2]!;
+      }
+      if (p7 !== null) p[6] = p7;
       return p;
     },
     describe: (place) => `${optionLabel(lineStyle)} · staff ${place.staff}`,
@@ -692,7 +721,13 @@ export function createTools(): Tool[] {
     level: 'start',
     groups: [libraryChoice],
     noun: () => 'symbol',
-    make: (from) => (libraryChoice.value === '' ? null : [9, from.staff, from.p3, from.p4, Number(libraryChoice.value)]),
+    // The music font's symbols (clefs, accidentals, heads, articulations) are stored at four
+    // times the size they have in music: a quarter size, as SCORE's own words give them (FER, STAC …).
+    make(from) {
+      if (libraryChoice.value === '') return null;
+      const number = Number(libraryChoice.value);
+      return [9, from.staff, from.p3, from.p4, number, ...(number < MUSIC_FONT_SYMBOLS ? [0.25] : [])];
+    },
     describe: (place) => `${libraryChoice.options[0]?.label ?? 'Symbol'} · staff ${place.staff}`,
     look: () => 'mark',
   };
@@ -781,6 +816,11 @@ export function createTools(): Tool[] {
     look: () => 'text',
   };
 
+  // P7: 0 the five lines, 301 one line from the third, the middle one, which is where the click puts a staff.
+  const staffLines = group('lines', 'Lines', [
+    ['0', '5 lines', 'A staff of five lines'],
+    ['301', '1 line', 'A staff of one line, the middle one of five'],
+  ]);
   const staff: Tool = {
     id: 'staff',
     key: 'f',
@@ -790,10 +830,10 @@ export function createTools(): Tool[] {
     code: 8,
     shape: 'staff',
     level: 'none',
-    groups: [],
+    groups: [staffLines],
     noun: () => 'staff',
-    make: (from) => [8, from.staff, 0, from.p4],
-    describe: (place) => `New staff ${place.staff}`,
+    make: (from) => [8, from.staff, 0, from.p4, ...(staffLines.value === '0' ? [] : [0, 0, Number(staffLines.value)])],
+    describe: (place) => `New staff ${place.staff}${staffLines.value === '0' ? '' : ` · ${optionLabel(staffLines)}`}`,
     look: () => 'staff',
   };
 

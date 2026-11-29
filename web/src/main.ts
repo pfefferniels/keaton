@@ -1156,6 +1156,20 @@ interface StaffLines {
 
 /** A normal staff's scale step, for a staff not made yet. */
 const NORMAL_STEP = 175;
+/** The levels of the bottom and the middle line of a five-line staff. */
+const BOTTOM_LINE = 3;
+const MIDDLE_LINE = 7;
+
+/**
+ * The levels of the lines a staff's P7 asks for, as score-render reads it: 0
+ * the five lines, n fewer than 100 that many from the bottom line, XYZ the
+ * YZ lines from line X of five.
+ */
+function staffLineLevels(p7: number): number[] {
+  const n = Math.trunc(p7);
+  const [first, count] = n <= 0 ? [0, 5] : n < 100 ? [0, n] : [Math.max(Math.trunc(n / 100) - 1, 0), n % 100];
+  return Array.from({ length: count }, (_, i) => BOTTOM_LINE + 2 * (first + i));
+}
 /** A clef's own P3 at the start of the line: clefs at or before it are in force from the start. */
 const CLEF_CODE = 3;
 
@@ -1220,6 +1234,7 @@ const facts: Facts = {
   headWidth(staff) {
     return headWidthOf(scoreLayout().staves.get(staff)?.step ?? NORMAL_STEP);
   },
+  lines: outerLines,
 };
 
 const tools = createTools();
@@ -1267,7 +1282,8 @@ function sketchFor(tool: Tool, at: Point, from: Point | null): Sketch | null {
     const { staff, p4 } = editor.newStaffAt(at);
     const near = editor.placeAt(at);
     const like = near ? scoreLayout().staves.get(near.staff) : undefined;
-    const lines = [-2, -1, 0, 1, 2].map((i) => at.y + 2 * i * NORMAL_STEP);
+    // The lines it will have (P7), about the middle line of five, which the click places.
+    const lines = staffLineLevels(tool.make({ staff, p3: 0, p4 }, null, facts)?.[6] ?? 0).map((level) => at.y + (level - MIDDLE_LINE) * NORMAL_STEP);
     return sketch({ look: 'staff', from: at, lines, x0: like?.left ?? 2000, x1: like?.right ?? 32000, label: tool.describe({ staff, p3: 0, p4 }, facts) });
   }
   const here = editor.placeAt(at);

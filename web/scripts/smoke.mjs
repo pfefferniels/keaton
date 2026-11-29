@@ -106,6 +106,46 @@ try {
   assert.ok(await page.isHidden('#shortcuts-dialog'));
   assert.equal(await page.locator('.ai-prompt, .ai-input').count(), 0);
 
+  // Staves of other than five lines, and what crosses them. F with "1 line" puts a staff of one
+  // line where it is clicked (P7 301); a barline dragged from a five-line staff below up to it ends
+  // on the lines they have (P10, P11), as its preview shows.
+  const all = (...ns) => Promise.all(ns.map((n) => page.inputValue(`#all-p${n}`)));
+  await page.focus('#viewport');
+  await page.keyboard.press('f');
+  await page.click('[data-option="lines:301"]');
+  await page.mouse.click(blank.x, blank.y);
+  assert.deepEqual(await all(7), ['301']);
+  await page.click('[data-option="lines:0"]');
+  await page.mouse.click(blank.x, blank.y + 150);
+  assert.equal(await page.getAttribute('#app', 'data-items'), '2');
+  await page.keyboard.press('b');
+  await page.mouse.move(blank.x - 100, blank.y + 150);
+  await page.mouse.down();
+  await page.mouse.move(blank.x - 100, blank.y, { steps: 5 });
+  await page.mouse.up();
+  assert.match(await page.textContent('#item h2'), /^Item \d+ · Barline/);
+  assert.deepEqual(await all(10, 11), ['3', '7']);
+  // A line dragged straight down is a vertical one, where it was pressed, from the lower level to the higher.
+  await page.keyboard.press('l');
+  await page.mouse.move(blank.x + 100, blank.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(blank.x + 100, blank.y + 120, { steps: 5 });
+  await page.mouse.up();
+  assert.match(await page.textContent('#item h2'), /^Item \d+ · Line/);
+  const upright = (await all(3, 4, 5, 6)).map(Number);
+  assert.ok(upright[3] === upright[0] && upright[2] > upright[1], `a vertical line: P3 P4 P5 P6 ${upright}`);
+  // A symbol of the music font comes at the size it has in music, a quarter of its library size.
+  await page.keyboard.press('y');
+  await page.waitForSelector('#symbol-dialog[open]');
+  await page.fill('#symbol-search', 'sharp');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => /sharp/.test(document.querySelector('[data-option="symbol"]')?.textContent ?? ''));
+  await page.mouse.click(blank.x + 200, blank.y + 150);
+  assert.deepEqual(await all(5, 6), ['7', '0.25']);
+  page.once('dialog', (dialog) => dialog.accept());
+  await menu('file', 'new');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '0');
+
   await page.goto('http://localhost:4178/?sample=mozart.mus&zoom=400');
   await page.waitForSelector('#app[data-ready="true"]');
 

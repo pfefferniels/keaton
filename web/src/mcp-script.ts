@@ -188,6 +188,10 @@ export function runScript(kit: ScriptKit, code: string, label: string): ScriptOu
           return lines ? lines.lowest + lines.lines - 1 : 7;
         },
         headWidth: (staff) => headWidthOf(staffLines().find((s) => s.staff === staff)?.step ?? 175),
+        lines(staff) {
+          const lines = staffLines().find((s) => s.staff === staff);
+          return lines ? [lines.lowest, lines.lowest + 2 * (lines.lines - 1)] : [3, 11];
+        },
       };
       const clefName = (staff: number, p3: number) => {
         const clef = clefParams(staff, p3);

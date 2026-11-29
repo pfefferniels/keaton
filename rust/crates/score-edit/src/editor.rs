@@ -21,6 +21,8 @@ use crate::transpose::Transposition;
 
 /// P1 of library symbols.
 const SYMBOL_CODE: f32 = 9.0;
+/// Symbols below this number are the music font's (clefs, accidentals, heads, articulations).
+const MUSIC_FONT_SYMBOLS: i32 = 50;
 
 /// What an action did to the items, by id, and the selection after it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -336,9 +338,13 @@ impl Editor {
     }
 
     /// A code-9 item showing library symbol `number` (see
-    /// [`crate::symbols::library_symbols`]) on `staff` at P3, P4, selected.
+    /// [`crate::symbols::library_symbols`]) on `staff` at P3, P4, selected, at
+    /// the size it has in music.
     pub fn insert_symbol(&mut self, number: i32, staff: f32, p3: f32, p4: f32) -> Result<Change, EditError> {
-        let item = Draft::new(&[SYMBOL_CODE, staff, p3, p4, number as f32]).to_item();
+        // The music font's symbols are stored at four times the size they have in music:
+        // a quarter size, as SCORE's own words give them (FER, STAC …).
+        let size = if (0..MUSIC_FONT_SYMBOLS).contains(&number) { 0.25 } else { 0.0 };
+        let item = Draft::new(&[SYMBOL_CODE, staff, p3, p4, number as f32, size]).to_item();
         self.act("Symbol", |run| {
             run.session.clear();
             run.append_items(vec![item])

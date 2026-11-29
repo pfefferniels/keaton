@@ -1198,6 +1198,13 @@ const BOX_SECTIONS: Section[] = [
       { kind: 'pair', label: 'Size', when: isBox, fields: [number(6, 'width', { step: 0.5 }), number(7, 'height', { step: 0.5 })] },
       defaulted(8, 'Thickness', 'normal', { when: isBox }),
       number(9, 'Rotation', { when: isBox, note: () => 'degrees' }),
+      {
+        kind: 'pair',
+        label: 'Arc',
+        help: 'The part of a circle that is drawn, in degrees clockwise from the top: 270 to 90 is its upper half, 90 to 270 its lower. 0 to 0 draws all of it.',
+        when: (p) => p(5) === 1,
+        fields: [number(10, 'from', { id: 'f-arc-from', step: 15 }), number(11, 'to', { id: 'f-arc-to', step: 15 })],
+      },
       toggle('f-fill', 13, 'Filled', 1, { when: isBox }),
     ],
   },
