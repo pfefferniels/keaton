@@ -402,7 +402,7 @@ fn pedal_line(mark: &Mark<'_, '_>, canvas: &mut Canvas<'_>) {
 
 /// P7 = 1: the harp pedal diagram, a vertical bar of 8 sizes at P3 + P15,
 /// a horizontal bar through P4, and a box per pedal (P8: D C B, P9: E F G A)
-/// up (0), on (1) or below (2) the bar.
+/// below (1), on (2) or above (3) the bar.
 fn harp(mark: &Mark<'_, '_>, canvas: &mut Canvas<'_>) {
     let centre = real(f64::from(mark.p(15)) + f64::from(mark.p(3)));
     let unit = real(mark.step() * mark.size / STEP_UNIT);

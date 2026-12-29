@@ -959,52 +959,10 @@ button.danger:hover {
   overflow: auto;
 }
 
-.params {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
-  gap: 4px 8px;
-  align-items: center;
-}
-
-.params label {
-  align-self: start;
-  line-height: 26px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.param {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.param-name {
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.params input {
-  width: 100%;
-  min-width: 0;
-  height: 26px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-variant-numeric: tabular-nums;
-}
-
-.params input:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.params input.changed,
 .settings input.changed {
   border-color: var(--accent);
 }
 
-.params input.invalid,
 .settings input.invalid {
   border-color: var(--danger);
   outline-color: var(--danger);
@@ -1014,14 +972,34 @@ button.danger:hover {
   margin-top: 14px;
 }
 
-.settings h3,
-.all-params summary {
+.settings h3 {
   margin: 0 0 8px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+details.settings summary {
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+
+details.settings summary h3 {
+  display: inline;
+}
+
+/* A folded group in which something is not at its default. */
+details.settings summary h3.changed::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
 }
 
 .settings-grid {
@@ -1032,22 +1010,19 @@ button.danger:hover {
 }
 
 .setting-label {
-  line-height: 26px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 5px 0;
+  line-height: 16px;
+  overflow-wrap: break-word;
 }
 
 .setting-some {
   display: block;
-  margin-top: -4px;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.2;
 }
 
-.settings input.mixed::placeholder,
-.params input.mixed::placeholder {
+.settings input.mixed::placeholder {
   color: var(--muted);
   font-style: italic;
 }
@@ -1068,6 +1043,16 @@ button.danger:hover {
   border: 1px solid var(--border);
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
+}
+
+.settings input[type='color'] {
+  width: 56px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
 }
 
 .settings input[type='text']:focus {
@@ -1148,21 +1133,6 @@ button.danger:hover {
   font-weight: 500;
 }
 
-.all-params {
-  margin-top: 16px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-
-.all-params summary {
-  margin: 0;
-  cursor: pointer;
-}
-
-.all-params[open] summary {
-  margin-bottom: 8px;
-}
-
 .text-editor {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1190,20 +1160,6 @@ button.danger:hover {
   word-break: break-all;
 }
 
-.add-param {
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
-}
-
-.add-param input {
-  width: 0;
-  flex: 1;
-  height: 26px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
 
 .footer {
   display: flex;
@@ -1299,8 +1255,6 @@ button.danger:hover {
     width: 40px;
   }
 
-  .params input,
-  .add-param input,
   .text-editor input,
   .input-head input,
   .input-range input,
@@ -1310,20 +1264,17 @@ button.danger:hover {
     height: 36px;
   }
 
-  .params label {
-    line-height: 36px;
-  }
-
   .settings input[type='text'],
   .settings select,
   .with-button button,
   .segmented button,
-  .setting-control.toggle {
+  .setting-control.toggle,
+  .settings input[type='color'] {
     height: 36px;
   }
 
   .setting-label {
-    line-height: 36px;
+    padding: 10px 0;
   }
 
   .setting-control.toggle input {

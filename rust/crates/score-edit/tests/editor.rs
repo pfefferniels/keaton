@@ -384,7 +384,7 @@ fn set_param_works_without_selection() {
     let note = e.id_at(2).unwrap();
     e.set_param(note, 11, 7.0).unwrap();
     assert_eq!(p(&e, note, 11), 7.0);
-    assert_eq!(e.undo_label(), Some("Set P11"));
+    assert_eq!(e.undo_label(), Some("Set parameter"));
     assert_eq!(e.set_param(note, 0, 1.0), Err(EditError::NoSuchParam(0.0)));
 }
 
@@ -392,12 +392,12 @@ fn set_param_works_without_selection() {
 fn set_params_is_one_undo_step() {
     let mut e = small();
     let note = e.id_at(2).unwrap();
-    e.set_params(note, &[(6, 0.0), (7, 0.5), (9, 1.0)]).unwrap();
+    e.set_params(note, &[(6, 0.0), (7, 0.5), (9, 1.0)], "Value").unwrap();
     assert_eq!([p(&e, note, 7), p(&e, note, 9)], [0.5, 1.0]);
-    assert_eq!(e.undo_label(), Some("Set P6, P7, P9"));
+    assert_eq!(e.undo_label(), Some("Set Value"));
     e.undo();
     assert_eq!([p(&e, note, 7), p(&e, note, 9)], [1.0, 0.0]);
-    assert_eq!(e.set_params(note, &[(5, 20.0), (46, 1.0)]), Err(EditError::NoSuchParam(46.0)));
+    assert_eq!(e.set_params(note, &[(5, 20.0), (46, 1.0)], "Stem"), Err(EditError::NoSuchParam(46.0)));
     assert_eq!(p(&e, note, 5), 10.0);
 }
 
@@ -406,13 +406,13 @@ fn params_of_several_items_are_one_undo_step() {
     let mut e = small();
     let (first, second) = (e.id_at(1).unwrap(), e.id_at(2).unwrap());
     e.select(&[first, second]);
-    e.set_params_of(&[(first, vec![(4, 8.0), (7, 0.5)]), (second, vec![(4, 9.0), (9, 1.0)])]).unwrap();
+    e.set_params_of(&[(first, vec![(4, 8.0), (7, 0.5)]), (second, vec![(4, 9.0), (9, 1.0)])], "Pitch").unwrap();
     assert_eq!([p(&e, first, 4), p(&e, first, 7), p(&e, second, 4), p(&e, second, 9)], [8.0, 0.5, 9.0, 1.0]);
-    assert_eq!(e.undo_label(), Some("Set P4, P7, P9 of 2 items"));
+    assert_eq!(e.undo_label(), Some("Set Pitch of 2 items"));
     assert_eq!(e.selection(), [first, second]);
     e.undo();
     assert_eq!([p(&e, first, 4), p(&e, second, 4), p(&e, second, 9)], [6.0, 7.0, 0.0]);
-    let wrong = e.set_params_of(&[(first, vec![(4, 3.0)]), (second, vec![(0, 1.0)])]);
+    let wrong = e.set_params_of(&[(first, vec![(4, 3.0)]), (second, vec![(0, 1.0)])], "Pitch");
     assert_eq!(wrong, Err(EditError::NoSuchParam(0.0)));
     assert_eq!(p(&e, first, 4), 6.0);
 }

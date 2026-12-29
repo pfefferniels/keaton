@@ -79,22 +79,29 @@ impl Score {
         self.finish(result)
     }
 
-    /// Sets parameters `numbers` (1-based) of item `index` to `values`, as one undo step.
+    /// Sets parameters `numbers` (1-based) of item `index` to `values`, as one undo step "Set `what`".
     #[wasm_bindgen(js_name = setParams)]
-    pub fn set_params(&mut self, index: u32, numbers: Vec<u32>, values: Vec<f32>) -> Result<Outcome, JsError> {
+    pub fn set_params(&mut self, index: u32, numbers: Vec<u32>, values: Vec<f32>, what: &str) -> Result<Outcome, JsError> {
         if numbers.len() != values.len() {
             return Err(JsError::new("setParams: as many values as parameter numbers"));
         }
         let id = self.0.id(ItemId(index))?;
         let pairs: Vec<(usize, f32)> = numbers.into_iter().map(|n| n as usize).zip(values).collect();
-        let result = self.0.editor_mut().set_params(id, &pairs);
+        let result = self.0.editor_mut().set_params(id, &pairs, what);
         self.finish(result)
     }
 
     /// Sets parameters of several items as one undo step: change `i` sets
     /// parameter `numbers[i]` (1-based) of item `indices[i]` to `values[i]`.
+    /// The step is called "Set `what`", with the number of items when several.
     #[wasm_bindgen(js_name = setParamsOf)]
-    pub fn set_params_of(&mut self, indices: Vec<u32>, numbers: Vec<u32>, values: Vec<f32>) -> Result<Outcome, JsError> {
+    pub fn set_params_of(
+        &mut self,
+        indices: Vec<u32>,
+        numbers: Vec<u32>,
+        values: Vec<f32>,
+        what: &str,
+    ) -> Result<Outcome, JsError> {
         if indices.len() != values.len() || numbers.len() != values.len() {
             return Err(JsError::new("setParamsOf: as many items and parameter numbers as values"));
         }
@@ -108,7 +115,7 @@ impl Score {
             });
             edits[at].1.push((n as usize, value));
         }
-        let result = self.0.editor_mut().set_params_of(&edits);
+        let result = self.0.editor_mut().set_params_of(&edits, what);
         self.finish(result)
     }
 

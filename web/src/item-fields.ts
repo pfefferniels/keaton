@@ -1,13 +1,29 @@
 // What the side panel offers for each kind of item: its parameters as named
 // settings in groups, each with a control that fits what it holds (a list of
-// clef types, stem up or down, a pitch), read from and written back into
-// SCORE's packed numbers as the WinScore help and the renderer
+// clef types, stem up or down, a pitch, a colour), read from and written back
+// into SCORE's packed numbers as the WinScore help and the renderer
 // (rust/crates/score-render/src/codes) read them.
-// Every parameter, with or without a setting here, is also in the panel's
-// list of all parameters.
+// These settings are the panel's only way to a parameter, so each one an item
+// has must be reached by some setting (scripts/check-fields.mjs sees to it);
+// what is seldom needed sits in groups that start folded.
+import { fontCodes } from './commands';
 
 /** Parameter n (1-based) of the item; unset parameters read as 0. */
 export type P = (n: number) => number;
+
+/** A float parameter as SCORE shows it: up to seven significant digits. */
+export function formatParam(value: number): string {
+  return String(Number.parseFloat(value.toPrecision(7)));
+}
+
+/**
+ * An item's parameters as SCORE shows them, to seven significant digits, so
+ * that what settings derive from them (201.31 less its hundreds) has no
+ * single-precision noise; unset ones are 0.
+ */
+export function reader(params: ArrayLike<number>): P {
+  return (n) => Number(formatParam(params[n - 1] ?? 0));
+}
 
 /** Parameter n and its new value. */
 export type Change = [n: number, value: number];
@@ -18,6 +34,8 @@ export interface Context {
   clef: { p4: number; p5: number } | null;
   /** Name of library symbol `n`, if it has one. */
   symbolName(n: number): string | null;
+  /** Parameter `n` to its last bit, for those that hold characters. */
+  exact(n: number): number;
 }
 
 interface Base {
@@ -46,6 +64,7 @@ export interface ChoiceSetting extends Base {
   kind: 'choice';
   options: { value: number; label: string }[];
   get(p: P): number;
+  /** The changes to a value other than the present one (see `choose`). */
   set(value: number, p: P): Change[];
   /** Buttons side by side instead of a list. */
   buttons?: boolean;
@@ -59,15 +78,23 @@ export interface ToggleSetting extends Base {
   set(on: boolean, p: P): Change[];
 }
 
-/** Typed text such as a pitch; ↑/↓ step it. */
+/** Typed text such as a pitch. */
 export interface TextSetting extends Base {
   kind: 'text';
   show(p: P, ctx: Context): string;
   /** The changes for typed text, null when it cannot be read. */
   parse(text: string, p: P, ctx: Context): Change[] | null;
-  step(delta: number, p: P, ctx: Context): Change[];
+  /** What ↑/↓ do, where they do anything. */
+  step?(delta: number, p: P, ctx: Context): Change[];
   note?(p: P, ctx: Context): string | null;
   placeholder?: string;
+}
+
+/** A colour, as `#rrggbb`. */
+export interface ColourSetting extends Base {
+  kind: 'colour';
+  get(p: P): string;
+  set(hex: string, p: P): Change[];
 }
 
 /** Two numbers on one row, such as the position and level of a line's end. */
@@ -76,11 +103,20 @@ export interface PairSetting extends Omit<Base, 'id'> {
   fields: [NumberSetting, NumberSetting];
 }
 
-export type Setting = NumberSetting | ChoiceSetting | ToggleSetting | TextSetting | PairSetting;
+export type Setting = NumberSetting | ChoiceSetting | ToggleSetting | TextSetting | ColourSetting | PairSetting;
 
 export interface Section {
   title: string;
   settings: Setting[];
+  /** Seldom needed: the panel shows only the title until it is opened. */
+  folded?: boolean;
+}
+
+/** The changes that set both halves of a pair, the second one knowing what the first has set (they may share a parameter). */
+export function setPair(s: PairSetting, values: [number, number], p: P): Change[] {
+  const first = s.fields[0].set(values[0], p);
+  const then = new Map(first);
+  return [...first, ...s.fields[1].set(values[1], (n) => then.get(n) ?? p(n))];
 }
 
 // ---------------------------------------------------------------------------
@@ -98,11 +134,25 @@ function withDigit(v: number, unit: number, d: number): number {
   return v + (v < 0 ? -1 : 1) * (d - digit(v, unit)) * unit;
 }
 
-/** Notes, rests and clefs are cue size, or mini, with |P4| ≥ 100. */
+/** Rounds away the binary noise of arithmetic with decimals. */
+const tidy = (v: number) => Math.round(v * 1e5) / 1e5;
+
+/** |v| without its decimals. */
+const whole = (v: number) => Math.floor(Math.abs(v) + 1e-5);
+
+/** The decimals of |v|. */
+const decimals = (v: number) => Math.max(0, tidy(Math.abs(v) - whole(v)));
+
+const clamp = (v: number, low: number, high: number) => Math.min(high, Math.max(low, v));
+
+/** Parameters back to 0, their default. */
+const cleared = (...ns: number[]): Change[] => ns.map((n) => [n, 0]);
+
+/** Notes, rests, clefs and beams are cue size, or mini, with |P4| ≥ 100. */
 const isSmall = (p4: number) => Math.abs(p4) >= 100;
 
 /** P4 without the hundred of cue size. */
-const level = (p4: number) => (isSmall(p4) ? p4 - 100 * Math.sign(p4) : p4);
+export const level = (p4: number) => (isSmall(p4) ? tidy(p4 - 100 * Math.sign(p4)) : p4);
 
 /** A level as P4, cue size or not ("add 100, or -100 if P4 is negative"). */
 const atLevel = (lvl: number, small: boolean) => (small ? lvl + (lvl < 0 ? -100 : 100) : lvl);
@@ -114,6 +164,102 @@ function number(n: number, label: string, more: Partial<NumberSetting> = {}): Nu
 /** A number whose 0 stands for a default, said under the field. */
 function defaulted(n: number, label: string, zero: string, more: Partial<NumberSetting> = {}): NumberSetting {
   return number(n, label, { step: 0.1, note: (v) => (v === 0 ? zero : null), ...more });
+}
+
+/** A fraction, 0 for a default, in per cent. */
+function percent(n: number, label: string, zero: string, more: Partial<NumberSetting> = {}): NumberSetting {
+  return number(n, label, {
+    step: 5,
+    get: (p) => tidy(p(n) * 100),
+    set: (v) => [[n, v / 100]],
+    note: (v) => (v === 0 ? zero : '%'),
+    ...more,
+  });
+}
+
+/** Extra width of a line or an outline in print pixels. */
+function pixels(n: number, label: string, zero = 'normal', more: Partial<NumberSetting> = {}): NumberSetting {
+  return number(n, label, { help: 'Print pixels (1/600 inch) wider than normal.', note: (v) => (v === 0 ? zero : 'pixels'), ...more });
+}
+
+const degrees = () => 'degrees';
+const steps = () => 'steps';
+
+/** `settings`, shown only where `when` holds too. */
+function only(when: (p: P) => boolean, ...settings: Setting[]): Setting[] {
+  return settings.map((s): Setting => ({ ...s, when: s.when ? (p: P) => when(p) && s.when!(p) : when }));
+}
+
+function pair(label: string, first: NumberSetting, second: NumberSetting, more: Partial<PairSetting> = {}): PairSetting {
+  return { kind: 'pair', label, fields: [first, second], ...more };
+}
+
+/**
+ * A shift kept in the decimals of parameter n, tenths of it as units: up to
+ * .9 to one side (`plain` 1: right, -1: left), what lies beyond to the other.
+ */
+function decimalShift(n: number, label: string, plain: 1 | -1, more: Partial<NumberSetting> = {}): NumberSetting {
+  return number(n, label, {
+    step: 0.5,
+    get: (p) => {
+      const d = decimals(p(n));
+      return tidy(plain * (d > 0.9 ? 0.9 - d : d) * 10) + 0;
+    },
+    set: (v, p) => {
+      const along = v * plain;
+      const d = along >= 0 ? Math.min(9, along) / 10 : 0.9 + Math.min(0.99, -along) / 10;
+      return [[n, tidy((p(n) < 0 ? -1 : 1) * (whole(p(n)) + d))]];
+    },
+    ...more,
+  });
+}
+
+/** WinScore's fonts by number, as `_NN` in a text names them; 94 is the music font. */
+const FONTS = fontCodes().map(({ code, name }) => ({ value: code, label: name.replace(/\s*_\d+$/, '') }));
+const MUSIC_FONT = 94;
+/** No font chosen: whatever the item uses by itself. */
+const DEFAULT_FONT = -1;
+
+/** A font menu; `byDefault` says what stands in when none is chosen (DEFAULT_FONT). */
+function fontSetting(
+  id: string,
+  label: string,
+  byDefault: string,
+  get: (p: P) => number,
+  set: (font: number, p: P) => Change[],
+  more: Partial<ChoiceSetting> & { without?: number[] } = {},
+): ChoiceSetting {
+  const { without = [], ...rest } = more;
+  const fonts = FONTS.filter((f) => !without.includes(f.value));
+  return { kind: 'choice', id, label, options: [{ value: DEFAULT_FONT, label: byDefault }, ...fonts], get, set, other: (p) => `Font ${get(p)}`, ...rest };
+}
+
+/** The fonts of numbers by their short codes 0–10; 1000 + n is font n. */
+const NUMBER_FONTS = [0, 2, 4, 24, 26, 6, MUSIC_FONT, 25, 27, 1, 3];
+const numberFont = (v: number) => (v >= 1000 ? v - 1000 : (NUMBER_FONTS[v] ?? v));
+
+/** The font of a number that is in the music font by itself (P = 0). */
+function digitFont(n: number, more: Partial<ChoiceSetting> = {}): ChoiceSetting {
+  return fontSetting(
+    'f-font',
+    'Font',
+    'Music font',
+    (p) => (p(n) === 0 || numberFont(p(n)) === MUSIC_FONT ? DEFAULT_FONT : numberFont(p(n))),
+    (font) => [[n, font === DEFAULT_FONT ? 0 : 1000 + font]],
+    { without: [MUSIC_FONT], ...more },
+  );
+}
+
+/** The font, 1 to 33, of a number at a slur or bracket (P14): 34 stands for font 0, a fraction is part of a slur. */
+function slurFont(byDefault: string): ChoiceSetting {
+  return fontSetting(
+    'f-font',
+    'Font',
+    byDefault,
+    (p) => (whole(p(14)) === 0 ? DEFAULT_FONT : whole(p(14)) === 34 ? 0 : whole(p(14))),
+    (font) => [[14, font === DEFAULT_FONT ? 0 : font === 0 ? 34 : font]],
+    { without: [34, MUSIC_FONT] },
+  );
 }
 
 function choice(id: string, n: number, label: string, options: [number, string][], more: Partial<ChoiceSetting> = {}): ChoiceSetting {
@@ -132,12 +278,26 @@ function toggle(id: string, n: number, label: string, on: number, more: Partial<
   return { kind: 'toggle', id, label, get: (p) => p(n) === on, set: (yes) => [[n, yes ? on : 0]], ...more };
 }
 
-/** The staff above or below the own one, in P12 (notes) or P17 (rests). */
+/** The staff above or below the own one, in the units of P12 (notes) or P17 (rests). */
 function onStaff(n: number): ChoiceSetting {
   return choice(`f-on-staff`, n, 'Shown on', [[0, 'Own'], [1, 'Above'], [2, 'Below']], {
     buttons: true,
     help: 'Draws the item on the staff above or below the one it belongs to.',
+    get: (p) => digit(p(n), 1),
+    set: (v, p) => [[n, withDigit(p(n), 1, v)]],
   });
+}
+
+/** One digit of parameter n as a box to tick. */
+function digitToggle(id: string, n: number, unit: number, label: string, more: Partial<ToggleSetting> = {}): ToggleSetting {
+  return {
+    kind: 'toggle',
+    id,
+    label,
+    get: (p) => digit(p(n), unit) !== 0,
+    set: (on, p) => [[n, withDigit(p(n), unit, on ? 1 : 0)]],
+    ...more,
+  };
 }
 
 /** Cue or mini size: P4 ± 100. */
@@ -169,24 +329,144 @@ const POSITION = number(3, 'Position', {
 });
 const OFFSET = number(15, 'Offset', { help: 'Shifts the item horizontally without changing its position for Lineup and Justify.', step: 0.5 });
 
+/** P1 of texts, whose characters leave no room for P25 and P26: their layer and colour are P15 and P16, read when P14 is -1. */
+const TEXT = 16;
+const isTextItem = (p: P) => p(1) === TEXT;
+const textColoured = (p: P) => p(14) === -1;
+
+/** Blanks as a number: a file name's characters (P14 on) may be padded with them up to P25 and P26. */
+const BLANK = 1e-6;
+const unlessBlank = (v: number) => (Math.abs(v) < BLANK ? 0 : v);
+/** Whether P25 and P26 are free of a file name of user symbols and pictures. */
+const hasShortName = (p: P) => unlessBlank(p(24)) === 0;
+const USER_SYMBOL = 11;
+const hasColour = (p: P) => p(1) !== USER_SYMBOL || hasShortName(p);
+
+const colourOf = (p: P) => (!isTextItem(p) ? unlessBlank(p(26)) : textColoured(p) ? p(16) : 0);
+const layerOf = (p: P) => (!isTextItem(p) ? unlessBlank(p(25)) : textColoured(p) ? p(15) : 0);
+
+/** The colour and layer of a text, both 0 again where they are the defaults. */
+function setOfText(colour: number, layer: number): Change[] {
+  return colour === 0 && layer === 0
+    ? cleared(14, 15, 16)
+    : [
+        [14, -1],
+        [15, layer],
+        [16, colour],
+      ];
+}
+
+/** SCORE's colours: 0 black, up to 1 a grey (1 white), above `rrggbb` in per cent, 99 for all of it. */
+function hexOf(colour: number): string {
+  const hex = (channel: number) => Math.round(channel * 255).toString(16).padStart(2, '0');
+  if (colour <= 0) return '#000000';
+  if (colour <= 1) return `#${hex(colour).repeat(3)}`;
+  const v = Math.trunc(colour);
+  return `#${[Math.trunc(v / 10000), Math.trunc(v / 100), v].map((c) => hex(c % 100 === 99 ? 1 : (c % 100) / 100)).join('')}`;
+}
+
+function colourFrom(hex: string): number {
+  const channels = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+  const [r = 0, g = 0, b = 0] = channels;
+  if (r === g && g === b) return Math.round(r * 1000) / 1000;
+  const [rr = 0, gg = 0, bb = 0] = channels.map((c) => Math.min(99, Math.round(c * 100)));
+  const v = rr * 10000 + gg * 100 + bb;
+  // 1 would be white.
+  return v === 1 ? 2 : v;
+}
+
+const COLOUR: ColourSetting = {
+  kind: 'colour',
+  id: 'f-colour',
+  label: 'Colour',
+  help: 'The colour it is printed in. White shows as light grey on the screen, so that it can be found.',
+  when: (p) => hasColour(p) && colourOf(p) >= 0,
+  get: (p) => hexOf(colourOf(p)),
+  set: (hex, p) => (isTextItem(p) ? setOfText(colourFrom(hex), layerOf(p)) : [[26, colourFrom(hex)]]),
+};
+
+const LAYER: NumberSetting = {
+  kind: 'number',
+  id: 'f-layer',
+  label: 'Layer',
+  help: 'A number for SCORE’s colour and grey layers.',
+  step: 1,
+  get: layerOf,
+  when: hasColour,
+  set: (layer, p) => (isTextItem(p) ? setOfText(colourOf(p), layer) : [[25, layer]]),
+  note: (v) => (v === 0 ? 'none' : null),
+};
+
+const COLOURS: Section = { title: 'Colour', settings: [COLOUR, LAYER], folded: true };
+
+const ROTATION_HELP = 'Clockwise, in degrees.';
+
+/** Where part extraction puts an item: the hundreds of P6 of symbols, numbers and texts. */
+const partsOf = (p6: number) => Math.floor(Math.abs(p6) / 100 + 1e-6) * 100;
+
+/** A size in P6 below its part-extraction hundreds; negative mirrors a symbol. */
+function partSize(more: Partial<NumberSetting> = {}): NumberSetting {
+  return defaulted(6, 'Size', 'normal (1)', {
+    get: (p) => tidy(p(6) - Math.sign(p(6)) * partsOf(p(6))),
+    set: (v, p) => [[6, (v < 0 ? -1 : 1) * (partsOf(p(6)) + Math.abs(v))]],
+    ...more,
+  });
+}
+
+const PARTS: ChoiceSetting = {
+  kind: 'choice',
+  id: 'f-parts',
+  label: 'In parts',
+  help: 'Which parts the part extractor puts it in, as for titles and tempo marks.',
+  options: [
+    { value: 0, label: 'Its staff’s part' },
+    { value: 100, label: 'Every part' },
+    { value: 200, label: 'No part' },
+    { value: 300, label: 'Every part, size 1' },
+  ],
+  get: (p) => partsOf(p(6)),
+  set: (parts, p) => [[6, (p(6) < 0 ? -1 : 1) * (Math.abs(p(6)) - partsOf(p(6)) + parts)]],
+};
+
 function placement(...more: Setting[]): Section {
   return { title: 'Placement', settings: [STAFF, POSITION, ...more] };
 }
 
 /** The ends of a line, slur or beam: position (P3, P6) and level (P4, P5). */
-function ends(rightLevel = true): Setting[] {
-  const end = number(6, 'position', { step: 0.5, help: 'Horizontal position of the right end.' });
+function ends(start: NumberSetting = number(4, 'level')): Setting[] {
   return [
-    {
-      kind: 'pair',
-      label: 'Start',
-      help: 'Horizontal position and level of the left end.',
-      fields: [number(3, 'position', { step: 0.5 }), number(4, 'level')],
-    },
-    rightLevel
-      ? { kind: 'pair', label: 'End', help: 'Horizontal position and level of the right end.', fields: [end, number(5, 'level')] }
-      : { ...end, label: 'End' },
+    pair('Start', number(3, 'position', { step: 0.5 }), start, { help: 'Horizontal position and level of the left end.' }),
+    pair('End', number(6, 'position', { step: 0.5 }), number(5, 'level'), { help: 'Horizontal position and level of the right end.' }),
   ];
+}
+
+/** Whether P17 and P18 move the ends of a line or slur (P16 = 1). */
+const endsShifted = (p: P) => p(16) === 1;
+
+/** Moves both ends sideways: P17 and P18, switched on by P16 = 1. */
+function endShifts(when: (p: P) => boolean): PairSetting {
+  const end = (n: number, other: number, label: string) =>
+    number(n, label, {
+      id: `f-end-shift-${n}`,
+      step: 0.5,
+      get: (p) => (endsShifted(p) ? p(n) : 0),
+      set: (v, p) => {
+        const kept = endsShifted(p) ? p(other) : 0;
+        // P17 may hold something else (an ending's letter) while nothing is shifted.
+        if (v === 0 && !endsShifted(p)) return [];
+        return v === 0 && kept === 0
+          ? cleared(16, 17, 18)
+          : [
+              [16, 1],
+              [n, v],
+              [other, kept],
+            ];
+      },
+    });
+  return pair('Ends moved', end(17, 18, 'left end'), end(18, 17, 'right end'), {
+    when,
+    help: 'Moves the drawn ends sideways without changing their positions for Lineup and Justify.',
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +511,7 @@ function pitchName(p: P, ctx: Context): string {
 
 /** The name of a note at level `lvl` with accidental `accidental` (P5's units digit) in clef `clef`, e.g. "F♯4". */
 export function noteName(lvl: number, accidental: number, clef: Context['clef']): string {
-  return pitchName((n) => (n === 4 ? lvl : n === 5 ? accidental : 0), { clef, symbolName: () => null });
+  return pitchName((n) => (n === 4 ? lvl : n === 5 ? accidental : 0), { clef, symbolName: () => null, exact: () => 0 });
 }
 
 const INPUT_SIGNS = ['', 'F', 'S', 'N', 'FF', 'SS'];
@@ -270,7 +550,7 @@ export function pitchLevel(text: string, clef: Context['clef']): { level: number
   if (!match) return null;
   const accidental = ACCIDENTAL_WORDS[(match[2] ?? '').toLowerCase()] ?? 0;
   const step = 7 * Number(match[3]) + LETTERS.indexOf(match[1]!.toUpperCase());
-  return { level: step - 27 + clefShift({ clef, symbolName: () => null }), accidental };
+  return { level: step - 27 + clefShift({ clef, symbolName: () => null, exact: () => 0 }), accidental };
 }
 
 const ORDINALS = ['', '1st', '2nd', '3rd', '4th'];
@@ -326,6 +606,8 @@ const TUPLETS: [number, string][] = [
 /** P7 of 64 and more: a grace note (RHG writes 65). */
 const GRACE = 64;
 const GRACE_VALUE = -1;
+/** P7 -1: the note counts for nothing in Justify. */
+const NO_VALUE = -2;
 
 interface Rhythm {
   value: number;
@@ -341,7 +623,25 @@ function rhythmOf(quarters: number, dots: number): Rhythm | null {
   return null;
 }
 
-const noteDots = (p: P) => digit(p(9), 10);
+/** What P6 makes of a note's head. */
+const SHAPE = 0;
+/** ±20 … ±25: a round head with the note's name in it. */
+const NAMED = 1;
+/** -(10·tuning + strings): a fret number on a string instead of a head. */
+const TABLATURE = 2;
+const SYMBOL = 3;
+
+function headKind(p: P): number {
+  const h = Math.trunc(p(6));
+  if (Math.abs(h) >= 20 && Math.abs(h) <= 25) return NAMED;
+  if (h <= -4 && Math.trunc(h / 20) !== -1) return TABLATURE;
+  return h > 25 ? SYMBOL : SHAPE;
+}
+const isTablature = (p: P) => headKind(p) === TABLATURE;
+/** P5, P8, P9, P11 … hold what notes with a head have. */
+const hasHead = (p: P) => !isTablature(p);
+
+const noteDots = (p: P) => (isTablature(p) ? 0 : digit(p(9), 10));
 const noteRhythm = (p: P) => rhythmOf(p(7), noteDots(p)) ?? rhythmOf(p(7), 0);
 
 /** Duration in words, e.g. "dotted eighth", "triplet 16th". */
@@ -362,19 +662,20 @@ const plainHead = (p6: number) => p6 >= 0 && p6 < 20 && p6 % 10 <= 3;
  * would (it is beamed).
  */
 function setNoteValue(index: number, p: P): Change[] {
+  if (index === NO_VALUE) return [[7, -1]];
   if (index === GRACE_VALUE) {
-    return [
+    const small: Change[] = [
       [4, atLevel(level(p(4)), true)],
       [7, 65],
-      [8, 101],
-      [9, 1],
     ];
+    return isTablature(p) ? small : [...small, [8, 101], [9, 1]];
   }
   const value = VALUES[index]!;
   const wasGrace = p(7) >= GRACE;
   const rhythm = wasGrace ? null : noteRhythm(p);
   const dots = wasGrace ? 0 : noteDots(p);
   const changes: Change[] = [[7, value.quarters * DOT_FACTOR[dots]! * (rhythm?.tuplet ?? 1)]];
+  if (isTablature(p)) return wasGrace ? [...changes, [4, level(p(4))]] : changes;
   if (plainHead(p(6))) changes.push([6, (p(6) >= 10 ? 10 : 0) + value.head]);
   const beamed = rhythm !== null && VALUES[rhythm.value]!.tails > 0 && digit(p(9), 1) === 0;
   if (!beamed) changes.push([9, withDigit(wasGrace ? 0 : p(9), 1, value.tails)]);
@@ -387,11 +688,13 @@ const NOTE_VALUE: ChoiceSetting = {
   id: 'f-value',
   label: 'Value',
   help: 'Sets the duration, the head and the tails together, as the RH commands do; dots and tuplet stay. Beamed notes get no tails.',
-  options: [...VALUES.map((v, i) => ({ value: i, label: v.name })), { value: GRACE_VALUE, label: 'Grace note' }],
-  get: (p) => (p(7) >= GRACE ? GRACE_VALUE : (noteRhythm(p)?.value ?? NaN)),
+  options: [...VALUES.map((v, i) => ({ value: i, label: v.name })), { value: GRACE_VALUE, label: 'Grace note' }, { value: NO_VALUE, label: 'None (left out of Justify)' }],
+  get: (p) => (p(7) >= GRACE ? GRACE_VALUE : p(7) === -1 ? NO_VALUE : (noteRhythm(p)?.value ?? NaN)),
   set: setNoteValue,
   other: (p) => `Other (${p(7)} quarters)`,
 };
+
+const DOTS = [0, 1, 2, 3].map((value) => ({ value, label: value === 0 ? 'None' : String(value) }));
 
 const NOTE_DOTS: ChoiceSetting = {
   kind: 'choice',
@@ -399,12 +702,8 @@ const NOTE_DOTS: ChoiceSetting = {
   label: 'Dots',
   buttons: true,
   help: 'Augmentation dots; the duration changes with them.',
-  when: (p) => p(7) > 0 && p(7) < GRACE,
-  options: [
-    { value: 0, label: 'None' },
-    { value: 1, label: '1' },
-    { value: 2, label: '2' },
-  ],
+  when: (p) => p(7) > 0 && p(7) < GRACE && hasHead(p),
+  options: DOTS,
   get: noteDots,
   set: (dots, p) => [
     [7, (p(7) / DOT_FACTOR[noteDots(p)]!) * DOT_FACTOR[dots]!],
@@ -456,7 +755,7 @@ const SLASHED: ToggleSetting = {
   id: 'f-slash',
   label: 'Slashed',
   help: 'A slash through the tail of a grace note.',
-  when: (p) => isSmall(p(4)),
+  when: (p) => isSmall(p(4)) && hasHead(p),
   get: (p) => Math.abs(p(8)) >= 100,
   set: (on, p) => {
     const length = Math.abs(p(8)) >= 100 ? p(8) - 100 * Math.sign(p(8)) : p(8);
@@ -477,15 +776,46 @@ const HEADS: [number, string][] = [
   [9, 'Oval / X'],
 ];
 
+/** What the head's list puts in P6 for the kinds that are no plain shape; 89 is a round symbol to start from. */
+const NAMED_HEAD = 20;
+const SIX_STRINGS = -6;
+const ROUND_SYMBOL = 89;
+
+/** The parameters that say one thing of a head and its stem and another of a tablature number. */
+const READ_OTHERWISE = [8, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20];
+
+function headShape(p: P): number {
+  switch (headKind(p)) {
+    case NAMED:
+      return NAMED_HEAD;
+    case TABLATURE:
+      return SIX_STRINGS;
+    case SYMBOL:
+      return ROUND_SYMBOL;
+    default: {
+      const h = Math.trunc(p(6));
+      return h >= 0 ? h % 10 : h === -3 ? 3 : h >= -2 ? 7 : NaN;
+    }
+  }
+}
+
 const NOTE_HEAD: ChoiceSetting = {
   kind: 'choice',
   id: 'f-head',
   label: 'Head',
-  help: 'The note head’s shape. A library symbol number from 20 on draws that symbol; negative numbers are tablature.',
-  options: HEADS.map(([value, label]) => ({ value, label })),
-  get: (p) => (p(6) === -1 ? 7 : p(6) >= 0 && p(6) < 20 ? p(6) % 10 : NaN),
-  set: (head, p) => [[6, (p(6) >= 10 && p(6) < 20 ? 10 : 0) + head]],
-  other: (p) => (p(6) < 0 ? `Tablature (${-p(6)} strings)` : `Symbol ${p(6)}`),
+  help: 'The note head’s shape, the note’s name in a round head, any symbol of the libraries, or a fret number of a tablature.',
+  options: [
+    ...HEADS.map(([value, label]) => ({ value, label })),
+    { value: NAMED_HEAD, label: 'Note name' },
+    { value: ROUND_SYMBOL, label: 'Library symbol' },
+    { value: SIX_STRINGS, label: 'Tablature' },
+  ],
+  get: headShape,
+  set: (head, p) => {
+    const p6 = head >= 0 && head < 10 && p(6) >= 10 && p(6) < 20 ? 10 + head : head;
+    return [[6, p6], ...(isTablature(p) !== (head === SIX_STRINGS) ? cleared(...READ_OTHERWISE) : [])];
+  },
+  other: (p) => `Head ${p(6)}`,
 };
 
 const MARKS: [number, string][] = [
@@ -498,6 +828,9 @@ const MARKS: [number, string][] = [
   [8, 'Wedge + staccato'],
   [9, 'Accent + staccato'],
   [10, 'Tenuto + staccato'],
+  [26, '2 staccato dots'],
+  [27, '3 staccato dots'],
+  [28, '4 staccato dots'],
   [25, 'Accent + tenuto'],
   [14, 'Fermata'],
   [11, 'Down bow'],
@@ -536,8 +869,104 @@ const MARK: ChoiceSetting = {
   },
   other: (p) => `Mark ${markOf(p)}`,
 };
+const HEAVY_LINE = 99;
+const hasMark = (p: P) => hasHead(p) && markOf(p) !== 0;
+const hasPlacedMark = (p: P) => hasMark(p) && markOf(p) !== HEAVY_LINE;
 
-const hasMark = (p: P) => markOf(p) !== 0;
+/** The marks whose shift in P11's decimals (when P14 is 0) points down at a note with its stem up: those at the head. */
+const AT_HEAD = [4, 5, 6, 7, 8, 9, 10, 19];
+const markLift = (p: P) => {
+  if (p(14) !== 0) return p(14);
+  const d = tidy(decimals(p(11)) * 10);
+  return digit(p(5), 10) === 1 && (AT_HEAD.includes(markOf(p)) || markOf(p) >= 25) ? 0 - d : d;
+};
+
+const hasAccidental = (p: P) => hasHead(p) && digit(p(5), 1) !== 0;
+const hasStem = (p: P) => hasHead(p) && digit(p(5), 10) !== 0;
+const hasDots = (p: P) => noteDots(p) > 0;
+const isNamed = (p: P) => headKind(p) === NAMED;
+
+/** ±24 and ±25: the round head without a letter. */
+const NO_LETTER = 24;
+
+/** P17 of a note: where the stem starts, below the hundreds of its thickness. */
+const stemStart = (p: P) => tidy(p(17) - Math.trunc(p(17) / 100) * 100);
+const stemWidth = (p: P) => Math.abs(Math.trunc(p(17) / 100));
+const stemSource = (start: number, width: number): Change[] => [[17, (start < 0 ? -1 : 1) * (width * 100 + Math.abs(start))]];
+
+/** P30 of a note, xy: y ledger lines, by x from the note up, from the step above up, from the step below down or from the note down. */
+const LEDGER_UP = 1;
+const LEDGER_NONE = -1;
+const ledgerFrom = (p: P) => {
+  const v = Math.trunc(p(30));
+  if (v < 0) return LEDGER_NONE;
+  if (v <= 3) return v;
+  return v < 10 ? 3 : Math.min(4, Math.trunc(v / 10));
+};
+const ledgerCount = (p: P) => (p(30) <= 3 ? 1 : Math.trunc(p(30)) % 10);
+
+// A tablature number: P6 = -(10 · tuning + strings).
+
+/** Tunings whose strings and frets are typed rather than worked out from the pitch. */
+const BY_HAND = 4;
+const TUNINGS: [number, string][] = [
+  [0, 'Guitar'],
+  [8, 'Guitar, an octave higher'],
+  [9, 'Guitar, an octave lower'],
+  [15, 'Guitar, two octaves higher'],
+  [1, 'Lute'],
+  [BY_HAND, 'None, frets typed'],
+];
+const tuningOf = (p: P) => {
+  const t = Math.trunc(-p(6) / 10);
+  return TUNINGS.some(([v]) => v === t) ? t : BY_HAND;
+};
+const stringsOf = (p: P) => Math.trunc(-p(6)) % 10;
+const strings = (tuning: number, count: number): Change[] => [[6, -(10 * tuning + clamp(Math.round(count), tuning === 0 ? 4 : 1, 9))]];
+const isTuned = (p: P) => isTablature(p) && tuningOf(p) !== BY_HAND;
+const isByHand = (p: P) => isTablature(p) && tuningOf(p) === BY_HAND;
+
+const tabParenthesised = (p: P) => whole(p(12)) >= 100;
+
+/** What P9 writes on the string: a number, X for -1, a letter from 1001 (A) and 2001 (a), "Tie" for 99 in parentheses. */
+function fretText(p: P): string {
+  const v = Math.trunc(p(9));
+  if (v === -1) return 'X';
+  if (v > 2000) return String.fromCharCode(96 + (v % 1000));
+  if (v > 1000) return String.fromCharCode(64 + (v % 1000));
+  return v === 99 && tabParenthesised(p) ? 'Tie' : String(v);
+}
+
+function parseFret(text: string, p: P): Change[] | null {
+  const t = text.trim();
+  if (/^x$/i.test(t)) return [[9, -1]];
+  if (/^tie$/i.test(t)) {
+    return [
+      [9, 99],
+      [12, 100 + (whole(p(12)) % 100)],
+    ];
+  }
+  if (/^[A-Z]$/.test(t)) return [[9, 1000 + t.charCodeAt(0) - 64]];
+  if (/^[a-z]$/.test(t)) return [[9, 2000 + t.charCodeAt(0) - 96]];
+  return /^\d{1,2}$/.test(t) ? [[9, Number(t)]] : null;
+}
+
+/** How a string is retuned, from its two digits in P16–P18: 1–20 half steps up, 21–32 down, from 33 a pitch. */
+function retuned(string: number): NumberSetting {
+  const n = 16 + Math.floor((string - 1) / 2);
+  const unit = string % 2 === 1 ? 100 : 1;
+  const code = (p: P) => Math.trunc(Math.floor(p(n)) / unit) % 100;
+  return number(n, `string ${string}`, {
+    id: `f-string-${string}`,
+    get: (p) => (code(p) > 20 && code(p) <= 32 ? 20 - code(p) : code(p)),
+    set: (v, p) => {
+      const r = Math.round(v);
+      const c = r > 32 ? Math.min(99, r) : r < 0 ? 20 + Math.min(12, -r) : Math.min(20, r);
+      return [[n, Math.floor(p(n)) + (c - code(p)) * unit]];
+    },
+    note: (v) => (v > 32 ? 'as a pitch, 60 = C4' : 'half steps'),
+  });
+}
 
 const NOTE_SECTIONS: Section[] = [
   {
@@ -552,21 +981,14 @@ const NOTE_SECTIONS: Section[] = [
         get: (p) => digit(p(5), 1),
         set: (d, p) => [[5, withDigit(p(5), 1, d)]],
       },
-      {
-        kind: 'toggle',
-        id: 'f-accidental-paren',
-        label: 'Parenthesised',
-        help: 'Parentheses around the accidental.',
-        when: (p) => digit(p(5), 1) !== 0,
-        get: (p) => digit(p(5), 100) === 1,
-        set: (on, p) => [[5, withDigit(p(5), 100, on ? 1 : 0)]],
-      },
+      digitToggle('f-accidental-paren', 5, 100, 'Parenthesised', { help: 'Parentheses around the accidental.', when: hasAccidental }),
       {
         kind: 'choice',
         id: 'f-stem',
         label: 'Stem',
         buttons: true,
         help: 'In a chord only the note at the stem’s end has a stem: the top note when it points down, the bottom one when up.',
+        when: hasHead,
         options: [
           { value: 0, label: 'None' },
           { value: 1, label: 'Up' },
@@ -575,18 +997,134 @@ const NOTE_SECTIONS: Section[] = [
         get: (p) => digit(p(5), 10),
         set: (d, p) => [[5, withDigit(p(5), 10, d)]],
       },
-      { ...STEM_LENGTH, when: (p) => digit(p(5), 10) !== 0 },
+      { ...STEM_LENGTH, when: hasStem },
       NOTE_HEAD,
+      number(6, 'Symbol', {
+        id: 'f-head-symbol',
+        help: 'The library symbol drawn as the head, by its number; Choose shows them all.',
+        pick: 'symbol',
+        when: (p) => headKind(p) === SYMBOL,
+        set: (v) => [[6, Math.max(26, Math.round(v))]],
+        note: (v, _p, ctx) => ctx.symbolName(v),
+      }),
       {
         kind: 'toggle',
         id: 'f-head-paren',
         label: 'Head in ( )',
         help: 'Parentheses around the note head.',
-        when: (p) => p(6) >= 0 && p(6) < 20,
+        when: (p) => headKind(p) === SHAPE && p(6) >= 0,
         get: (p) => p(6) >= 10,
         set: (on, p) => [[6, (p(6) % 10) + (on ? 10 : 0)]],
       },
+      {
+        kind: 'choice',
+        id: 'f-name-clef',
+        label: 'Named in',
+        help: 'The clef in which the letter in the head names the note.',
+        when: isNamed,
+        options: [
+          { value: 20, label: 'Treble clef' },
+          { value: 21, label: 'Bass clef' },
+          { value: 22, label: 'Alto clef' },
+          { value: 23, label: 'Tenor clef' },
+          { value: NO_LETTER, label: 'No letter' },
+        ],
+        get: (p) => Math.min(NO_LETTER, whole(p(6))),
+        set: (v, p) => [[6, p(6) < 0 ? -v : v]],
+      },
+      {
+        kind: 'toggle',
+        id: 'f-name-hollow',
+        label: 'Hollow',
+        help: 'A white head with a black letter, for half and whole notes.',
+        when: isNamed,
+        get: (p) => p(6) < 0,
+        set: (on, p) => [[6, on ? -Math.abs(p(6)) : Math.abs(p(6))]],
+      },
+      ...only(
+        (p) => isNamed(p) && whole(p(6)) < NO_LETTER,
+        fontSetting('f-name-font', 'Letter font', 'Helvetica-Bold', (p) => (p(21) === 0 ? DEFAULT_FONT : p(21)), (font) => [[21, font === DEFAULT_FONT ? 0 : font]], {
+          without: [0, MUSIC_FONT],
+        }),
+        defaulted(24, 'Letter size', 'normal (1)'),
+        pair('Letter moved', number(22, 'right', { step: 0.1 }), number(23, 'up', { step: 0.1 })),
+      ),
     ],
+  },
+  {
+    title: 'Tablature',
+    settings: [
+      {
+        kind: 'choice',
+        id: 'f-tab-tuning',
+        label: 'Tuning',
+        help: 'The strings on which the fret number is worked out from the pitch, or none to type string and fret.',
+        when: isTablature,
+        options: TUNINGS.map(([value, label]) => ({ value, label })),
+        get: tuningOf,
+        set: (tuning, p) => [...strings(tuning, stringsOf(p)), ...((tuning === BY_HAND) === isByHand(p) ? [] : ([[8, tuning === BY_HAND ? 1 : 0], [9, 0]] as Change[]))],
+      },
+      number(6, 'Strings', { id: 'f-tab-strings', help: 'How many strings, the lines of the staff.', when: isTablature, get: stringsOf, set: (v, p) => strings(Math.trunc(-p(6) / 10), v) }),
+      number(8, 'String', { id: 'f-tab-string', when: isByHand, note: (v) => (v === 0 ? 'none: nothing is drawn' : '1 is the top one') }),
+      {
+        kind: 'text',
+        id: 'f-tab-fret',
+        label: 'Fret',
+        placeholder: 'e.g. 3, X, a',
+        help: 'The fret number, X for a muted string, a letter for lute tablature, or Tie.',
+        when: isByHand,
+        show: fretText,
+        parse: parseFret,
+        step: (delta, p) => (p(9) + delta >= 0 && p(9) + delta < 99 ? [[9, p(9) + delta]] : []),
+      },
+      toggle('f-tab-muted', 9, 'Muted (X)', -1, { help: 'An X in place of the fret number.', when: isTuned }),
+      number(8, 'From string', {
+        id: 'f-tab-from',
+        help: 'Puts the note on this string or a lower one, where it could be played higher up.',
+        when: isTuned,
+        note: (v) => (v === 0 ? 'the highest that has it' : '1 is the top one'),
+      }),
+      ...only(
+        isTablature,
+        {
+          kind: 'toggle',
+          id: 'f-tab-paren',
+          label: 'In ( )',
+          get: tabParenthesised,
+          set: (on, p) => [[12, (whole(p(12)) % 100) + (on ? 100 : 0)]],
+        },
+        toggle('f-tab-clear', 20, 'Covers the line', 1, { help: 'Leaves the string’s line out behind the number.' }),
+        fontSetting(
+          'f-tab-font',
+          'Font',
+          'Helvetica-Bold',
+          (p) => (whole(p(12)) % 100 === 0 ? DEFAULT_FONT : whole(p(12)) % 100),
+          (font, p) => [[12, (tabParenthesised(p) ? 100 : 0) + (font === DEFAULT_FONT ? 0 : font)]],
+          { without: [0, MUSIC_FONT] },
+        ),
+        number(14, 'Moved up', { id: 'f-tab-up', step: 0.1, note: steps }),
+        number(13, 'Rotation', { id: 'f-tab-rotation', help: ROTATION_HELP, note: degrees }),
+      ),
+    ],
+  },
+  {
+    title: 'Strings retuned',
+    folded: true,
+    settings: only(
+      isTuned,
+      pair('Tuned', retuned(1), retuned(2)),
+      pair('Then', retuned(3), retuned(4)),
+      pair('And', retuned(5), retuned(6)),
+      number(19, 'All strings', { id: 'f-tab-all', when: (p) => p(19) < 100, set: (v) => [[19, Math.min(99, v)]], note: () => 'half steps' }),
+      {
+        kind: 'toggle',
+        id: 'f-tab-low',
+        label: 'Strings 7 and 8',
+        help: 'Retunes strings 7 and 8 as strings 5 and 6.',
+        get: (p) => p(19) >= 100,
+        set: (on) => [[19, on ? 100 : 0]],
+      },
+    ),
   },
   {
     title: 'Rhythm',
@@ -595,6 +1133,14 @@ const NOTE_SECTIONS: Section[] = [
       NOTE_DOTS,
       tupletSetting(noteDots),
       durationSetting(noteDots),
+      number(9, 'Tails', {
+        id: 'f-tails',
+        help: 'The tails on the stem; none for beamed notes.',
+        when: hasHead,
+        get: (p) => digit(p(9), 1),
+        set: (v, p) => [[9, withDigit(p(9), 1, clamp(Math.round(v), 0, 9))]],
+        note: (v) => (v === 0 ? 'none' : null),
+      }),
       smallSize('Cue size', 'Draws the note smaller; grace notes are cue size too.'),
       SLASHED,
     ],
@@ -602,24 +1148,36 @@ const NOTE_SECTIONS: Section[] = [
   {
     title: 'Mark',
     settings: [
-      MARK,
+      { ...MARK, when: hasHead },
       {
         kind: 'toggle',
         id: 'f-mark-side',
         label: 'On stem side',
         help: 'Puts the mark at the end of the stem instead of at the head.',
-        when: hasMark,
+        when: hasPlacedMark,
         get: (p) => p(11) < 0,
         set: (on, p) => [[11, on ? -Math.abs(p(11)) : Math.abs(p(11))]],
       },
-      {
-        kind: 'pair',
-        label: 'Shift',
-        help: 'Moves the mark from its default place, in steps; right 99 centres it on the stem.',
-        when: hasMark,
-        fields: [number(13, 'right', { step: 0.5 }), number(14, 'up', { step: 0.5 })],
-      },
-      defaulted(18, 'Mark size', 'default', { when: hasMark }),
+      pair(
+        'Shift',
+        number(13, 'right', { step: 0.5 }),
+        number(14, 'up', {
+          step: 0.5,
+          get: markLift,
+          set: (v, p) => [
+            [14, v],
+            [11, (p(11) < 0 ? -1 : 1) * markOf(p)],
+          ],
+        }),
+        { help: 'Moves the mark from its default place, in steps; right 99 centres it on the stem.', when: hasPlacedMark },
+      ),
+      pair(
+        'Line',
+        number(13, 'from', { id: 'f-heavy-from', step: 0.5, note: (v) => (v === 0 ? 'at the head' : null) }),
+        number(14, 'to', { id: 'f-heavy-to', step: 0.5, note: (v) => (v === 0 ? '10' : null) }),
+        { help: 'Where the heavy line starts and ends, as far right of the note.', when: (p) => hasMark(p) && markOf(p) === HEAVY_LINE },
+      ),
+      defaulted(18, 'Mark size', 'default', { when: hasPlacedMark }),
     ],
   },
   placement(
@@ -628,10 +1186,75 @@ const NOTE_SECTIONS: Section[] = [
       help: 'Moves the head sideways without changing its position for Lineup and Justify, for seconds in chords and for voices: 10 one head width right, 20 left; −9.9 to 9.9 in steps.',
       note: (v) => (v === 10 ? 'one head width right' : v === 20 ? 'one head width left' : v === 110 ? 'right, with the accidental' : null),
     }),
-    onStaff(12),
+    { ...onStaff(12), when: hasHead },
     defaulted(15, 'Size', 'normal (1)'),
-    defaulted(20, 'Width', 'normal (1)'),
+    defaulted(20, 'Width', 'normal (1)', { when: hasHead }),
   ),
+  {
+    title: 'Accidental, dots and stem',
+    folded: true,
+    settings: [
+      ...only(
+        hasAccidental,
+        decimalShift(5, 'Accidental moved', -1, { id: 'f-accidental-shift', help: 'Moves the accidental right, or left for less than 0.', note: steps }),
+        defaulted(29, 'Accidental size', 'normal (1)'),
+        pixels(28, 'Accidental width'),
+      ),
+      ...only(
+        hasDots,
+        digitToggle('f-dot-below', 9, 100, 'Dots below line', { help: 'At a note on a line, dots in the space below it instead of above, for the lower voice.' }),
+        digitToggle('f-dot-far', 9, 1000, 'Dots clear of a second', { help: 'Moves the dots right by a head width, past a head on the other side of the stem.' }),
+        decimalShift(9, 'Dots moved right', 1, { id: 'f-dot-right', note: steps }),
+        number(19, 'Dots moved up', { step: 0.5, note: steps }),
+        defaulted(31, 'Dot size', 'normal (1)'),
+      ),
+      ...only(
+        (p) => hasStem(p) && !isNamed(p),
+        number(17, 'Stem starts', {
+          id: 'f-stem-start',
+          step: 0.1,
+          help: 'How far from the head’s middle the stem starts, in scale steps.',
+          get: stemStart,
+          set: (v, p) => stemSource(v, stemWidth(p)),
+          note: (v) => (v === 0 ? 'at the head' : 'steps'),
+        }),
+        pixels(17, 'Stem width', 'normal', { id: 'f-stem-width', get: stemWidth, set: (v, p) => stemSource(stemStart(p), Math.max(0, Math.round(v))) }),
+      ),
+    ],
+  },
+  {
+    title: 'Ledger lines',
+    folded: true,
+    settings: only(
+      hasHead,
+      {
+        kind: 'choice',
+        id: 'f-ledger',
+        label: 'Lines',
+        options: [
+          { value: 0, label: 'As the note needs' },
+          { value: LEDGER_NONE, label: 'None' },
+          { value: LEDGER_UP, label: 'From the note up' },
+          { value: 4, label: 'From the note down' },
+          { value: 2, label: 'From the step above, up' },
+          { value: 3, label: 'From the step below, down' },
+        ],
+        get: ledgerFrom,
+        set: (from, p) => [[30, from > 0 ? from * 10 + (p(30) > 0 ? ledgerCount(p) : 1) : from]],
+      },
+      number(30, 'How many', { id: 'f-ledger-count', when: (p) => p(30) > 0, get: ledgerCount, set: (v, p) => [[30, ledgerFrom(p) * 10 + clamp(Math.round(v), 0, 9)]] }),
+      number(16, 'Line width', { help: 'Print pixels (1/600 inch) wider than normal; 99 for the width of the staff lines.', note: (v) => (v === 0 ? 'normal' : v === 99 ? 'as the staff lines' : 'pixels') }),
+      toggle('f-ledger-colour', 27, 'In the note’s colour', 1, { get: (p) => p(27) !== 0 }),
+      number(12, 'Staff lines', {
+        id: 'f-ledger-staff',
+        help: 'How many lines the staff has, for notes above a staff of more or fewer than five.',
+        get: (p) => Math.trunc(whole(p(12)) / 100),
+        set: (v, p) => [[12, Math.max(0, Math.round(v)) * 100 + (whole(p(12)) % 100)]],
+        note: (v) => (v === 0 ? 'five' : null),
+      }),
+    ),
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -651,8 +1274,14 @@ const REST_TYPES: [number, string][] = [
 
 /** The rest type of P5, without the hundred of parentheses. */
 const restType = (p: P) => (Math.abs(p(5)) >= 100 ? Math.trunc(p(5)) % 100 : Math.trunc(p(5)));
-const restDots = (p: P) => (p(6) > 0 && p(6) <= 3 ? p(6) : 0);
+const restDots = (p: P) => (p(6) > 0 && p(6) < 4 ? whole(p(6)) : 0);
 const restValue = (p: P) => VALUES.find((v) => v.rest === restType(p)) ?? null;
+/** The European bar rests, made of several symbols. */
+const isBuiltRest = (p: P) => restType(p) <= -11 && restType(p) >= -19;
+const isInvisibleRest = (p: P) => p(6) === -1;
+const STRETCHED = -5;
+/** The screen's centring line, from P6 = 5 on. */
+const FIRST_CENTRING_LINE = 5;
 
 const REST_SECTIONS: Section[] = [
   {
@@ -682,15 +1311,11 @@ const REST_SECTIONS: Section[] = [
         id: 'f-dots',
         label: 'Dots',
         buttons: true,
-        when: (p) => p(6) >= 0 && p(6) <= 3 && restValue(p) !== null,
-        options: [
-          { value: 0, label: 'None' },
-          { value: 1, label: '1' },
-          { value: 2, label: '2' },
-        ],
+        when: (p) => p(6) >= 0 && p(6) < 4 && restValue(p) !== null,
+        options: DOTS,
         get: restDots,
         set: (dots, p) => [
-          [6, dots],
+          [6, dots === 0 ? 0 : tidy(dots + decimals(p(6)))],
           [7, (p(7) / DOT_FACTOR[restDots(p)]!) * DOT_FACTOR[dots]!],
         ],
       },
@@ -711,11 +1336,23 @@ const REST_SECTIONS: Section[] = [
         id: 'f-centred',
         label: 'Centred in bar',
         help: 'Centres a whole rest or longer between its barlines (CW).',
-        when: (p) => restType(p) <= -2 && restType(p) !== -5,
+        when: (p) => restType(p) <= -2 && restType(p) !== STRETCHED,
         get: (p) => p(9) !== 0,
         set: (on) => [[9, on ? -1 : 0]],
       },
-      number(9, 'Right end', { step: 0.5, help: 'Where the stretched bar rest ends.', when: (p) => restType(p) === -5 }),
+      number(9, 'Drawn at', {
+        id: 'f-drawn-at',
+        step: 0.5,
+        help: 'The horizontal position the rest is drawn at, whatever its own; −1 for the middle of its bar.',
+        when: (p) => restType(p) <= -2 && restType(p) !== STRETCHED && p(9) !== 0,
+        note: (v) => (v === -1 ? 'the middle of the bar' : null),
+      }),
+      number(9, 'Right end', { step: 0.5, help: 'Where the stretched bar rest ends.', when: (p) => restType(p) === STRETCHED }),
+      defaulted(6, 'Spacing', 'normal (1)', {
+        id: 'f-rest-spacing',
+        help: 'Space between the signs the rest is made of.',
+        when: (p) => isBuiltRest(p) && !isInvisibleRest(p),
+      }),
     ],
   },
   {
@@ -729,6 +1366,7 @@ const REST_SECTIONS: Section[] = [
           { value: 0, label: 'Nothing' },
           { value: -1, label: 'Fermata' },
           { value: -2, label: 'Fermata below' },
+          { value: -3, label: 'G.P.' },
           { value: 1, label: 'Number' },
         ],
         get: (p) => (p(8) > 0 ? 1 : p(8)),
@@ -738,6 +1376,9 @@ const REST_SECTIONS: Section[] = [
       number(8, 'Number', { help: 'The number over a multi-bar rest.', when: (p) => p(8) > 0 }),
       number(11, 'Height', { step: 0.5, when: (p) => p(8) !== 0 }),
       defaulted(12, 'Size', 'default', { when: (p) => p(8) !== 0 }),
+      number(16, 'Moved right', { step: 0.5, when: (p) => p(8) !== 0 }),
+      { ...digitFont(14), when: (p) => p(8) > 0 },
+      defaulted(20, 'Digit spacing', 'normal (1)', { when: (p) => p(8) > 0 }),
     ],
   },
   placement(
@@ -747,6 +1388,36 @@ const REST_SECTIONS: Section[] = [
     smallSize('Cue size', 'Draws the rest smaller.'),
     defaulted(15, 'Size', 'normal (1)'),
   ),
+  {
+    title: 'More',
+    folded: true,
+    settings: [
+      number(6, 'Dots moved right', {
+        id: 'f-dot-right',
+        step: 0.5,
+        when: (p) => restDots(p) > 0,
+        get: (p) => tidy(decimals(p(6)) * 10),
+        set: (v, p) => [[6, tidy(whole(p(6)) + clamp(v, 0, 9.9) / 10)]],
+        note: steps,
+      }),
+      toggle('f-no-ledger', 30, 'No ledger line', -1, {
+        help: 'Leaves out the ledger line of a whole or half rest off the staff.',
+        when: (p) => restType(p) === -2 || restType(p) === -1,
+        get: (p) => p(30) < 0,
+      }),
+      number(6, 'Centring line', {
+        id: 'f-centring-line',
+        step: 5,
+        help: 'A line above the rest, on the screen only, that reaches this far to either side, to see whether it is centred.',
+        when: (p) => restDots(p) === 0 && !isInvisibleRest(p) && !isBuiltRest(p),
+        get: (p) => (p(6) >= FIRST_CENTRING_LINE ? p(6) : 0),
+        set: (v) => [[6, v <= 0 ? 0 : Math.max(FIRST_CENTRING_LINE, v)]],
+        note: (v) => (v === 0 ? 'none' : null),
+      }),
+      number(13, 'Cue from', { help: 'The ID of the instrument whose notes the part extractor puts here as cues.', note: (v) => (v === 0 ? 'none' : 'instrument') }),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -766,12 +1437,22 @@ const CLEF_TYPES: [number, string][] = [
   [55, 'Tablature, 5 lines'],
   [66, 'Tablature, 6 lines'],
 ];
+const isClefSymbol = (p: P) => p(5) >= 5 && !CLEF_TYPES.some(([v]) => v === p(5));
 
 const CLEF_SECTIONS: Section[] = [
   {
     title: 'Clef',
     settings: [
-      choice('f-clef', 5, 'Clef', CLEF_TYPES, { other: (p) => `Type ${p(5)}` }),
+      choice('f-clef', 5, 'Clef', [...CLEF_TYPES, [ROUND_SYMBOL, 'Library symbol']], {
+        get: (p) => (isClefSymbol(p) ? ROUND_SYMBOL : p(5)),
+        other: (p) => `Type ${p(5)}`,
+      }),
+      number(5, 'Symbol', {
+        help: 'The library symbol drawn as the clef, by its number; Choose shows them all.',
+        pick: 'symbol',
+        when: isClefSymbol,
+        note: (v, _p, ctx) => ctx.symbolName(v),
+      }),
       smallSize('Small', 'A smaller clef, as for a clef change within the line.'),
       levelSetting('Level', {
         help: 'Moves the clef up or down in scale steps: a bass clef at -2 is a baritone clef, an alto clef at -4 a soprano clef.',
@@ -779,9 +1460,11 @@ const CLEF_SECTIONS: Section[] = [
       }),
       defaulted(6, 'Size', 'normal (1)'),
       defaulted(7, 'Height', 'as size'),
+      pixels(10, 'Thickness'),
     ],
   },
   placement(OFFSET),
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -790,20 +1473,68 @@ const CLEF_SECTIONS: Section[] = [
 const HAIRPIN = 999;
 const CRESCENDO = 1000;
 const DECRESCENDO = 1001;
+const DOTTED = -4;
+const VERTICAL = -5;
+const SAWTOOTH = -3;
+const MULTIPOINT = 100;
 const isHairpin = (p: P) => p(5) === HAIRPIN;
-const isDashed = (p: P) => !isHairpin(p) && ((p(7) >= 1 && p(7) <= 99) || p(7) === -4);
+const isDashed = (p: P) => !isHairpin(p) && ((p(7) >= 1 && p(7) < MULTIPOINT) || p(7) === DOTTED);
+const isWavy = (p: P) => !isHairpin(p) && p(7) < 0 && p(7) !== DOTTED && p(7) !== VERTICAL;
+const isMultipoint = (p: P) => !isHairpin(p) && p(7) >= MULTIPOINT;
+const isStraight = (p: P) => !isHairpin(p) && (p(7) === 0 || p(7) === VERTICAL);
+const isDashedHairpin = (p: P) => isHairpin(p) && p(11) === 1;
+/** Wavy lines and dashes run up from P4 to P5 when they have no right end of their own. */
+const isUpright = (p: P) => p(6) === 0 || p(6) === p(3);
 
 const LINE_TYPES: [number, string][] = [
   [0, 'Line'],
   [1, 'Dashed'],
-  [-4, 'Dotted'],
+  [DOTTED, 'Dotted'],
   [-1, 'Wavy, heavy'],
   [-2, 'Wavy, thin'],
-  [-3, 'Sawtooth'],
-  [-5, 'Vertical'],
+  [SAWTOOTH, 'Sawtooth'],
+  [VERTICAL, 'Vertical'],
+  [MULTIPOINT, 'Through points'],
   [CRESCENDO, 'Crescendo hairpin'],
   [DECRESCENDO, 'Decrescendo hairpin'],
 ];
+
+function lineType(p: P): number {
+  if (isHairpin(p)) return p(7) >= 0 ? CRESCENDO : DECRESCENDO;
+  if (isMultipoint(p)) return MULTIPOINT;
+  return isDashed(p) && p(7) !== DOTTED ? 1 : p(7);
+}
+
+/** Straight lines and solid hairpins turn by P9 where it is set, by P13 otherwise. */
+const turnsByP9 = (p: P) => (isStraight(p) || (isHairpin(p) && p(11) !== 1)) && Math.trunc(p(9)) !== 0;
+const lineRotation = (p: P) => (turnsByP9(p) ? p(9) : p(13));
+
+/** A new type of line; what P8 to P21 say of the old one and would misread for the new one is cleared, the rotation kept. */
+function setLineType(type: number, p: P): Change[] {
+  const old = lineType(p);
+  if (type === old) return [];
+  const hairpin = type === CRESCENDO || type === DECRESCENDO;
+  const changes: Change[] = [];
+  if (hairpin) {
+    const open = isHairpin(p) && p(7) !== 0 && p(7) !== -1 ? Math.abs(p(7)) : 0;
+    const p7 = open === 0 ? (type === CRESCENDO ? 0 : -1) : type === CRESCENDO ? open : -open;
+    changes.push([5, HAIRPIN], [7, p7]);
+    if (isHairpin(p)) return changes;
+  } else {
+    if (isHairpin(p)) changes.push([5, p(4)]);
+    changes.push([7, type]);
+  }
+  if (isMultipoint(p) || type === MULTIPOINT) {
+    const rotation = isMultipoint(p) ? p(20) : lineRotation(p);
+    return [...changes, ...cleared(8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21), [type === MULTIPOINT ? 20 : 13, rotation]];
+  }
+  const dashes = (t: number) => t === 1 || t === DOTTED;
+  const marked = (t: number) => dashes(t) || t === 0 || t === VERTICAL;
+  const waves = (t: number) => t === -1 || t === -2 || t === SAWTOOTH;
+  if (!(dashes(type) && dashes(old)) && !(waves(type) && waves(old))) changes.push(...cleared(8, 9), [13, lineRotation(p)]);
+  if (!(marked(type) && marked(old)) && !(waves(type) && waves(old))) changes.push(...cleared(11, 12, 14, 15));
+  return changes;
+}
 
 /** The default opening of a hairpin, in scale steps (P7 = 0 or -1). */
 const OPENING = 2.3;
@@ -826,9 +1557,9 @@ function endMarkSize(v: number): number {
     case BRACKET_UP:
       return v;
     case ARROW:
-      return v - 100;
+      return tidy(v - 100);
     case BRACKET_DOWN:
-      return v < 0 ? -v : v - 200;
+      return v < 0 ? -v : tidy(v - 200);
     default:
       return 0;
   }
@@ -839,13 +1570,14 @@ function endMarkValue(mark: number, size: number): number {
   return mark === BRACKET_UP ? s : mark === ARROW ? 100 + s : mark === BRACKET_DOWN ? -s : 0;
 }
 
-function endMarkSettings(n: number, label: string): Setting[] {
+/** What stands at an end of a line, and how large it is. */
+function endMarkSettings(n: number, label: string, when: (p: P) => boolean): Setting[] {
   return [
     {
       kind: 'choice',
       id: `f-mark-${n}`,
       label,
-      when: (p) => !isHairpin(p),
+      when,
       options: [
         { value: NO_MARK, label: 'Nothing' },
         { value: BRACKET_UP, label: 'Bracket up' },
@@ -855,16 +1587,25 @@ function endMarkSettings(n: number, label: string): Setting[] {
       get: (p) => endMark(p(n)),
       set: (mark, p) => [[n, endMarkValue(mark, endMarkSize(p(n)))]],
     },
-    number(n, 'Length', {
+    number(n, `${label}, length`, {
       id: `f-mark-size-${n}`,
       step: 0.5,
-      when: (p) => !isHairpin(p) && p(n) !== 0,
+      when: (p) => when(p) && p(n) !== 0,
       get: (p) => endMarkSize(p(n)),
       set: (s, p) => [[n, endMarkValue(endMark(p(n)), s)]],
-      note: () => 'steps',
+      note: steps,
     }),
   ];
 }
+
+/** The inner points of a line through points: P8 and P9 … P16 and P17, up to the first without a position. */
+const POINTS: PairSetting[] = Array.from({ length: 5 }, (_, i) => {
+  const n = 8 + 2 * i;
+  return pair(`Point ${i + 1}`, number(n, 'position', { step: 0.5, note: (v) => (v === 0 ? 'none' : null) }), number(n + 1, 'level'), {
+    help: 'Horizontal position and level of a point the line runs through; position 0 ends them.',
+    when: (p) => isMultipoint(p) && Array.from({ length: i }, (_, k) => p(8 + 2 * k)).every((x) => x !== 0),
+  });
+});
 
 const LINE_SECTIONS: Section[] = [
   {
@@ -875,22 +1616,9 @@ const LINE_SECTIONS: Section[] = [
         id: 'f-line',
         label: 'Type',
         options: LINE_TYPES.map(([value, label]) => ({ value, label })),
-        get: (p) => {
-          if (isHairpin(p)) return p(7) >= 0 ? CRESCENDO : DECRESCENDO;
-          return isDashed(p) && p(7) !== -4 ? 1 : p(7);
-        },
-        set: (type, p) => {
-          if (type === CRESCENDO || type === DECRESCENDO) {
-            const open = isHairpin(p) ? (p(7) === 0 || p(7) === -1 ? OPENING : Math.abs(p(7))) : OPENING;
-            const p7 = open === OPENING ? (type === CRESCENDO ? 0 : -1) : type === CRESCENDO ? open : -open;
-            return [
-              [5, HAIRPIN],
-              [7, p7],
-            ];
-          }
-          return [...(isHairpin(p) ? ([[5, p(4)]] as Change[]) : []), [7, type]];
-        },
-        other: (p) => (p(7) === 100 ? 'Multipoint line' : `Type ${p(7)}`),
+        get: lineType,
+        set: setLineType,
+        other: (p) => `Type ${p(7)}`,
       },
       number(7, 'Opening', {
         id: 'f-opening',
@@ -903,42 +1631,54 @@ const LINE_SECTIONS: Section[] = [
           if (near(v, OPENING)) return [[7, crescendo ? 0 : -1]];
           return [[7, crescendo ? v : -v]];
         },
-        note: () => 'steps',
+        note: steps,
       }),
-      toggle('f-hairpin-dashed', 11, 'Dashed', 1, { when: isHairpin }),
-      {
-        kind: 'pair',
-        label: 'Dashes',
+      toggle('f-hairpin-dashed', 11, 'Dashed', 1, { when: isHairpin, set: (on, p) => [[11, on ? 1 : 0], ...cleared(8, 9), [13, lineRotation(p)]] }),
+      pair('Dashes', defaulted(8, 'length', 'default'), defaulted(9, 'space', 'default'), {
         help: 'Length of each dash (or dot size) and the space between them.',
-        when: (p) => isDashed(p) || (isHairpin(p) && p(11) === 1),
-        fields: [defaulted(8, 'length', 'default'), defaulted(9, 'space', 'default')],
-      },
-      defaulted(10, 'Thickness', 'normal'),
-      number(13, 'Rotation', { help: 'Turns the line, in degrees (-90 makes a horizontal line vertical).', when: (p) => !isHairpin(p) }),
+        when: (p) => isDashed(p) || isDashedHairpin(p),
+      }),
+      pair('Waves', defaulted(8, 'length', 'normal (1)', { id: 'f-wave-length' }), defaulted(9, 'height', 'as length', { id: 'f-wave-height' }), {
+        help: 'Size of each wave or tooth.',
+        when: isWavy,
+      }),
+      defaulted(11, 'Tooth width', 'a thin line', { id: 'f-tooth-width', help: 'Fills every second side of the teeth as a band this wide.', when: (p) => isWavy(p) && p(7) === SAWTOOTH }),
+      defaulted(10, 'Thickness', 'normal', { when: (p) => !isMultipoint(p) }),
+      pixels(21, 'Thickness', 'normal', { when: isMultipoint }),
+      number(13, 'Rotation', {
+        help: 'Turns the line, in degrees clockwise (-90 makes a horizontal line vertical).',
+        when: (p) => !isMultipoint(p) && !(isWavy(p) && isUpright(p)),
+        get: lineRotation,
+        set: (v, p) => [[13, v], ...(turnsByP9(p) ? cleared(9) : [])],
+        note: degrees,
+      }),
+      number(20, 'Rotation', { help: ROTATION_HELP, when: isMultipoint, note: degrees }),
+      pair('Scale', defaulted(18, 'across', '1'), defaulted(19, 'up', 'as across'), { help: 'Stretches the line from its start.', when: isMultipoint }),
     ],
   },
   {
     title: 'Ends',
     settings: [
-      {
-        kind: 'pair',
-        label: 'Start',
-        help: 'Horizontal position and level of the left end.',
-        fields: [number(3, 'position', { step: 0.5 }), number(4, 'level')],
-      },
-      {
-        kind: 'pair',
-        label: 'End',
-        help: 'Horizontal position and level of the right end.',
-        when: (p) => !isHairpin(p),
-        fields: [number(6, 'position', { step: 0.5 }), number(5, 'level')],
-      },
+      pair('Start', number(3, 'position', { step: 0.5 }), number(4, 'level'), { help: 'Horizontal position and level of the left end.' }),
+      ...POINTS,
+      pair('End', number(6, 'position', { step: 0.5 }), number(5, 'level'), { help: 'Horizontal position and level of the right end.', when: (p) => !isHairpin(p) }),
       number(6, 'End', { step: 0.5, help: 'Horizontal position of the right end.', when: isHairpin }),
-      ...endMarkSettings(11, 'At start'),
-      ...endMarkSettings(12, 'At end'),
+      ...endMarkSettings(11, 'At start', isStraight),
+      ...endMarkSettings(12, 'At end', (p) => isStraight(p) || (isDashed(p) && p(7) !== DOTTED)),
+      choice('f-wave-arrow', 12, 'Arrow', [[0, 'None'], [1, 'At the end'], [-1, 'At the bottom']], {
+        help: 'An arrow on the wavy line; an upright one can have it at the bottom.',
+        when: (p) => isWavy(p) && p(7) !== SAWTOOTH,
+        get: (p) => (isUpright(p) ? Math.sign(Math.trunc(p(12))) : Math.trunc(p(12)) !== 0 ? 1 : 0),
+      }),
+      pair('Visible part', percent(14, 'from', 'the start'), percent(15, 'to', 'the end'), {
+        help: 'Draws only part of the hairpin, as where it is broken between two systems.',
+        when: (p) => isHairpin(p) && !isDashedHairpin(p),
+      }),
+      endShifts((p) => !isMultipoint(p)),
     ],
   },
-  { title: 'Placement', settings: [STAFF] },
+  { title: 'Placement', settings: [STAFF, number(15, 'Offset', { id: 'f-line-offset', step: 0.5, when: (p) => !isHairpin(p) && (p(7) === VERTICAL || (isWavy(p) && isUpright(p))) })] },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -952,6 +1692,71 @@ const slurKind = (p: P) => {
   return p8 >= 1 && p8 <= 9 ? Math.min(p8, LATER_ENDING) : SLUR;
 };
 const isSlur = (p: P) => slurKind(p) === SLUR;
+const isBracket = (p: P) => slurKind(p) === TUPLET_BRACKET;
+const isEnding = (p: P) => !isSlur(p) && !isBracket(p);
+/** Slurs, brackets and endings read P9 to P19 each in their own way. */
+const slurFamily = (kind: number) => (kind === SLUR || kind === TUPLET_BRACKET ? kind : LATER_ENDING);
+
+/** Where a slur's ends sit at their notes, by P8 from 0 to -9 (10 to 19 are the same), 98 and 99. */
+const SLUR_ENDS: [number, string][] = [
+  [0, 'Left edge of both heads'],
+  [-1, 'Middle of both heads'],
+  [-2, 'Tie, between the heads'],
+  [-3, 'Tie, from after a dot'],
+  [98, 'Tie, close to the heads'],
+  [99, 'Tie, closer to the heads'],
+  [-4, 'Right of the first, right of the second'],
+  [-5, 'Middle of the first, right of the second'],
+  [-6, 'Right of the first, middle of the second'],
+  [-7, 'Middle of the first, left of the second'],
+  [-8, 'Left of the first, middle of the second'],
+  [-9, 'Left of the first, right of the second'],
+];
+/** A fraction in P8 moves both ends towards each other, by this many head widths a unit. */
+const ENDS_TYPED = 1;
+const HEADS_PER_P8 = 2;
+const slurEndsTyped = (p: P) => isSlur(p) && Math.trunc(p(8)) === 0 && p(8) !== 0;
+const slurEnds = (p: P) => (slurEndsTyped(p) ? ENDS_TYPED : p(8) >= 10 && p(8) < 20 ? 0 - (Math.trunc(p(8)) - 10) : Math.trunc(p(8)));
+
+const TRIANGLE = 99;
+const isTriangle = (p: P) => Math.trunc(p(9)) === TRIANGLE;
+
+/** The number in a slur (P16); 1 there means shifted ends, a negative one leaves the curve whole. */
+const slurNumber = (p: P) => (isSlur(p) && !endsShifted(p) && Math.abs(p(16)) < 1000 ? Math.trunc(p(16)) : 0);
+
+/** The number of a bracket whose P9 gives none. */
+const TRIPLET = 3;
+
+/** P11 of a bracket: where its number is; P9 ≤ -2 leaves a gap of that size without one. */
+const IN_THE_GAP = 0;
+const NO_NUMBER = 3;
+const EMPTY_GAP = 4;
+const bracketNumber = (p: P) => (Math.trunc(p(9)) <= -2 ? EMPTY_GAP : Math.min(NO_NUMBER, whole(p(11))));
+
+/** Which hooks P13 leaves out (1 left, 2 right, 3 both; P9 = -1 the left one too); its decimals move an ending's full stop. */
+const LEFT_HOOK = 1;
+const RIGHT_HOOK = 2;
+const hooksOut = (p: P) => (whole(p(13)) & 3) | (Math.trunc(p(9)) === -1 && p(8) !== 2 ? LEFT_HOOK : 0);
+function hook(side: number, id: string, label: string, when: (p: P) => boolean): ToggleSetting {
+  return {
+    kind: 'toggle',
+    id,
+    label,
+    when,
+    get: (p) => (hooksOut(p) & side) === 0,
+    set: (on, p) => [[13, (on ? hooksOut(p) & ~side : hooksOut(p) | side) + decimals(p(13))], ...(Math.trunc(p(9)) === -1 ? cleared(9) : [])],
+  };
+}
+
+/** A letter as numbers keep it beside their digits: 1–26 A–Z, 101–126 a–z. */
+const letterOf = (v: number) => (v <= 0 ? '' : v > 100 ? String.fromCharCode(v - 4) : String.fromCharCode(v + 64));
+const letterCode = (letter: string) => (letter === '' ? 0 : letter >= 'a' ? letter.charCodeAt(0) + 4 : letter.charCodeAt(0) - 64);
+
+const endingShowsNumber = (p: P) => isEnding(p) && Math.trunc(p(9)) >= 0 && Math.trunc(p(12)) >= 0;
+const endingNumber = (p: P) => (p(9) > 0 ? Math.trunc(p(9)) : Math.trunc(p(8)));
+const hasBracketNumber = (p: P) => isBracket(p) && bracketNumber(p) < NO_NUMBER;
+/** Whether the item draws a number at all. */
+const hasSlurNumber = (p: P) => slurNumber(p) !== 0 || hasBracketNumber(p) || endingShowsNumber(p);
 
 const SLUR_SECTIONS: Section[] = [
   {
@@ -969,7 +1774,9 @@ const SLUR_SECTIONS: Section[] = [
           { value: LATER_ENDING, label: 'Later ending' },
         ],
         get: slurKind,
-        set: (kind) => [[8, kind]],
+        set: (kind, p) => {
+          return [[8, kind], ...(slurFamily(kind) === slurFamily(slurKind(p)) ? cleared(9) : cleared(9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19))];
+        },
       },
       number(7, 'Curvature', {
         step: 0.5,
@@ -978,8 +1785,67 @@ const SLUR_SECTIONS: Section[] = [
         note: (v) => (v === 0 ? 'default' : v < 0 ? 'steps, curving down' : 'steps, curving up'),
       }),
       number(7, 'Height', { id: 'f-bracket-height', step: 0.5, help: 'Height of the bracket’s ends, in scale steps.', when: (p) => !isSlur(p) }),
-      defaulted(9, 'Number', '3', { id: 'f-tuplet-number', step: 1, when: (p) => slurKind(p) === TUPLET_BRACKET, help: 'The tuplet number.' }),
-      number(9, 'Number', { id: 'f-ending-number', help: 'The ending’s number.', when: (p) => slurKind(p) === LATER_ENDING }),
+      number(9, 'Number', {
+        id: 'f-tuplet-number',
+        when: hasBracketNumber,
+        help: 'The tuplet number.',
+        get: (p) => (p(9) > 0 ? p(9) : TRIPLET),
+        // -1 is a triplet too, one without its left hook.
+        set: (v, p) => [[9, v <= 0 || v === TRIPLET ? 0 : v], ...(p(9) === -1 ? ([[13, hooksOut(p)]] as Change[]) : [])],
+      }),
+      {
+        kind: 'choice',
+        id: 'f-bracket-number',
+        label: 'Number is',
+        help: 'Where the number stands: in a gap of the line, inside the bracket, outside, or nowhere, the line closed or with a gap.',
+        when: isBracket,
+        options: [
+          { value: IN_THE_GAP, label: 'In the line' },
+          { value: 1, label: 'Inside' },
+          { value: 2, label: 'Outside' },
+          { value: NO_NUMBER, label: 'Not shown' },
+          { value: EMPTY_GAP, label: 'Not shown, with a gap' },
+        ],
+        get: bracketNumber,
+        set: (where, p) =>
+          where === EMPTY_GAP
+            ? [
+                [9, -4],
+                [11, 0],
+              ]
+            : [[11, where], ...(bracketNumber(p) === EMPTY_GAP ? cleared(9) : [])],
+      },
+      number(9, 'Gap', {
+        id: 'f-gap',
+        help: 'Size of the gap in the bracket’s line.',
+        when: (p) => isBracket(p) && bracketNumber(p) === EMPTY_GAP,
+        get: (p) => -p(9),
+        set: (v) => [[9, -Math.max(2, Math.abs(v))]],
+      }),
+      {
+        kind: 'text',
+        id: 'f-ending-number',
+        label: 'Number',
+        placeholder: 'e.g. 2 or 2a',
+        help: 'The ending’s number, with a letter after it if need be.',
+        when: endingShowsNumber,
+        show: (p) => `${endingNumber(p)}${endsShifted(p) ? '' : letterOf(Math.trunc(p(17)))}`,
+        parse: (text, p) => {
+          const match = /^\s*(\d{1,3})\s*([A-Za-z]?)\s*\.?\s*$/.exec(text);
+          if (!match || (endsShifted(p) && match[2])) return null;
+          const n = Number(match[1]);
+          return [[9, n === Math.trunc(p(8)) ? 0 : n], ...(endsShifted(p) ? [] : ([[17, letterCode(match[2]!)]] as Change[]))];
+        },
+        step: (delta, p) => [[9, Math.max(1, endingNumber(p) + delta)]],
+      },
+      {
+        kind: 'toggle',
+        id: 'f-ending-shown',
+        label: 'Number shown',
+        when: isEnding,
+        get: endingShowsNumber,
+        set: (on, p) => (on ? [[9, Math.max(0, p(9))], [12, Math.max(0, p(12))], [13, Math.max(p(13), hooksOut(p))]] : [[12, -1]]),
+      },
       {
         kind: 'choice',
         id: 'f-slur-line',
@@ -1002,18 +1868,226 @@ const SLUR_SECTIONS: Section[] = [
         set: (v, p) => [[11, Math.sign(p(11)) * Math.max(1, Math.abs(v))]],
         note: (v) => (v === 1 ? 'to suit the length' : null),
       }),
+      {
+        kind: 'choice',
+        id: 'f-slur-shape',
+        label: 'Shape',
+        help: 'All of the slur, one half of it, as at the end of a system, or a slur that turns over in the middle.',
+        when: (p) => isSlur(p) && !isTriangle(p),
+        options: [
+          { value: 0, label: 'Whole' },
+          { value: 1, label: 'Left half' },
+          { value: 2, label: 'Right half' },
+          { value: -1, label: 'S-shaped' },
+        ],
+        get: (p) => Math.sign(Math.trunc(p(12))) * Math.min(2, whole(p(12))) || 0,
+        set: (v) => [[12, v]],
+      },
       defaulted(13, 'Thickness', 'default (0.75)', { when: isSlur }),
-      defaulted(9, 'Flattening', 'none', { id: 'f-flatten', when: isSlur, help: 'Flattens long slurs; 99 makes a triangle.' }),
+      hook(LEFT_HOOK, 'f-hook-left', 'Left hook', (p) => !isSlur(p)),
+      hook(RIGHT_HOOK, 'f-hook-right', 'Right hook', (p) => isBracket(p) || Math.trunc(p(8)) === 1),
+      number(12, 'Right hook longer', { id: 'f-hook-longer', step: 0.5, when: isBracket, note: steps }),
     ],
   },
-  { title: 'Ends', settings: ends() },
+  {
+    title: 'Ends',
+    settings: [
+      ...ends(),
+      {
+        kind: 'choice',
+        id: 'f-slur-ends',
+        label: 'At the notes',
+        help: 'Where on their notes the slur begins and ends.',
+        when: (p) => isSlur(p) && !endsShifted(p),
+        options: [...SLUR_ENDS.map(([value, label]) => ({ value, label })), { value: ENDS_TYPED, label: 'Moved in by …' }],
+        get: slurEnds,
+        set: (v) => [[8, v === ENDS_TYPED ? 0.25 : v]],
+        other: () => 'Left edge of both heads',
+      },
+      number(8, 'Moved in by', {
+        id: 'f-slur-in',
+        step: 0.1,
+        help: 'How far the ends lie in from the left edge of the first head and from the right edge of the second.',
+        when: (p) => slurEndsTyped(p) && !endsShifted(p),
+        get: (p) => tidy(p(8) * HEADS_PER_P8),
+        set: (v) => [[8, clamp(v, -1.99, 1.99) / HEADS_PER_P8]],
+        note: () => 'head widths',
+      }),
+      endShifts((p) => isSlur(p) ? slurNumber(p) === 0 : true),
+      defaulted(20, 'Note width', 'normal (1)', { help: 'The width of the notes at the ends, where they are wider or narrower than normal.', when: (p) => !isEnding(p) }),
+    ],
+  },
+  {
+    title: 'Number',
+    folded: true,
+    settings: [
+      number(16, 'Number in slur', {
+        id: 'f-slur-number',
+        help: 'A tuplet number in the slur, 2 or more.',
+        when: isSlur,
+        get: (p) => Math.abs(slurNumber(p)),
+        set: (v, p) => {
+          const n = Math.abs(Math.round(v));
+          if (n < 2 && slurNumber(p) === 0) return [];
+          return [[16, n < 2 ? 0 : (slurNumber(p) < 0 ? -1 : 1) * n], ...(endsShifted(p) ? cleared(17, 18) : [])];
+        },
+        note: (v) => (v === 0 ? 'none' : null),
+      }),
+      {
+        kind: 'toggle',
+        id: 'f-slur-gap',
+        label: 'Gap in slur',
+        help: 'Interrupts the curve at the number.',
+        when: (p) => slurNumber(p) !== 0,
+        get: (p) => slurNumber(p) > 0,
+        set: (on, p) => [[16, (on ? 1 : -1) * Math.abs(p(16))]],
+      },
+      ...only(
+        hasSlurNumber,
+        percent(10, 'Number at', '50 %: the middle', { id: 'f-number-at', help: 'How far along the bracket the number stands.', when: isBracket }),
+        pair(
+          'Number moved',
+          number(17, 'right', { id: 'f-number-right', step: 0.5 }),
+          number(18, 'up', { id: 'f-number-up', step: 0.5 }),
+          { when: (p) => !isEnding(p) && !endsShifted(p) },
+        ),
+        slurFont('Default'),
+        defaulted(21, 'Number size', 'normal (0.875)', { when: (p) => !isEnding(p) }),
+        number(19, 'Number turned', { id: 'f-number-turned', when: (p) => !isSlur(p), help: ROTATION_HELP, note: degrees }),
+        defaulted(23, 'Wider gap', 'normal', { id: 'f-wider-gap', step: 0.5, when: (p) => isBracket(p) && bracketNumber(p) === IN_THE_GAP }),
+        defaulted(12, 'Full stop size', 'normal (1)', { id: 'f-stop-size', when: isEnding, set: (v) => [[12, Math.max(0, v)]] }),
+        number(13, 'Full stop right', {
+          id: 'f-stop-right',
+          step: 0.1,
+          when: (p) => isEnding(p) && whole(p(13)) === 0,
+          get: (p) => decimals(p(13)),
+          set: (v) => [[13, clamp(v, 0, 0.99)]],
+        }),
+      ),
+    ],
+  },
+  {
+    title: 'Curve details',
+    folded: true,
+    settings: only(
+      isSlur,
+      defaulted(9, 'Flattening', 'none', { id: 'f-flatten', help: 'Flattens long slurs; 99 makes a triangle.' }),
+      percent(10, 'Highest at', '50 %: the middle', { id: 'f-peak', help: 'How far along the slur is highest.' }),
+      percent(19, 'Thickest at', 'default (85 %)', { id: 'f-thickest', help: 'Where the slur reaches its full thickness.' }),
+      pair(
+        'Visible part',
+        percent(14, 'from', 'the start', { id: 'f-part-from', get: (p) => (p(14) < 1 ? tidy(p(14) * 100) : 0), set: (v, p) => (v === 0 && p(14) >= 1 ? [] : [[14, clamp(v, 0, 99) / 100]]) }),
+        percent(15, 'to', 'the end', { id: 'f-part-to' }),
+        { help: 'Draws only part of the slur.', when: (p) => p(12) <= 0 && !isTriangle(p) },
+      ),
+      defaulted(27, 'Slash', 'none', { step: 0.5, help: 'A stroke across the slur, this many scale steps high.', note: (v) => (v === 0 ? 'none' : 'steps high') }),
+      percent(29, 'Slash at', '50 %: the middle', { when: (p) => p(27) !== 0 }),
+      number(28, 'Slash moved up', { step: 0.5, when: (p) => p(27) !== 0, note: steps }),
+    ),
+  },
   { title: 'Placement', settings: [STAFF] },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
 // Beams (code 6)
 
-const isPlainBeam = (p: P) => p(7) > 0;
+const BEAM = 0;
+const FLOATING = 1;
+const TREMOLO = 2;
+/** P7: XY stems and full beams; X0 with P10 beams between the stems; negative: P10 beams across a stem or between two. */
+const beamKind = (p: P) => (p(7) < 0 ? TREMOLO : p(7) > 0 && digit(p(7), 1) === 0 && p(10) !== 0 ? FLOATING : BEAM);
+const isBeam = (p: P) => beamKind(p) === BEAM;
+const isTremolo = (p: P) => beamKind(p) === TREMOLO;
+const isFloating = (p: P) => beamKind(p) === FLOATING;
+
+/** P8: a tuplet number, plus its font's thousands. */
+const beamNumber = (p: P) => Math.max(0, Math.trunc(p(8))) % 1000;
+const beamFont = (p: P) => Math.trunc(Math.max(0, p(8)) / 1000);
+/** Font 34 there stands for font 0, which has no thousands. */
+const FONT_00 = 34;
+
+/** Beams of a group, counted in the units of P10 or P13. */
+function beamCount(n: number, label: string, more: Partial<NumberSetting>): NumberSetting {
+  return number(n, label, {
+    get: (p) => digit(p(n), 1),
+    set: (v, p) => {
+      const count = clamp(Math.round(v), 0, 9);
+      // A new group follows the full beams.
+      return [[n, count === 0 ? 0 : (p(n) === 0 && isBeam(p) ? digit(p(7), 1) : Math.trunc(p(n) / 10)) * 10 + count]];
+    },
+    note: (v) => (v === 0 ? 'none' : null),
+    ...more,
+  });
+}
+
+/** An end of partial beams: a short stub, the beam's own end or a position. */
+const STUB = 0;
+const BEAM_END = -1;
+const TYPED = 1;
+function partialEnd(n: number, side: 'left' | 'right', when: (p: P) => boolean): Setting[] {
+  const kind = (p: P) => (Math.trunc(p(n)) === 0 ? STUB : Math.trunc(p(n)) === -1 ? BEAM_END : TYPED);
+  const label = side === 'left' ? 'Left end' : 'Right end';
+  return [
+    {
+      kind: 'choice',
+      id: `f-partial-${n}`,
+      label,
+      when,
+      options: [
+        { value: STUB, label: 'A stub' },
+        { value: BEAM_END, label: side === 'left' ? 'Where the beam starts' : 'Where the beam ends' },
+        { value: TYPED, label: 'At a position' },
+      ],
+      get: kind,
+      set: (v, p) => [[n, v === TYPED ? Math.round((p(3) + p(6)) * 5) / 10 : v]],
+    },
+    number(n, `${label} at`, { id: `f-partial-at-${n}`, step: 0.5, when: (p) => when(p) && kind(p) === TYPED }),
+  ];
+}
+
+/** Which ends stand on the other side of their stems: a digit of P9. */
+function otherSide(id: string, unit: number, when?: (p: P) => boolean): ChoiceSetting {
+  return {
+    kind: 'choice',
+    id,
+    label: 'Ends moved across',
+    help: 'Moves an end to the other side of its note, where the stem there points the other way.',
+    when,
+    options: [
+      { value: 0, label: 'None' },
+      { value: 1, label: 'Left' },
+      { value: 2, label: 'Right' },
+      { value: 3, label: 'Both' },
+    ],
+    buttons: true,
+    get: (p) => digit(p(9), unit),
+    set: (v, p) => [[9, withDigit(p(9), unit, v)]],
+  };
+}
+
+/** One of the two groups of partial beams: P10 and P11, P12, or P13 and P14, P15. */
+function partialBeams(title: string, n: number, unit: number, applies: (p: P) => boolean): Section {
+  const present = (p: P) => applies(p) && digit(p(n), 1) !== 0;
+  return {
+    title,
+    folded: true,
+    settings: [
+      beamCount(n, 'Beams here', { id: `f-partial-count-${n}`, help: 'Extra beams over part of the beam’s length.', when: applies }),
+      number(n, 'After', {
+        id: `f-partial-after-${n}`,
+        help: 'How many beams lie between these and the ends of the stems.',
+        when: present,
+        get: (p) => Math.trunc(whole(p(n)) / 10),
+        set: (v, p) => [[n, clamp(Math.round(v), 0, 99) * 10 + digit(p(n), 1)]],
+        note: () => 'beams',
+      }),
+      ...partialEnd(n + 1, 'left', present),
+      ...partialEnd(n + 2, 'right', present),
+      otherSide(`f-partial-side-${n}`, unit, present),
+    ],
+  };
+}
 
 const BEAM_SECTIONS: Section[] = [
   {
@@ -1021,44 +2095,129 @@ const BEAM_SECTIONS: Section[] = [
     settings: [
       {
         kind: 'choice',
+        id: 'f-beam',
+        label: 'Type',
+        help: 'A beam joined to its stems, or the beams of a tremolo between two notes or across one stem.',
+        options: [
+          { value: BEAM, label: 'Beam' },
+          { value: FLOATING, label: 'Tremolo between notes' },
+          { value: TREMOLO, label: 'Tremolo at a stem' },
+        ],
+        get: beamKind,
+        set: (kind, p) => {
+          const stems = (digit(p(7), 10) || 1) * 10;
+          const beams = isBeam(p) ? Math.max(1, digit(p(7), 1)) : digit(p(10), 1) || 1;
+          return [[7, kind === BEAM ? stems + beams : kind === FLOATING ? stems : -stems], [10, kind === BEAM ? 0 : beams], ...cleared(11, 12)];
+        },
+      },
+      {
+        kind: 'choice',
         id: 'f-stem',
         label: 'Stems',
         buttons: true,
-        when: isPlainBeam,
         options: [
           { value: 1, label: 'Up' },
           { value: 2, label: 'Down' },
         ],
         get: (p) => digit(p(7), 10),
         set: (d, p) => [[7, withDigit(p(7), 10, d)]],
+        other: () => 'Down',
       },
       number(7, 'Beams', {
         id: 'f-beams',
         help: 'Number of full beams: 1 for eighths, 2 for 16ths …',
-        when: isPlainBeam,
+        when: isBeam,
         get: (p) => digit(p(7), 1),
-        set: (v, p) => [[7, withDigit(p(7), 1, Math.max(0, Math.min(9, Math.round(v))))]],
+        set: (v, p) => [[7, withDigit(p(7), 1, clamp(Math.round(v), 1, 9))]],
+      }),
+      number(10, 'Beams', {
+        id: 'f-tremolo-beams',
+        when: (p) => !isBeam(p),
+        get: (p) => digit(p(10), 1),
+        set: (v, p) => [[10, Math.trunc(whole(p(10)) / 10) * 10 + clamp(Math.round(v), 1, 9)]],
       }),
       number(8, 'Number', {
         id: 'f-beam-number',
         help: 'A tuplet number over the beam; 0 for none.',
-        when: (p) => p(8) >= 0,
-        get: (p) => p(8) % 1000,
-        set: (v, p) => [[8, p(8) - (p(8) % 1000) + Math.max(0, Math.round(v))]],
+        get: beamNumber,
+        set: (v, p) => [[8, v <= 0 ? 0 : beamFont(p) * 1000 + clamp(Math.round(v), 1, 999)]],
         note: (v) => (v === 0 ? 'none' : null),
+      }),
+      ...only(
+        isTremolo,
+        {
+          kind: 'choice',
+          id: 'f-tremolo-at',
+          label: 'Beams are',
+          options: [
+            { value: STUB, label: 'Across the stem' },
+            { value: BEAM_END, label: 'From the left end' },
+            { value: TYPED, label: 'Around a position' },
+          ],
+          get: (p) => (Math.trunc(p(11)) === 0 ? STUB : Math.trunc(p(11)) === -1 ? BEAM_END : TYPED),
+          set: (v, p) => [[11, v === TYPED ? Math.round((p(3) + p(6)) * 5) / 10 : v]],
+        },
+        number(11, 'Around', { id: 'f-tremolo-around', step: 0.5, when: (p) => Math.trunc(p(11)) !== 0 && Math.trunc(p(11)) !== -1 }),
+        defaulted(12, 'Beam width', 'default (4)', { id: 'f-tremolo-width', step: 0.5 }),
+      ),
+      pair('Clear of stems', defaulted(11, 'left', 'default (3.5)', { id: 'f-clear-left', step: 0.5 }), defaulted(12, 'right', 'default (−3.5)', { id: 'f-clear-right', step: 0.5 }), {
+        help: 'How far the beams begin after the left stem and, below 0, end before the right one.',
+        when: isFloating,
       }),
       defaulted(17, 'Thickness', 'normal'),
     ],
   },
-  { title: 'Ends', settings: ends() },
+  { title: 'Ends', settings: ends(levelSetting('level')) },
+  partialBeams('Partial beams', 10, 10, isBeam),
+  partialBeams('More partial beams', 13, 1, () => true),
+  {
+    title: 'Number',
+    folded: true,
+    settings: only(
+      (p) => beamNumber(p) > 0,
+      percent(16, 'Number at', '50 %: the middle', { id: 'f-number-at', help: 'How far along the beam the number stands.' }),
+      number(19, 'Number moved up', { step: 0.5, note: steps }),
+      fontSetting(
+        'f-font',
+        'Font',
+        'Times-Italic',
+        (p) => (beamFont(p) === 0 ? DEFAULT_FONT : beamFont(p) === FONT_00 ? 0 : beamFont(p)),
+        (font, p) => [[8, (font === DEFAULT_FONT ? 0 : font === 0 ? FONT_00 : font) * 1000 + beamNumber(p)]],
+        { without: [FONT_00, MUSIC_FONT] },
+      ),
+    ),
+  },
+  {
+    title: 'Beam details',
+    folded: true,
+    settings: [
+      smallSize('Cue size', 'A smaller beam, for grace and cue notes.'),
+      defaulted(18, 'Size', 'normal (1)', { help: 'The size of the notes the beam joins, where they have one of their own.' }),
+      defaulted(20, 'Note width', 'normal (1)', { help: 'The width of the notes the beam joins, where they have one of their own.' }),
+      defaulted(21, 'Space between', 'normal (1)', { help: 'Space between the beams.' }),
+      otherSide('f-beam-side', 100),
+      pair('Note offsets', number(14, 'left', { id: 'f-offset-left', step: 0.5 }), number(15, 'right', { id: 'f-offset-right', step: 0.5 }), {
+        help: 'The offsets of the notes at the ends, so that the beam still meets their stems: 10 one head width right, 20 left.',
+        when: (p) => Math.trunc(p(13)) === 0,
+      }),
+    ],
+  },
   { title: 'Placement', settings: [STAFF] },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
 // Trills, ottavas and pedal marks (code 7)
 
+const TRILL = 0;
+const HARP = 1;
+const PIANO = 20;
+const OTTAVAS = [8, -8, 15, 88, -88, 155];
+const PEDAL_LINES = [21, 22];
+const PEDAL_SIGNS = [23, 24, 25];
+
 const CODE7_TYPES: [number, string][] = [
-  [0, 'Trill'],
+  [TRILL, 'Trill'],
   [8, '8va'],
   [-8, '8vb'],
   [15, '15ma'],
@@ -1070,35 +2229,161 @@ const CODE7_TYPES: [number, string][] = [
   [23, 'Ped.'],
   [24, 'Pedal release (✱)'],
   [25, 'Pedal (P)'],
-  [1, 'Harp pedals'],
+  [HARP, 'Harp pedals'],
+  [PIANO, 'Piano pedals'],
 ];
+
+/** Any other type draws the piano pedals. */
+const code7Type = (p: P) => (CODE7_TYPES.some(([v]) => v === p(7)) ? p(7) : PIANO);
+/** The types that read P5 and P8 to P12 alike. */
+const code7Family = (type: number) => [[TRILL], OTTAVAS, PEDAL_LINES, PEDAL_SIGNS, [HARP]].findIndex((types) => types.includes(type));
+const isTrill = (p: P) => code7Type(p) === TRILL;
+const isOttava = (p: P) => OTTAVAS.includes(p(7));
+const isPedalLine = (p: P) => PEDAL_LINES.includes(p(7));
+const isPedalSign = (p: P) => PEDAL_SIGNS.includes(p(7));
+const isHarp = (p: P) => p(7) === HARP;
+const isPiano = (p: P) => code7Type(p) === PIANO;
+const hasExtension = (p: P) => (isTrill(p) || isOttava(p) || isPiano(p)) && Math.trunc(p(6)) !== 0;
+
+/** What a sign starts with when it replaces one of another sort: all harp pedals on natural, the right piano pedal down. */
+const NEW_MARK: Record<number, Change[]> = {
+  [HARP]: [
+    [8, 222],
+    [9, 2222],
+  ],
+  [PIANO]: [[5, 1]],
+};
+
+/** A harp pedal: a digit of P8 (D, C, B) or P9 (E, F, G, A), 1 below the line, 2 on it, 3 above. */
+function harpPedal(name: string, n: number, unit: number): ChoiceSetting {
+  return {
+    kind: 'choice',
+    id: `f-harp-${name}`,
+    label: name,
+    buttons: true,
+    options: [
+      { value: 3, label: '♭' },
+      { value: 2, label: '♮' },
+      { value: 1, label: '♯' },
+    ],
+    get: (p) => digit(p(n), unit),
+    set: (v, p) => [[n, withDigit(p(n), unit, v)]],
+  };
+}
 
 const CODE7_SECTIONS: Section[] = [
   {
     title: 'Mark',
     settings: [
-      choice('f-code7', 7, 'Type', CODE7_TYPES, { other: () => 'Piano pedal diagram' }),
+      choice('f-code7', 7, 'Type', CODE7_TYPES, {
+        get: code7Type,
+        set: (type, p) => {
+          if (code7Family(type) === code7Family(code7Type(p))) return [[7, type]];
+          return [[7, type], ...cleared(...(type === PIANO || isPiano(p) ? [5] : []), 8, 9, 10, 11, 12), ...(NEW_MARK[type] ?? [])];
+        },
+      }),
       choice('f-trill-accidental', 8, 'Accidental', ACCIDENTALS.slice(0, 6), {
-        when: (p) => p(7) === 0,
+        when: isTrill,
         help: 'An accidental above the trill.',
       }),
-      defaulted(5, 'Size', 'normal (1)'),
-      defaulted(6, 'Line to', 'no line', { step: 0.5, help: 'Where the wavy, dashed or pedal line after the sign ends.' }),
+      defaulted(5, 'Size', 'normal (1)', { when: (p) => isTrill(p) || isOttava(p) || isHarp(p) }),
+      defaulted(9, 'Size', 'normal (1)', { id: 'f-sign-size', when: (p) => isPedalSign(p) || isPiano(p) }),
+      ...only(
+        isPiano,
+        digitToggle('f-pedal-left', 5, 100, 'Left pedal down'),
+        digitToggle('f-pedal-middle', 5, 10, 'Middle pedal down'),
+        digitToggle('f-pedal-right', 5, 1, 'Right pedal down'),
+      ),
+      defaulted(6, 'Line to', 'no line', {
+        step: 0.5,
+        help: 'Where the wavy, dashed or pedal line after the sign ends.',
+        when: (p) => !isHarp(p) && !isPedalSign(p),
+      }),
+      ...only(
+        isPedalLine,
+        defaulted(8, 'Notch at', 'the start', { id: 'f-notch-at', step: 0.5, help: 'The position where the pedal is changed.' }),
+        defaulted(9, 'Notch height', 'default (2)', { id: 'f-notch-height', step: 0.5, note: (v) => (v === 0 ? 'default (2)' : 'steps') }),
+      ),
+      ...endMarkSettings(11, 'At start', isPedalLine),
+      ...endMarkSettings(12, 'At end', (p) => isPedalLine(p) || (isOttava(p) && hasExtension(p))),
     ],
   },
+  {
+    title: 'Harp pedals',
+    settings: only(
+      isHarp,
+      harpPedal('D', 8, 100),
+      harpPedal('C', 8, 10),
+      harpPedal('B', 8, 1),
+      harpPedal('E', 9, 1000),
+      harpPedal('F', 9, 100),
+      harpPedal('G', 9, 10),
+      harpPedal('A', 9, 1),
+      number(10, 'Slant', { id: 'f-harp-slant', step: 0.1, help: 'Slants the tops of the pedals, in scale steps.' }),
+    ),
+  },
   placement(levelSetting('Level'), OFFSET),
+  {
+    title: 'Line and sign details',
+    folded: true,
+    settings: [
+      pixels(28, 'Sign thickness', 'normal', { when: isTrill }),
+      number(11, 'Sign shift', { id: 'f-sign-shift', step: 0.5, when: (p) => isOttava(p) && Math.abs(p(7)) < 88 }),
+      ...only(
+        hasExtension,
+        defaulted(9, 'Wave size', 'normal (1)', { id: 'f-wave-size', when: isTrill }),
+        number(11, 'Wave moved up', { id: 'f-wave-up', step: 0.1, when: isTrill, note: steps }),
+        toggle('f-trill-arrow', 12, 'Arrow at end', 1, { when: isTrill, get: (p) => Math.trunc(p(12)) !== 0 }),
+        pair('Dashes', defaulted(8, 'length', 'default', { id: 'f-dash-length' }), defaulted(9, 'space', 'as long', { id: 'f-dash-space' }), { when: isOttava }),
+        defaulted(8, 'Line from', 'the pedals', { id: 'f-line-from', step: 0.5, when: isPiano }),
+        defaulted(10, 'Line thickness', 'normal', { when: (p) => !isTrill(p) }),
+        number(13, 'Line rotation', { help: ROTATION_HELP, note: degrees }),
+        endShifts(() => true),
+      ),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
 // Staves (code 8)
+
+/** P7: YZ lines, or XYZ for YZ lines from the Xth line of a normal staff; negative draws none. */
+const staffHidden = (p: P) => p(7) < 0;
+const lineCount = (p: P) => (p(7) <= 0 ? 5 : Math.trunc(p(7)) % 100);
+const firstLine = (p: P) => (p(7) >= 100 ? Math.trunc(p(7) / 100) : 1);
+const staffLines = (first: number, count: number): Change[] => [[7, first > 1 || count === 0 ? first * 100 + count : count === 5 ? 0 : count]];
+
+/** P10: 100 · a staff's number + the height above it. */
+const aboveStaff = (p: P) => (p(10) === 0 ? 0 : Math.max(1, Math.trunc(p(10) / 100)));
+const aboveBy = (p: P) => tidy(p(10) - Math.trunc(p(10) / 100) * 100);
 
 const STAFF_SECTIONS: Section[] = [
   {
     title: 'Staff',
     settings: [
       number(2, 'Number', { help: 'The staff’s number; items name their staff by it.' }),
-      defaulted(7, 'Lines', '5 lines', { step: 1 }),
-      defaulted(5, 'Size', 'normal (1)', { help: 'Staff size; 1 is the normal size.' }),
+      number(7, 'Lines', { when: (p) => !staffHidden(p), get: lineCount, set: (v, p) => staffLines(firstLine(p), clamp(Math.round(v), 0, 99)) }),
+      number(7, 'From line', {
+        id: 'f-first-line',
+        help: 'The lowest line drawn, counted from the bottom line of a normal staff: one line from the third is the middle one.',
+        when: (p) => !staffHidden(p) && lineCount(p) !== 5,
+        get: firstLine,
+        set: (v, p) => staffLines(clamp(Math.round(v), 1, 99), lineCount(p)),
+      }),
+      {
+        kind: 'toggle',
+        id: 'f-invisible',
+        label: 'Invisible',
+        help: 'Not printed; grey on the screen.',
+        get: staffHidden,
+        // -1 hides a normal staff; 101 is one line, as 1 is.
+        set: (on, p) => {
+          const lines = Math.abs(p(7));
+          return [[7, on ? (lines === 1 ? -101 : -(lines || 1)) : lines === 1 || lines === 5 ? 0 : lines]];
+        },
+      },
+      defaulted(5, 'Size', 'normal (1)', { help: 'Staff size; 1 is the normal size.', when: (p) => p(14) === 0 }),
       number(4, 'Vertical', { help: 'Moves the staff up or down, in scale steps.' }),
       toggle('f-staff-number', 12, 'Hide number', 1, { help: 'Hides the staff number shown on the screen next to the staff.' }),
     ],
@@ -1117,22 +2402,62 @@ const STAFF_SECTIONS: Section[] = [
       number(13, 'Transposes', { help: 'Half steps the sound lies from the notes (for playback).', note: () => 'half steps' }),
     ],
   },
+  {
+    title: 'Exact measures',
+    folded: true,
+    settings: [
+      defaulted(14, 'Height', 'by the size', { help: 'The height of the staff, in place of its size.', note: (v) => (v === 0 ? 'by the size' : 'cm') }),
+      pair(
+        'Placed above',
+        number(10, 'staff', {
+          id: 'f-above-staff',
+          get: aboveStaff,
+          set: (v, p) => [[10, v <= 0 ? 0 : Math.round(v) * 100 + aboveBy(p)]],
+          note: (v) => (v === 0 ? 'none' : null),
+        }),
+        number(10, 'by', {
+          id: 'f-above-by',
+          step: 0.1,
+          get: aboveBy,
+          set: (v, p) => [[10, v === 0 && p(10) < 100 ? 0 : (aboveStaff(p) || 1) * 100 + clamp(v, 0, 99.99)]],
+          note: () => 'inches or cm',
+        }),
+        { help: 'Places the staff a distance above another one, in inches, or in centimetres on a metric page, instead of by scale steps.' },
+      ),
+      number(11, 'Line width', { help: 'Print pixels (1/600 inch) wider than normal.', note: (v) => (v === 0 || v === 99 ? 'normal' : 'pixels') }),
+      defaulted(8, 'Extra line', 'none', { help: 'One more line, this far above the bottom line.', note: (v) => (v === 0 ? 'none' : 'inches above the bottom line') }),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
 // Library symbols (code 9)
 
-/** The hundreds of P6 of text and symbols: where part extraction puts the item. */
-const partsOf = (p6: number) => Math.floor(Math.abs(p6) / 100 + 1e-6) * 100;
+/** Symbols 3000 to 3099 are words, drawn as text. */
+const isTerm = (p: P) => p(5) >= 3000 && p(5) < 3100;
+/** Rulers and page frames, which can be kept off the print. */
+const isGuide = (p: P) => p(5) >= 1300 && p(5) <= 1304;
+const OUTLINE = -1;
 
-/** A size in P6 below its part-extraction hundreds; negative mirrors a symbol. */
-function partSize(more: Partial<NumberSetting> = {}): NumberSetting {
-  return defaulted(6, 'Size', 'normal (1)', {
-    get: (p) => p(6) - Math.sign(p(6)) * partsOf(p(6)),
-    set: (v, p) => [[6, (v < 0 ? -1 : 1) * (partsOf(p(6)) + Math.abs(v))]],
-    ...more,
+/** P8 of symbols, X0Y: strokes added up and down (X) and sideways (Y). */
+function thicker(id: string, label: string, unit: number): NumberSetting {
+  return number(8, label, {
+    id,
+    get: (p) => Math.trunc(Math.max(0, p(8)) / unit) % 100,
+    set: (v, p) => {
+      const old = Math.trunc(Math.max(0, p(8)));
+      return [[8, old + (clamp(Math.round(v), 0, 99) - (Math.trunc(old / unit) % 100)) * unit]];
+    },
   });
 }
+
+/** How a symbol is thickened: P8, or its outline alone. */
+const THICKER: Setting[] = [
+  toggle('f-outline', 8, 'Outline only', OUTLINE),
+  pair('Thicker', thicker('f-thick-across', 'across', 1), thicker('f-thick-up', 'up and down', 100), { help: 'Thickens the symbol sideways, and up and down.', when: (p) => p(8) !== OUTLINE }),
+  pixels(10, 'Print width'),
+];
 
 const SYMBOL_SECTIONS: Section[] = [
   {
@@ -1145,74 +2470,586 @@ const SYMBOL_SECTIONS: Section[] = [
       }),
       partSize({ help: 'Size factor; negative mirrors the symbol.' }),
       defaulted(7, 'Height', 'as size'),
-      number(9, 'Rotation', { help: 'Clockwise, in degrees.', note: () => 'degrees' }),
+      number(9, 'Rotation', { help: ROTATION_HELP, note: degrees }),
+      PARTS,
+      toggle('f-screen-only', 11, 'Screen only', 1, { help: 'Leaves the ruler or frame out of the print.', when: isGuide, get: (p) => p(11) !== 0 }),
     ],
   },
   placement(levelSetting('Level'), OFFSET),
+  {
+    title: 'Thickness and font',
+    folded: true,
+    settings: [
+      ...only((p) => !isTerm(p), ...THICKER),
+      ...only(
+        isTerm,
+        fontSetting(
+          'f-font',
+          'Font',
+          'As in the library',
+          (p) => (p(8) === 0 ? DEFAULT_FONT : p(8) >= 1000 ? p(8) - 1000 : p(8)),
+          (font) => [[8, font === DEFAULT_FONT ? 0 : font === MUSIC_FONT ? MUSIC_FONT : 1000 + font]],
+        ),
+        defaulted(16, 'Letter spacing', 'default (1.05)'),
+        defaulted(17, 'Word space', 'normal', { get: (p) => p(17) || p(10), set: (v) => [[17, v], [10, 0]] }),
+      ),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
 // Numbers and rehearsal letters (code 10)
 
-/** What a number item shows: 1001 is A, 2001 is a. */
-function numberText(v: number): string {
-  const letter = (from: number, base: string) => String.fromCharCode(base.charCodeAt(0) + Math.round(v) - from);
-  if (v >= 1001 && v <= 1026) return `letter ${letter(1001, 'A')}`;
-  if (v >= 2001 && v <= 2026) return `letter ${letter(2001, 'a')}`;
-  return '';
+const FIRST_CAPITAL = 1001;
+const FIRST_SMALL = 2001;
+const isLetter = (v: number) => (v >= FIRST_CAPITAL && v < FIRST_CAPITAL + 26) || (v >= FIRST_SMALL && v < FIRST_SMALL + 26);
+
+/** Up to three decimals as the engine writes them, without a zero before them. */
+const withDecimals = (text: string, d: number) => (d < 0.0005 ? text : `${text.replace(/^(-?)0$/, '$1')}${d.toFixed(3).slice(1).replace(/0+$/, '')}`);
+
+/** What a number item shows: P5 with a letter (P17), a number from 1000 on (P18), or a letter (P5 1001 is A, 2001 a) with what P18 adds to it. */
+function shownNumber(p: P): string {
+  const v = p(5);
+  if (isLetter(Math.trunc(v))) {
+    const n = Math.trunc(v);
+    const first = String.fromCharCode(n >= FIRST_SMALL ? n - FIRST_SMALL + 97 : n - FIRST_CAPITAL + 65);
+    const more = Math.trunc(p(18));
+    if (Math.abs(more) < 100) return more === 0 ? first : `${first}${more}`;
+    const base = more < 0 ? 96 : 64;
+    const [second, third] = [Math.trunc(Math.abs(more) / 100), Math.abs(more) % 100];
+    return first + String.fromCharCode(second + base) + (third ? String.fromCharCode(third + base) : '');
+  }
+  if (Math.abs(p(18)) >= 1000) return withDecimals(String(Math.trunc(p(18))), decimals(p(18)));
+  return withDecimals(`${v < 0 ? '-' : ''}${whole(v)}${letterOf(Math.trunc(p(17)))}`, decimals(v));
 }
+
+function parseNumber(text: string): Change[] | null {
+  const t = text.trim();
+  const shown = (p5: number, p17 = 0, p18 = 0): Change[] => [
+    [5, p5],
+    [17, p17],
+    [18, p18],
+  ];
+  if (/^-?(\d{1,4}(\.\d{1,3})?|\.\d{1,3})$/.test(t)) return Math.abs(Number(t)) < 1000 ? shown(Number(t)) : shown(0, 0, Number(t));
+  const lettered = /^(-?\d{1,3})\s*([A-Za-z])$/.exec(t);
+  if (lettered) return shown(Number(lettered[1]), letterCode(lettered[2]!));
+  const letters = /^([A-Za-z])(?:([1-9]\d?)|([A-Z]{1,2})|([a-z]{1,2}))?$/.exec(t);
+  if (!letters) return null;
+  const [, first = 'A', digits, capitals, small] = letters;
+  const p5 = first >= 'a' ? first.charCodeAt(0) - 97 + FIRST_SMALL : first.charCodeAt(0) - 65 + FIRST_CAPITAL;
+  const more = capitals ?? small;
+  if (!more) return shown(p5, 0, Number(digits ?? 0));
+  const base = small ? 96 : 64;
+  const packed = (more.charCodeAt(0) - base) * 100 + (more.length > 1 ? more.charCodeAt(1) - base : 0);
+  return shown(p5, 0, small ? -packed : packed);
+}
+
+const isFramed = (p: P) => p(8) !== 0;
 
 const NUMBER_SECTIONS: Section[] = [
   {
     title: 'Number',
     settings: [
-      number(5, 'Number', { help: 'The number; 1001… are the letters A…, 2001… a….', note: (v) => numberText(v) || null }),
-      defaulted(6, 'Size', 'normal (1)'),
+      {
+        kind: 'text',
+        id: 'p5',
+        label: 'Number',
+        placeholder: 'e.g. 12, 3a, B, AB',
+        help: 'A number, with a letter after it if need be, or rehearsal letters.',
+        show: shownNumber,
+        parse: parseNumber,
+        step: (delta, p) => (Math.abs(p(18)) >= 1000 ? [[18, p(18) + delta]] : [[5, p(5) + delta]]),
+      },
+      partSize(),
+      fontSetting(
+        'f-font',
+        'Font',
+        'Times-Roman',
+        (p) => (numberFont(p(7)) === 0 ? DEFAULT_FONT : numberFont(p(7))),
+        (font) => [[7, font === DEFAULT_FONT ? 0 : 1000 + font]],
+        { without: [0] },
+      ),
       choice('f-enclosure', 8, 'Enclosure', [
         [0, 'None'],
         [1, 'Circle'],
         [2, 'Box'],
       ], { buttons: true }),
-      number(19, 'Rotation', { note: () => 'degrees' }),
+      number(19, 'Rotation', { help: ROTATION_HELP, note: degrees }),
+      PARTS,
     ],
   },
   placement(levelSetting('Level'), OFFSET),
+  {
+    title: 'Enclosure and digits',
+    folded: true,
+    settings: [
+      ...only(
+        isFramed,
+        defaulted(10, 'Line thickness', 'normal (1)', { step: 1 }),
+        pair('Size', defaulted(11, 'width', 'to fit', { step: 0.5 }), defaulted(12, 'height', 'to fit', { step: 0.5 })),
+        pair('Moved', number(14, 'right', { step: 0.5 }), number(13, 'up', { step: 0.5 }), { help: 'Moves the circle or box, not the number.' }),
+      ),
+      defaulted(20, 'Digit spacing', 'normal (1)'),
+      pixels(16, 'Digit width', 'normal', { when: (p) => numberFont(p(7)) === MUSIC_FONT }),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
-// Boxes and circles (code 12)
+// User symbols (code 11) and pictures (code 15)
 
-/** Boxes, circles and dashed boxes; guitar grids and accordion symbols read their parameters otherwise. */
-const isBox = (p: P) => [0, 1, 3].includes(p(5));
+/** The words that hold a file name: P14 on, four characters each; a short name leaves out P25 and what follows. */
+const NAME_WORDS = Array.from({ length: 32 }, (_, i) => 14 + i);
+const SHORT_NAME_WORDS = NAME_WORDS.filter((n) => n < 25);
+const nameWords = (p: P) => (hasShortName(p) ? SHORT_NAME_WORDS : NAME_WORDS);
+
+function charactersOf(word: number): number[] {
+  const view = new DataView(new ArrayBuffer(4));
+  view.setFloat32(0, word, true);
+  return [0, 1, 2, 3].map((i) => view.getUint8(i));
+}
+
+function wordOf(characters: string): number {
+  const view = new DataView(new ArrayBuffer(4));
+  [...characters.padEnd(4)].forEach((c, i) => view.setUint8(i, c.charCodeAt(0)));
+  return view.getFloat32(0, true);
+}
+
+const FILE_NAME: TextSetting = {
+  kind: 'text',
+  id: 'f-file',
+  label: 'File',
+  help: 'The name of the file that WinScore reads it from.',
+  placeholder: 'e.g. LOGO.EPS',
+  show: (p, ctx) => {
+    const bytes = nameWords(p).flatMap((n) => charactersOf(ctx.exact(n)));
+    const end = bytes.indexOf(0);
+    return String.fromCharCode(...(end < 0 ? bytes : bytes.slice(0, end))).trimEnd();
+  },
+  parse: (text, p, ctx) => {
+    const name = text.trim();
+    const words = name.length > 4 * SHORT_NAME_WORDS.length ? NAME_WORDS : nameWords(p);
+    if (!/^[\x20-\x7e]*$/.test(name) || name.length > 4 * NAME_WORDS.length) return null;
+    return words.flatMap((n, i): Change[] => {
+      const word = name.length > 4 * i ? wordOf(name.slice(4 * i, 4 * i + 4)) : 0;
+      return word === ctx.exact(n) ? [] : [[n, word]];
+    });
+  },
+};
+
+const USER_SYMBOL_SECTIONS: Section[] = [
+  {
+    title: 'Symbol',
+    settings: [
+      { ...FILE_NAME, placeholder: 'e.g. KBRHY.DRW' },
+      number(5, 'Symbol', { help: 'Which of the file’s ten symbols, 0 to 9.', set: (v) => [[5, clamp(Math.round(v), 0, 9)]] }),
+      defaulted(6, 'Size', 'normal (1)'),
+      defaulted(7, 'Height', 'as size'),
+      number(9, 'Rotation', { help: ROTATION_HELP, note: degrees }),
+      toggle('f-hidden', 13, 'Hidden', 99, { help: 'Draws nothing.' }),
+    ],
+  },
+  placement(levelSetting('Level')),
+  { title: 'Thickness', folded: true, settings: THICKER },
+  COLOURS,
+];
+
+const PICTURE_SECTIONS: Section[] = [
+  {
+    title: 'Picture',
+    settings: [
+      FILE_NAME,
+      defaulted(5, 'Size', 'normal (1)'),
+      defaulted(6, 'Height', 'as size'),
+      number(12, 'Rotation', { help: ROTATION_HELP, note: degrees }),
+    ],
+  },
+  placement(levelSetting('Level')),
+];
+
+// ---------------------------------------------------------------------------
+// Boxes, circles, arrows, guitar grids and accordion registers (code 12)
+
+const PLAIN_BOX = 0;
+const CIRCLE = 1;
+const DASHED_BOX = 3;
+const ARROW_SHAPE = 2;
+const REGISTER = 10;
+const GUITAR_GRID = -4;
+
+/** What P5 draws: every negative one is a guitar grid, what has no shape of its own an arrow. */
+function boxShape(p: P): number {
+  const v = Math.trunc(p(5));
+  if (v < 0) return GUITAR_GRID;
+  return [PLAIN_BOX, CIRCLE, DASHED_BOX, REGISTER].includes(v) ? v : ARROW_SHAPE;
+}
+const isBox = (p: P) => [PLAIN_BOX, CIRCLE, DASHED_BOX].includes(boxShape(p));
+const isArrow = (p: P) => boxShape(p) === ARROW_SHAPE;
+const isStraightArrow = (p: P) => isArrow(p) && Math.trunc(p(10)) === 1;
+const isArcArrow = (p: P) => isArrow(p) && !isStraightArrow(p);
+const isRegister = (p: P) => boxShape(p) === REGISTER;
+const isGuitar = (p: P) => boxShape(p) === GUITAR_GRID;
+
+/** What a shape starts with when it replaces one that reads the parameters otherwise. */
+const NEW_SHAPE: Record<number, Change[]> = {
+  [PLAIN_BOX]: [[6, 5]],
+  [CIRCLE]: [[6, 5]],
+  [DASHED_BOX]: [[6, 5]],
+  [ARROW_SHAPE]: [[10, 1]],
+  [REGISTER]: [
+    [8, 101],
+    [9, 101],
+  ],
+  [GUITAR_GRID]: [[7, 10]],
+};
+
+// An accordion register: rows of a circle with dots in them.
+
+const registerRows = (p: P) => ([2, 4].includes(Math.trunc(p(7))) ? Math.trunc(p(7)) : 3);
+
+/** A dot of the register: a digit of P8 for the rows, of P9 for the middle row's sides. */
+function registerDot(id: string, label: string, n: number, unit: number, rows: number[]): ToggleSetting {
+  return digitToggle(`f-dot-${id}`, n, unit, label, { when: (p) => isRegister(p) && rows.includes(registerRows(p)) });
+}
+
+// Guitar grids.
+
+const WITH_NUT = -1;
+const WITHOUT_NUT = -2;
+const NAME_ONLY = -3;
+const guitarKind = (p: P) => Math.max(-6, Math.trunc(p(5)));
+/** Chords looked up in WinScore's dictionary by root and type. */
+const isLookedUp = (p: P) => isGuitar(p) && guitarKind(p) <= -4;
+const isOwnChord = (p: P) => isGuitar(p) && !isLookedUp(p);
+const hasGrid = (p: P) => isGuitar(p) && guitarKind(p) !== NAME_ONLY && guitarKind(p) !== -5;
+const isNamedChord = (p: P) => isGuitar(p) && p(7) >= 10 && guitarKind(p) !== -6;
+
+/** P7, xy: letter x from C, y 1 flat, 2 sharp. */
+const ROOTS: [number, string][] = [
+  [0, 'None'],
+  ...[...LETTERS].flatMap((letter, i): [number, string][] => [
+    [10 * (i + 1) + 1, `${letter}♭`],
+    [10 * (i + 1), letter],
+    [10 * (i + 1) + 2, `${letter}♯`],
+  ]),
+];
+
+const DICTIONARY_TYPES = ['major', 'm', 'dim7', 'm7♭5', '+', '6', '7', 'maj7', '9', 'm6', 'm7', '7sus4', '13', '7♭5', 'm(maj7)', '7+5', 'm9', '7♭9', '7♯9', '5'].map(
+  (name, i): [number, string] => [i + 1, name],
+);
+const CHORD_TYPES: [number, string][] = [
+  [0, 'letter only'],
+  [1, 'maj'],
+  [2, 'm'],
+  [3, '°'],
+  [4, 'ø'],
+  [5, '+'],
+  [6, 'dim'],
+  [7, 'aug'],
+  [8, '△'],
+  [9, '−'],
+];
+
+/** The signs before a degree of a chord, by their digit. */
+const DEGREE_SIGNS = ['', '♭', '♯', '♮', '+', '−', '△'];
+const TYPED_SIGNS: Record<string, number> = { '': 0, b: 1, '♭': 1, '#': 2, '♯': 2, n: 3, '♮': 3, '+': 4, '-': 5, '−': 5, '^': 6, '△': 6 };
+const degreeText = (v: number) => `${DEGREE_SIGNS[Math.trunc(v / 100)] ?? ''}${v % 100 || ''}`;
+const ADDED = ['', 'sus', 'add', '(add'];
+
+function chordText(id: string, n: number, label: string, placeholder: string, help: string, show: (v: number) => string, parse: (text: string) => number | null): TextSetting {
+  return {
+    kind: 'text',
+    id,
+    label,
+    placeholder,
+    help,
+    when: (p) => isOwnChord(p) && p(7) >= 10,
+    show: (p) => (p(n) > 0 ? show(Math.trunc(p(n))) : ''),
+    parse: (text) => {
+      const v = text.trim() === '' ? 0 : parse(text.trim());
+      return v === null ? null : [[n, v]];
+    },
+  };
+}
+
+function parseExtension(text: string): number | null {
+  const match = /^([b♭#♯n♮+\-−^△]?)(\d{1,2})$/.exec(text);
+  return match ? TYPED_SIGNS[match[1]!]! * 100 + Number(match[2]) : null;
+}
+
+function parseAddition(text: string): number | null {
+  const match = /^(\(?)\s*(sus|add)?\s*([b♭#♯n♮]?)(\d{1,2})\s*\)?$/i.exec(text);
+  if (!match || (match[1] && match[2]?.toLowerCase() !== 'add')) return null;
+  const word = match[1] ? '(add' : (match[2] ?? '').toLowerCase();
+  return ADDED.indexOf(word) * 1000 + TYPED_SIGNS[match[3]!.toLowerCase()]! * 100 + Number(match[4]);
+}
+
+function parseBass(text: string): number | null {
+  const match = /^\/?\s*([A-G]?)([b♭#♯n♮]?)(\d{0,2})$/.exec(text) ?? /^\/?\s*([a-g])([b♭#♯]?)()$/.exec(text);
+  if (!match || !(match[1] || match[3])) return null;
+  return (LETTERS.indexOf(match[1]!.toUpperCase() || '?') + 1) * 1000 + TYPED_SIGNS[match[2]!]! * 100 + Number(match[3]);
+}
+
+const gridStrings = (p: P) => {
+  const n = Math.trunc(p(14) / 10);
+  return n >= 2 && n <= 9 ? n : 6;
+};
+const gridFrets = (p: P) => Math.max(0, Math.trunc(p(14))) % 10 || 5;
+const gridSize = (s: number, f: number): Change[] => [[14, s === 6 && f === 5 ? 0 : s * 10 + f]];
+
+/**
+ * A digit per string from the lowest, left to right, as guitarists write
+ * them: P13 has `places` of them, 8 for the open string's 0.
+ */
+function perString(n: number, id: string, label: string, letter: string, placesOf: (p: P) => number, more: Partial<TextSetting>): TextSetting {
+  const typed = (p: P) => Math.min(6, gridStrings(p));
+  return {
+    kind: 'text',
+    id,
+    label,
+    show: (p) => {
+      if (p(n) <= 0) return '';
+      const digits = String(Math.trunc(p(n))).padStart(placesOf(p), '0').slice(0, typed(p));
+      return [...digits].map((d) => (d === '0' ? '-' : d === '8' ? '0' : d === '9' ? letter : d)).join('');
+    },
+    parse: (text, p) => {
+      const t = text.replace(/\s/g, '').toLowerCase();
+      if (t === '') return [[n, 0]];
+      if (t.length !== typed(p) || !/^[-0-7xto]+$/.test(t)) return null;
+      const digits = [...t].map((c) => (c === '-' ? '0' : c === '0' || c === 'o' ? '8' : c === 'x' || c === 't' ? '9' : c)).join('');
+      return [[n, Number(digits.padEnd(placesOf(p), '0'))]];
+    },
+    ...more,
+  };
+}
+
+/** P12, ABFF.f: strings A to B under the barre, fret FF, set f · 10 frets lower. */
+const barre = (p: P) => Math.max(0, Math.trunc(p(12)));
+const barreFrom = (p: P) => (barre(p) < 100 ? 0 : Math.trunc(barre(p) / 1000) || 1);
+const barreTo = (p: P) => (barre(p) < 100 ? 0 : Math.trunc(barre(p) / 100) % 10 || 6);
+const barreValue = (from: number, to: number, rest: number): Change[] => [[12, tidy((from === 0 && to === 0 ? 0 : from * 1000 + to * 100) + rest)]];
+const barreRest = (p: P) => tidy(Math.max(0, p(12)) % 100);
+
+/** P16: ten times the font and the size of the chord's name. */
+const chordFont = (p: P) => Math.trunc(p(16) / 10);
+const chordNameSize = (p: P) => tidy(p(16) - chordFont(p) * 10);
 
 const BOX_SECTIONS: Section[] = [
   {
     title: 'Shape',
     settings: [
       choice('f-box', 5, 'Shape', [
-        [0, 'Box'],
-        [1, 'Circle'],
-        [3, 'Dashed box'],
-        [10, 'Guitar grid'],
-      ], { other: (p) => (p(5) < 0 ? 'Accordion symbol' : `Shape ${p(5)}`) }),
-      { kind: 'pair', label: 'Size', when: isBox, fields: [number(6, 'width', { step: 0.5 }), number(7, 'height', { step: 0.5 })] },
-      defaulted(8, 'Thickness', 'normal', { when: isBox }),
-      number(9, 'Rotation', { when: isBox, note: () => 'degrees' }),
+        [PLAIN_BOX, 'Box'],
+        [CIRCLE, 'Circle'],
+        [DASHED_BOX, 'Dashed box'],
+        [ARROW_SHAPE, 'Arrow'],
+        [GUITAR_GRID, 'Guitar grid'],
+        [REGISTER, 'Accordion register'],
+      ], {
+        get: boxShape,
+        set: (shape, p) => {
+          const alike = isBox(p) && [PLAIN_BOX, CIRCLE, DASHED_BOX].includes(shape);
+          return [[5, shape], ...(alike ? cleared(10, 11, 12) : [...cleared(6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19), ...(NEW_SHAPE[shape] ?? [])])];
+        },
+      }),
+      pair('Size', number(6, 'width', { step: 0.5 }), defaulted(7, 'height', 'as width', { step: 0.5 }), { when: isBox }),
       {
-        kind: 'pair',
-        label: 'Arc',
-        help: 'The part of a circle that is drawn, in degrees clockwise from the top: 270 to 90 is its upper half, 90 to 270 its lower. 0 to 0 draws all of it.',
-        when: (p) => p(5) === 1,
-        fields: [number(10, 'from', { id: 'f-arc-from', step: 15 }), number(11, 'to', { id: 'f-arc-to', step: 15 })],
+        kind: 'toggle',
+        id: 'f-inches',
+        label: 'In inches',
+        help: 'Reads width and height in inches instead of scale steps.',
+        when: isBox,
+        get: (p) => p(16) === 1,
+        set: (on) => [[16, on ? 1 : 0]],
       },
-      toggle('f-fill', 13, 'Filled', 1, { when: isBox }),
+      defaulted(8, 'Thickness', 'normal', { step: 1, when: (p) => isBox(p) || isArrow(p) }),
+      number(9, 'Rotation', { when: (p) => isBox(p) || isArrow(p), help: ROTATION_HELP, note: degrees }),
+      number(10, 'Slant', { id: 'f-slant', step: 0.5, help: 'Shifts the top edge sideways, in scale steps.', when: (p) => boxShape(p) === PLAIN_BOX }),
+      defaulted(10, 'Dash size', 'normal (1)', { id: 'f-box-dash', when: (p) => boxShape(p) === DASHED_BOX }),
+      ...only(
+        (p) => boxShape(p) === CIRCLE,
+        pair('Arc', number(10, 'from', { id: 'f-arc-from', step: 15 }), number(11, 'to', { id: 'f-arc-to', step: 15 }), {
+          help: 'The part of a circle that is drawn, in degrees clockwise from the top: 270 to 90 is its upper half, 90 to 270 its lower. 0 to 0 draws all of it.',
+        }),
+        number(12, 'Sides', {
+          id: 'f-sides',
+          help: 'Degrees for each side, to make a polygon: 60 is a hexagon, 90 a square; below 0 every second side is left out, as dashes.',
+          note: (v) => (v === 0 ? 'round' : v < 0 ? 'degrees a dash' : 'degrees a side'),
+        }),
+      ),
+      toggle('f-fill', 13, 'Filled', 1, { when: isBox, get: (p) => p(13) !== 0 }),
+      ...only(
+        isArrow,
+        {
+          kind: 'choice',
+          id: 'f-arrow',
+          label: 'Shaft',
+          buttons: true,
+          options: [
+            { value: 1, label: 'Straight' },
+            { value: 0, label: 'Curved' },
+          ],
+          get: (p) => (isStraightArrow(p) ? 1 : 0),
+          set: (v) => [[10, v]],
+        },
+        defaulted(6, 'Length', 'normal (1)', { id: 'f-arrow-length', help: 'Length factor; negative points left.', when: isStraightArrow }),
+        pair('Arc size', defaulted(6, 'width', 'normal (1)', { id: 'f-arrow-width' }), defaulted(7, 'height', 'as width', { id: 'f-arrow-height' }), { when: isArcArrow }),
+        number(11, 'Arc shortened', { id: 'f-arrow-arc', step: 15, when: isArcArrow, note: degrees }),
+        {
+          kind: 'toggle',
+          id: 'f-arrow-head',
+          label: 'Arrowhead',
+          get: (p) => p(12) >= 0,
+          set: (on, p) => [[12, on ? (p(12) === -1 ? 0 : Math.abs(p(12))) : -(Math.abs(p(12)) || 1)]],
+        },
+        pair('Head size', defaulted(12, 'width', 'normal (1)', { id: 'f-head-width', set: (v) => [[12, Math.max(0, v)]] }), defaulted(13, 'length', 'as width', { id: 'f-head-length' }), {
+          when: (p) => p(12) >= 0,
+        }),
+      ),
+      ...only(
+        isRegister,
+        defaulted(6, 'Size', 'normal (1)', { id: 'f-register-size' }),
+        {
+          kind: 'choice',
+          id: 'f-register-rows',
+          label: 'Rows',
+          buttons: true,
+          options: [2, 3, 4].map((value) => ({ value, label: String(value) })),
+          get: registerRows,
+          set: (rows) => [[7, rows === 3 ? 0 : rows], ...cleared(8, 9)],
+        },
+        registerDot('top', 'Dot at the top', 8, 1, [2, 3, 4]),
+        registerDot('second', 'Dot in the 2nd row', 8, 10, [4]),
+        registerDot('third', 'Dot in the 3rd row', 8, 100, [4]),
+        registerDot('left', 'Dot at the left', 9, 100, [3, 4]),
+        registerDot('centre', 'Dot in the middle', 9, 10, [3]),
+        registerDot('right', 'Dot at the right', 9, 1, [3, 4]),
+        registerDot('bottom-2', 'Dot at the bottom', 8, 10, [2]),
+        registerDot('bottom-3', 'Dot at the bottom', 8, 100, [3]),
+        registerDot('bottom-4', 'Dot at the bottom', 8, 1000, [4]),
+        defaulted(10, 'Circle thickness', 'normal', { id: 'f-register-thickness', step: 1 }),
+      ),
+      ...only(
+        isGuitar,
+        {
+          kind: 'choice',
+          id: 'f-guitar',
+          label: 'Chord',
+          help: 'A chord whose fingering WinScore’s dictionary knows by its name, or one of your own; the grid with its name or either alone.',
+          options: [
+            { value: -4, label: 'From the dictionary' },
+            { value: -5, label: 'Dictionary, name only' },
+            { value: -6, label: 'Dictionary, grid only' },
+            { value: WITH_NUT, label: 'Own grid' },
+            { value: WITHOUT_NUT, label: 'Own grid without nut' },
+            { value: NAME_ONLY, label: 'Own name only' },
+          ],
+          get: guitarKind,
+          set: (kind, p) => (kind <= -4 === isLookedUp(p) ? [[5, kind]] : [[5, kind], ...cleared(8, 9, 10, 11)]),
+        },
+        choice('f-root', 7, 'Root', ROOTS),
+      ),
+      choice('f-dictionary-type', 8, 'Type', DICTIONARY_TYPES, { when: isLookedUp, get: (p) => Math.max(1, p(8)) }),
+      number(9, 'Fingering', {
+        id: 'f-variant',
+        help: 'Which of the dictionary’s five fingerings, 0 to 4.',
+        when: (p) => isLookedUp(p) && hasGrid(p),
+        set: (v) => [[9, clamp(Math.round(v), 0, 4)]],
+      }),
+      choice('f-chord-type', 8, 'Type', CHORD_TYPES, { when: (p) => isOwnChord(p) && p(7) >= 10 }),
+      chordText('f-extension', 9, 'Extension', 'e.g. 7, b9, +5', 'A degree after the chord’s type, with ♭, ♯, +, − or △ (typed ^) before it.', degreeText, parseExtension),
+      chordText(
+        'f-addition',
+        10,
+        'Addition',
+        'e.g. sus4, add9, (add9)',
+        'A suspended or added degree.',
+        (v) => `${ADDED[Math.trunc(v / 1000)] ?? ''}${degreeText(v % 1000)}${Math.trunc(v / 1000) === 3 ? ')' : ''}`,
+        parseAddition,
+      ),
+      chordText('f-bass', 11, 'Bass', 'e.g. E, Bb, 9', 'What stands after a slash: a bass note or a degree.', (v) => `${LETTERS[Math.trunc(v / 1000) - 1] ?? ''}${degreeText(v % 1000)}`, parseBass),
+      ...only(
+        (p) => isOwnChord(p) && hasGrid(p),
+        perString(13, 'f-frets', 'Frets', 'x', (p) => Math.min(6, gridStrings(p)), {
+          placeholder: 'e.g. x32010',
+          help: 'A fret for each string from the lowest: 0 for an open string, x for a muted one, - for no sign.',
+        }),
+        number(12, 'Fret number', {
+          id: 'f-fret-number',
+          help: 'The number of the fret written beside the grid.',
+          get: (p) => Math.trunc(barreRest(p)),
+          set: (v, p) => barreValue(barreFrom(p), barreTo(p), clamp(Math.round(v), 0, 99) + decimals(p(12))),
+          note: (v) => (v === 0 ? 'none' : null),
+        }),
+        pair(
+          'Barre',
+          number(12, 'from string', { id: 'f-barre-from', get: barreFrom, set: (v, p) => barreValue(clamp(Math.round(v), 0, 9), barreTo(p), barreRest(p)) }),
+          number(12, 'to string', { id: 'f-barre-to', get: barreTo, set: (v, p) => barreValue(barreFrom(p), clamp(Math.round(v), 0, 9), barreRest(p)) }),
+          { help: 'The strings one finger holds down, counted from the lowest, 1; 0 and 0 for none.' },
+        ),
+      ),
+      perString(18, 'f-fingers', 'Fingers', 't', () => 6, {
+        placeholder: 'e.g. -32-1-',
+        help: 'A finger for each string from the lowest: 1 to 4, t for the thumb, - for none.',
+        when: hasGrid,
+      }),
+      defaulted(6, 'Size', 'normal (1)', { id: 'f-guitar-size', when: isGuitar }),
+    ],
+  },
+  {
+    title: 'Grid and name',
+    folded: true,
+    settings: [
+      ...only(
+        hasGrid,
+        number(14, 'Strings', { id: 'f-grid-strings', get: gridStrings, set: (v, p) => gridSize(clamp(Math.round(v), 2, 9), gridFrets(p)) }),
+        number(14, 'Frets shown', { id: 'f-grid-frets', get: gridFrets, set: (v, p) => gridSize(gridStrings(p), clamp(Math.round(v), 1, 9)) }),
+        defaulted(17, 'String spacing', 'normal (1)', { id: 'f-string-spacing', get: (p) => Math.abs(p(17)), set: (v, p) => [[17, (p(17) < 0 ? -1 : 1) * Math.abs(v)]] }),
+        {
+          kind: 'toggle',
+          id: 'f-nut',
+          label: 'Nut',
+          help: 'The thick line at the top of the grid.',
+          when: (p) => guitarKind(p) !== WITHOUT_NUT,
+          get: (p) => p(17) >= 0,
+          set: (on, p) => [[17, on ? (p(17) === -1 ? 0 : Math.abs(p(17))) : -(Math.abs(p(17)) || 1)]],
+        },
+        number(12, 'Fret number lower', {
+          id: 'f-fret-lower',
+          get: (p) => tidy(decimals(p(12)) * 10),
+          set: (v, p) => [[12, tidy(barre(p) + clamp(v, 0, 9.9) / 10)]],
+          note: () => 'frets',
+        }),
+      ),
+      ...only(
+        isNamedChord,
+        fontSetting('f-font', 'Name’s font', 'Times-Roman', (p) => chordFont(p) || DEFAULT_FONT, (font, p) => [[16, (font === DEFAULT_FONT ? 0 : font * 10) + chordNameSize(p)]], {
+          without: [0, MUSIC_FONT],
+        }),
+        defaulted(16, 'Name’s size', 'normal (1)', { id: 'f-name-size', get: chordNameSize, set: (v, p) => [[16, chordFont(p) * 10 + clamp(v, 0, 9.9)]] }),
+        number(19, 'Name moved up', { step: 0.5, when: hasGrid }),
+      ),
     ],
   },
   placement(levelSetting('Level'), OFFSET),
+  {
+    title: 'On the screen',
+    folded: true,
+    settings: [toggle('f-frame', 26, 'Screen only', -1, { help: 'Draws it blue, on the screen and not in print, as a frame to lay out the page by.' })],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
 // Barlines, braces and brackets (code 14)
+
+const REPEAT_SIGN = -44;
+const DASHED_BAR = 7;
+const BRACE = 8;
+const BRACKET = 9;
+const SQUARE_BRACKET = 10;
 
 const BARLINE_TYPES: [number, string][] = [
   [0, 'Single'],
@@ -1222,22 +3059,45 @@ const BARLINE_TYPES: [number, string][] = [
   [3, 'End repeat'],
   [5, 'End and start repeat'],
   [6, 'End and start repeat, two heavy'],
-  [7, 'Dashed'],
-  [-44, 'With two-bar repeat sign'],
-  [8, 'Brace'],
-  [9, 'Bracket'],
+  [DASHED_BAR, 'Dashed'],
+  [REPEAT_SIGN, 'With two-bar repeat sign'],
+  [BRACE, 'Brace'],
+  [BRACKET, 'Bracket'],
+  [SQUARE_BRACKET, 'Square bracket'],
 ];
+const ALL_STAVES = 999;
+/** The engine leaves out decimals of the type. */
+const barType = (p: P) => Math.trunc(p(5));
+const isBarKind = (...kinds: number[]) => (p: P) => kinds.includes(barType(p));
+const isRepeat = isBarKind(3, 4, 5, 6);
+/** The two-bar repeat sign takes its number, above it, from the barline as a rest does. */
+const isRepeatSign = isBarKind(REPEAT_SIGN);
+const hasRepeatNumber = (p: P) => isRepeatSign(p) && p(8) !== 0;
+
+/** P16, xyy: levels of the lower and the upper repeat dot. */
+const LOWER_DOT = 6;
+const UPPER_DOT = 8;
+const lowerDot = (p: P) => (p(16) === 0 ? LOWER_DOT : Math.trunc(p(16) / 100));
+const upperDot = (p: P) => (p(16) === 0 ? UPPER_DOT : Math.trunc(p(16) % 100));
+const dotLevels = (low: number, high: number): Change[] => [[16, low === LOWER_DOT && high === UPPER_DOT ? 0 : low * 100 + clamp(Math.round(high), 0, 99)]];
 
 const BARLINE_SECTIONS: Section[] = [
   {
     title: 'Barline',
     settings: [
-      choice('f-barline', 5, 'Type', BARLINE_TYPES, { other: (p) => `Type ${p(5)}` }),
+      choice('f-barline', 5, 'Type', BARLINE_TYPES, {
+        get: barType,
+        other: (p) => `Type ${p(5)}`,
+        set: (type, p) => {
+          const reads8 = (t: number) => (t === BRACKET || t === SQUARE_BRACKET ? 1 : t === DASHED_BAR ? 2 : t === REPEAT_SIGN ? 3 : 0);
+          return [[5, type], ...(reads8(type) !== reads8(barType(p)) ? cleared(8, 9) : []), ...((type === REPEAT_SIGN) !== isRepeatSign(p) ? cleared(11, 12) : [])];
+        },
+      }),
       number(4, 'Staves', {
         help: 'How many staves it connects, from its own upward; 999 reaches the highest staff.',
         get: (p) => Math.abs(p(4)),
         set: (v, p) => [[4, p(4) < 0 ? -Math.abs(v) : Math.abs(v)]],
-        note: (v) => (v === 999 ? 'up to the highest staff' : null),
+        note: (v) => (v === ALL_STAVES ? 'up to the highest staff' : null),
       }),
       {
         kind: 'toggle',
@@ -1247,7 +3107,16 @@ const BARLINE_SECTIONS: Section[] = [
         get: (p) => p(4) < 0,
         set: (on, p) => [[4, on ? -Math.abs(p(4)) : Math.abs(p(4))]],
       },
-      defaulted(6, 'Thickness', 'normal', { help: 'Thicker lines show in print only.' }),
+      defaulted(6, 'Thickness', 'normal', { help: 'Thicker lines show in print only.', when: (p) => barType(p) !== BRACE }),
+      defaulted(6, 'Width', 'to suit the height', { id: 'f-brace-width', when: isBarKind(BRACE) }),
+      choice('f-bracket-ends', 8, 'Ends', [[0, 'Both'], [1, 'Top'], [2, 'Bottom'], [3, 'None']], { buttons: true, when: isBarKind(BRACKET, SQUARE_BRACKET) }),
+      pair('Dashes', defaulted(8, 'length', 'default (1)'), defaulted(9, 'space', 'default (2)'), { when: isBarKind(DASHED_BAR) }),
+      number(8, 'Number', {
+        id: 'f-repeat-number',
+        help: 'The number over the repeat sign; −1 a fermata, −2 one below, −3 G.P.',
+        when: isRepeatSign,
+        note: (v) => ({ 0: 'none', [-1]: 'a fermata', [-2]: 'a fermata below', [-3]: 'G.P.' })[v] ?? null,
+      }),
     ],
   },
   {
@@ -1255,9 +3124,59 @@ const BARLINE_SECTIONS: Section[] = [
     settings: [
       number(2, 'Lowest staff', { help: 'The staff it starts from.' }),
       POSITION,
-      number(7, 'Shift', { step: 0.5, help: 'Moves braces and brackets at the start of a system without changing their position for Lineup and Justify.' }),
+      number(7, 'Shift', {
+        step: 0.5,
+        help: 'Moves braces and brackets at the start of a system without changing their position for Lineup and Justify.',
+        get: (p) => p(15) || p(7),
+        set: (v) => [
+          [7, v],
+          [15, 0],
+        ],
+      }),
     ],
   },
+  {
+    title: 'Barline details',
+    folded: true,
+    settings: [
+      pair('From and to', defaulted(10, 'bottom', 'default', { step: 1 }), defaulted(11, 'top', 'default', { step: 1 }), {
+        help: 'Levels on the lowest and the highest staff between which it is drawn, 3 and 11 for the outer lines.',
+        when: (p) => p(4) !== ALL_STAVES && !hasRepeatNumber(p),
+      }),
+      number(13, 'Bars further apart', { step: 0.1, when: isBarKind(1, 2, 3, 4, 5, 6) }),
+      ...only(
+        isRepeat,
+        number(14, 'Dots further off', { step: 0.1 }),
+        defaulted(12, 'Dot size', 'normal (1)'),
+        pair(
+          'Dot levels',
+          number(16, 'lower', { id: 'f-dot-lower', get: lowerDot, set: (v, p) => dotLevels(Math.max(0, Math.round(v)), upperDot(p)) }),
+          number(16, 'upper', { id: 'f-dot-upper', get: upperDot, set: (v, p) => dotLevels(lowerDot(p), v) }),
+        ),
+      ),
+      defaulted(17, 'Spaced for size', 'its staff’s size', { help: 'Spaces the bars and dots as on a staff of this size.' }),
+      ...only(
+        (p) => p(5) < 2 && p(4) >= 0,
+        number(18, 'Gap at', {
+          step: 5,
+          help: 'Leaves a gap in the bar this far up, as for a text between the staves.',
+          get: (p) => (p(18) > 1 ? p(18) : tidy(p(18) * 100)),
+          set: (v) => [[18, v / 100]],
+          note: (v) => (v === 0 ? 'no gap' : '% of the way up'),
+        }),
+        number(19, 'Gap size', { step: 0.5, when: (p) => p(18) !== 0, note: steps }),
+      ),
+      ...only(
+        hasRepeatNumber,
+        number(11, 'Number’s height', { id: 'f-repeat-height', step: 0.5 }),
+        defaulted(12, 'Number’s size', 'default', { id: 'f-repeat-size' }),
+        number(16, 'Number moved right', { id: 'f-repeat-right', step: 0.5 }),
+        { ...digitFont(14), label: 'Number’s font', when: (p: P) => p(8) > 0 },
+        defaulted(20, 'Digit spacing', 'normal (1)', { when: (p) => p(8) > 0 }),
+      ),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -1269,25 +3188,28 @@ const TEXT_SECTIONS: Section[] = [
     settings: [
       partSize({ help: 'Character size, relative to the staff’s size.' }),
       defaulted(7, 'Height', 'as size', { help: 'Vertical character size, for stretched letters.' }),
-      {
-        kind: 'choice',
-        id: 'f-parts',
-        label: 'In parts',
-        help: 'Which parts the part extractor puts the text in, as for titles and tempo marks.',
-        options: [
-          { value: 0, label: 'Its staff’s part' },
-          { value: 100, label: 'Every part' },
-          { value: 200, label: 'No part' },
-          { value: 300, label: 'Every part, size 1' },
-        ],
-        get: (p) => partsOf(p(6)),
-        set: (parts, p) => [[6, p(6) - partsOf(p(6)) + parts]],
-      },
-      number(9, 'Rotation', { help: 'Clockwise, in degrees.', note: () => 'degrees' }),
+      PARTS,
+      number(9, 'Rotation', { help: ROTATION_HELP, note: degrees }),
       defaulted(5, 'Spacing', 'normal', { help: 'Spreads or tightens the characters.' }),
+      defaulted(10, 'Word space', 'normal', { help: 'Widens or narrows the spaces between words.' }),
     ],
   },
-  placement(levelSetting('Level')),
+  placement(levelSetting('Level'), number(11, 'Offset', { step: 0.5, help: 'Shifts the text right without changing its position.' })),
+  {
+    title: 'One font for all',
+    folded: true,
+    settings: [
+      fontSetting(
+        'f-font',
+        'Font',
+        'As in the text',
+        (p) => (p(8) === 0 ? DEFAULT_FONT : p(8) >= 1000 ? p(8) - 1000 : p(8)),
+        (font) => [[8, font === DEFAULT_FONT ? 0 : font === MUSIC_FONT ? MUSIC_FONT : 1000 + font]],
+        { help: 'Overrides every font within the text.' },
+      ),
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -1308,6 +3230,33 @@ const KEYS: [number, string][] = Array.from({ length: 15 }, (_, i): [number, str
 
 const keyCount = (p: P) => (Math.abs(p(5)) >= 100 ? Math.sign(p(5)) * (Math.abs(p(5)) - 100) : p(5));
 
+/** An irregular signature's accidentals, xyy: accidental x at level yy, up to the first 0. */
+const IRREGULAR = [8, 9, 10, 11, 12, 13, 16];
+const isIrregular = (p: P) => Math.trunc(p(8)) !== 0;
+const keyClef = (p: P): Context['clef'] => ({ p4: 0, p5: p(6) % 100 });
+const MIDDLE_LINE = 7;
+
+function irregularText(p: P): string {
+  const values = IRREGULAR.map((n) => Math.trunc(p(n)));
+  const count = values.indexOf(0);
+  return (count < 0 ? values : values.slice(0, count)).map((v) => noteName(v % 100, Math.trunc(v / 100), keyClef(p))).join(' ');
+}
+
+function parseIrregular(text: string, p: P, ctx: Context): Change[] | null {
+  const pitches = text.trim().split(/[\s,]+/).filter(Boolean);
+  if (pitches.length > IRREGULAR.length) return null;
+  const values = pitches.map((pitch) => {
+    // A letter without an octave is the nearest one to the middle line.
+    const read = parsePitch(pitch, (n) => (n === 4 ? MIDDLE_LINE : 0), { ...ctx, clef: keyClef(p) });
+    const [lvl = -1, accidental = 0] = read?.map(([, v]) => v) ?? [];
+    return lvl >= 0 && lvl < 100 && accidental > 0 ? accidental * 100 + lvl : 0;
+  });
+  return values.includes(0) ? null : IRREGULAR.map((n, i) => [n, values[i] ?? 0]);
+}
+
+/** Meters and keys that Lineup and Justify pass over. */
+const LEFT_OUT = toggle('f-left-out', 14, 'Left out of spacing', 1, { help: 'Lineup and Justify leave it where it is.', get: (p) => p(14) !== 0 });
+
 const KEY_SECTIONS: Section[] = [
   {
     title: 'Key signature',
@@ -1318,16 +3267,16 @@ const KEY_SECTIONS: Section[] = [
         label: 'Key',
         help: 'Number of sharps (positive) or flats (negative).',
         options: KEYS.map(([value, label]) => ({ value, label })),
-        get: keyCount,
-        set: (k, p) => [[5, Math.abs(p(5)) >= 100 && k !== 0 ? k + 100 * Math.sign(k) : k]],
-        other: (p) => `${keyCount(p)} accidentals`,
+        get: (p) => (isIrregular(p) ? NaN : keyCount(p)),
+        set: (k, p) => [[5, Math.abs(p(5)) >= 100 && k !== 0 ? k + 100 * Math.sign(k) : k], ...(isIrregular(p) ? cleared(...IRREGULAR) : [])],
+        other: (p) => (isIrregular(p) ? 'Own accidentals' : `${keyCount(p)} accidentals`),
       },
       {
         kind: 'toggle',
         id: 'f-naturals',
         label: 'As naturals',
         help: 'Naturals in the places of these sharps or flats, to cancel a key.',
-        when: (p) => keyCount(p) !== 0,
+        when: (p) => keyCount(p) !== 0 && !isIrregular(p),
         get: (p) => Math.abs(p(5)) >= 100,
         set: (on, p) => {
           const k = keyCount(p);
@@ -1352,9 +3301,24 @@ const KEY_SECTIONS: Section[] = [
         set: (on, p) => [[6, (p(6) % 100) + (on ? 100 : 0)]],
       },
       defaulted(7, 'Spacing', 'normal', { help: 'Space between the accidentals.' }),
+      {
+        kind: 'text',
+        id: 'f-irregular',
+        label: 'Own accidentals',
+        placeholder: 'e.g. Bb4 F#5',
+        help: 'Up to seven accidentals of an irregular key signature in their order, as pitches in the clef above; empty for a normal key.',
+        show: irregularText,
+        parse: parseIrregular,
+      },
     ],
   },
   placement(OFFSET),
+  {
+    title: 'More',
+    folded: true,
+    settings: [levelSetting('Level', { help: 'Moves the whole signature up or down, in scale steps.' }), pixels(10, 'Thickness', 'normal', { when: (p) => !isIrregular(p) }), LEFT_OUT],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -1362,8 +3326,13 @@ const KEY_SECTIONS: Section[] = [
 
 const NUMBERS = 0;
 const METER_SYMBOL = 91;
-const meterKind = (p: P) => (p(5) === 99 || p(5) === 98 ? p(5) : p(5) >= METER_SYMBOL ? NaN : NUMBERS);
+/** P5 from 91 on is library symbol 117 - P5: 99 is C, 98 ¢. */
+const METER_SYMBOLS = 117;
+const COMMON = 99;
+const CUT = 98;
 const hasNumbers = (p: P) => p(5) < METER_SYMBOL;
+const meterKind = (p: P) => (hasNumbers(p) ? NUMBERS : p(5) === COMMON || p(5) === CUT ? p(5) : METER_SYMBOL);
+const hasSecondMeter = (p: P) => hasNumbers(p) && p(8) !== 0;
 
 const METER_SECTIONS: Section[] = [
   {
@@ -1376,12 +3345,14 @@ const METER_SECTIONS: Section[] = [
         buttons: true,
         options: [
           { value: NUMBERS, label: 'Numbers' },
-          { value: 99, label: 'C' },
-          { value: 98, label: '¢' },
+          { value: COMMON, label: 'C' },
+          { value: CUT, label: '¢' },
+          { value: METER_SYMBOL, label: 'Other' },
         ],
         get: meterKind,
-        set: (kind) =>
-          kind === NUMBERS
+        set: (kind) => {
+          if (kind === METER_SYMBOL) return [[5, METER_SYMBOL]];
+          return kind === NUMBERS
             ? [
                 [5, 4],
                 [6, 4],
@@ -1389,21 +3360,49 @@ const METER_SECTIONS: Section[] = [
             : [
                 [5, kind],
                 [6, 1],
-              ],
-        other: (p) => `Symbol ${p(5)}`,
+              ];
+        },
       },
-      { kind: 'pair', label: 'Meter', when: hasNumbers, help: 'Top and bottom number.', fields: [number(5, 'top'), number(6, 'bottom')] },
-      {
-        kind: 'pair',
-        label: 'Added',
+      pair('Meter', number(5, 'top', { note: (v) => (v === 0 ? 'none' : null) }), number(6, 'bottom'), { when: hasNumbers, help: 'Top and bottom number; top 0 shows a single number in the middle.' }),
+      pair('Added', number(8, 'top'), number(9, 'bottom'), {
         when: hasNumbers,
         help: 'A second meter joined by a plus, as in 3/4 + 2/8; bottom 0 shares the first one’s.',
-        fields: [number(8, 'top'), number(9, 'bottom')],
-      },
+      }),
+      number(5, 'Symbol', {
+        id: 'f-meter-symbol',
+        help: 'One of the library symbols 1 to 26.',
+        when: (p) => meterKind(p) === METER_SYMBOL,
+        get: (p) => METER_SYMBOLS - p(5),
+        set: (v) => [[5, METER_SYMBOLS - clamp(Math.round(v), 1, METER_SYMBOLS - METER_SYMBOL)]],
+        note: (v, _p, ctx) => ctx.symbolName(v),
+      }),
       defaulted(7, 'Size', 'normal (1)'),
     ],
   },
   placement(OFFSET),
+  {
+    title: 'More',
+    folded: true,
+    settings: [
+      ...only(
+        hasSecondMeter,
+        toggle('f-no-plus', 12, 'Without plus', 1, { get: (p) => p(12) !== 0 }),
+        number(10, 'Added moved right', { id: 'f-plus-right', step: 0.5, help: 'Moves the plus and the added meter.' }),
+        number(11, 'Space after plus', { step: 0.5, help: 'Moves the added meter alone.' }),
+      ),
+      ...only(
+        hasNumbers,
+        digitFont(13),
+        pixels(16, 'Digit thickness', 'normal', { help: 'Print pixels (1/600 inch) wider than normal; below 0 thinner.' }),
+        defaulted(20, 'Digit spacing', 'normal (1)'),
+        number(19, 'Rotation', { help: ROTATION_HELP, note: degrees }),
+      ),
+      pixels(10, 'Thickness', 'normal', { when: (p) => !hasNumbers(p) }),
+      levelSetting('Level', { help: 'Moves the meter up or down, in scale steps.' }),
+      LEFT_OUT,
+    ],
+  },
+  COLOURS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -1419,8 +3418,10 @@ const BY_CODE: Record<number, Section[]> = {
   8: STAFF_SECTIONS,
   9: SYMBOL_SECTIONS,
   10: NUMBER_SECTIONS,
+  11: USER_SYMBOL_SECTIONS,
   12: BOX_SECTIONS,
   14: BARLINE_SECTIONS,
+  15: PICTURE_SECTIONS,
   16: TEXT_SECTIONS,
   17: KEY_SECTIONS,
   18: METER_SECTIONS,
@@ -1440,12 +3441,32 @@ export function sectionsFor(code: number): Section[] {
 export function sharedSections(codes: number[]): Section[] {
   const [first = GENERIC, ...rest] = codes.map(sectionsFor);
   const everywhere = (s: Setting) => rest.every((sections) => sections.some((section) => section.settings.includes(s)));
-  return first
-    .map((section) => ({ title: section.title, settings: section.settings.filter(everywhere) }))
-    .filter((section) => section.settings.length > 0);
+  return first.map((section) => ({ ...section, settings: section.settings.filter(everywhere) })).filter((section) => section.settings.length > 0);
 }
 
 /** Whether a value matches an option, allowing for single precision (P5 = 0.88). */
 export function sameValue(a: number, b: number): boolean {
   return a === b || Math.abs(a - b) < 1e-4;
+}
+
+/** The changes that choose `value` for a list, buttons or a box; none where it is chosen already. */
+export function choose(s: ChoiceSetting | ToggleSetting, value: number | boolean, p: P): Change[] {
+  if (s.kind === 'toggle') return s.get(p) === value ? [] : s.set(value === true, p);
+  return sameValue(s.get(p), Number(value)) ? [] : s.set(Number(value), p);
+}
+
+/** Whether a setting reads otherwise than with every parameter at its default. */
+export function isSet(s: Setting, p: P, ctx: Context): boolean {
+  const unset: P = (n) => (n === 1 ? p(1) : 0);
+  const blank: Context = { ...ctx, exact: () => 0 };
+  switch (s.kind) {
+    case 'pair':
+      return s.fields.some((field) => isSet(field, p, ctx));
+    case 'text':
+      return s.show(p, ctx) !== s.show(unset, blank);
+    case 'number':
+      return !sameValue(s.get(p), s.get(unset));
+    default:
+      return s.get(p) !== s.get(unset);
+  }
 }
