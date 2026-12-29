@@ -32,8 +32,8 @@ export interface PanelHandlers {
   selectItems(items: number[]): void;
   /** Runs a SCORE command on the selection. */
   run(command: string): void;
-  /** Sets parameters of items, each with changes of its own, as one undo step. */
-  setParams(edits: ItemChanges[]): void;
+  /** Sets parameters of items, each with changes of its own, as one undo step named after the setting `what`. */
+  setParams(edits: ItemChanges[], what: string): void;
   /** Has a library symbol chosen in the symbol dialog, and hands it to `set`. */
   pickSymbol(set: (symbol: number) => void): void;
   /** Replaces a text item's characters. */
@@ -75,10 +75,10 @@ function showMixed(input: HTMLInputElement) {
 }
 
 /**
- * Sends, as one step, what `edit` changes in each item that changes
- * something; false, sending nothing, when it cannot be read for one of them.
+ * Sends, as one step of the setting `what`, what `edit` changes in each item
+ * that changes something; false, sending nothing, when it cannot be read for one of them.
  */
-function apply(members: Member[], edit: (p: P, ctx: Context) => Change[] | null, handlers: PanelHandlers): boolean {
+function apply(what: string, members: Member[], edit: (p: P, ctx: Context) => Change[] | null, handlers: PanelHandlers): boolean {
   const edits: ItemChanges[] = [];
   for (const { item, p } of members) {
     const changes = edit(p, item.context);
@@ -86,7 +86,7 @@ function apply(members: Member[], edit: (p: P, ctx: Context) => Change[] | null,
     const real = changes.filter(([n, v]) => Number.isFinite(v) && Math.fround(v) !== Math.fround(p(n)));
     if (real.length > 0) edits.push([item.index, real]);
   }
-  if (edits.length > 0) handlers.setParams(edits);
+  if (edits.length > 0) handlers.setParams(edits, what);
   return true;
 }
 
@@ -128,17 +128,17 @@ function editField(id: string, shown: string, set: (text: string) => boolean, st
   return input;
 }
 
-/** A typed value goes to every item; ↑/↓ step each from its own. */
-function numberInput(s: NumberSetting, members: Member[], handlers: PanelHandlers): HTMLInputElement {
+/** A typed value goes to every item; ↑/↓ step each from its own. `what` names the setting it is part of. */
+function numberInput(s: NumberSetting, members: Member[], handlers: PanelHandlers, what = s.label): HTMLInputElement {
   const value = common(members.map(({ p }) => s.get(p)), sameNumber);
   const input = editField(
     s.id,
     value === null ? '' : formatParam(value),
     (text) => {
       const parsed = Number.parseFloat(text);
-      return Number.isFinite(parsed) && apply(members, (p) => s.set(parsed, p), handlers);
+      return Number.isFinite(parsed) && apply(what, members, (p) => s.set(parsed, p), handlers);
     },
-    (delta) => apply(members, (p) => s.set(tidy(s.get(p) + delta * s.step), p), handlers),
+    (delta) => apply(what, members, (p) => s.set(tidy(s.get(p) + delta * s.step), p), handlers),
   );
   input.inputMode = 'decimal';
   if (value === null) showMixed(input);
@@ -159,7 +159,7 @@ function choiceControl(s: ChoiceSetting, members: Member[], handlers: PanelHandl
   const chosen = current === null ? -1 : s.options.findIndex((o) => sameValue(o.value, current));
   // What a value that is none of the options reads as, where the items agree on it.
   const other = current === null ? null : common(members.map(({ p }) => s.other?.(p) ?? null));
-  const pick = (i: number) => apply(members, (p) => choose(s, s.options[i]!.value, p), handlers);
+  const pick = (i: number) => apply(s.label, members, (p) => choose(s, s.options[i]!.value, p), handlers);
   if (s.buttons) {
     const buttons = s.options.map((o, i) => {
       const button = element('button', { type: 'button', id: `${s.id}-${i}`, textContent: o.label, className: i === chosen ? 'on' : '' });
@@ -196,7 +196,7 @@ function control(s: Exclude<Setting, PairSetting>, members: Member[], handlers: 
     case 'toggle': {
       const on = common(members.map(({ p }) => s.get(p)));
       const box = element('input', { type: 'checkbox', id: s.id, checked: on === true, indeterminate: on === null });
-      box.addEventListener('change', () => apply(members, (p) => choose(s, box.checked, p), handlers));
+      box.addEventListener('change', () => apply(s.label, members, (p) => choose(s, box.checked, p), handlers));
       return element('div', { className: 'setting-control toggle' }, [box]);
     }
     case 'text': {
@@ -205,8 +205,8 @@ function control(s: Exclude<Setting, PairSetting>, members: Member[], handlers: 
       const input = editField(
         s.id,
         shown ?? '',
-        (text) => apply(members, (p, ctx) => s.parse(text, p, ctx), handlers),
-        step && ((delta) => apply(members, (p, ctx) => step(delta, p, ctx), handlers)),
+        (text) => apply(s.label, members, (p, ctx) => s.parse(text, p, ctx), handlers),
+        step && ((delta) => apply(s.label, members, (p, ctx) => step(delta, p, ctx), handlers)),
       );
       if (shown === null) showMixed(input);
       else if (s.placeholder) input.placeholder = s.placeholder;
@@ -221,20 +221,20 @@ function control(s: Exclude<Setting, PairSetting>, members: Member[], handlers: 
 function colourControl(s: ColourSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
   const shown = common(members.map(({ p }) => s.get(p)));
   const input = element('input', { type: 'color', id: s.id, value: shown ?? '#000000' });
-  input.addEventListener('change', () => apply(members, (p) => s.set(input.value, p), handlers));
+  input.addEventListener('change', () => apply(s.label, members, (p) => s.set(input.value, p), handlers));
   return element('div', { className: 'setting-control' }, [input, ...note(shown === null ? 'Mixed' : null)]);
 }
 
 function chooseButton(s: NumberSetting, members: Member[], handlers: PanelHandlers): HTMLButtonElement {
   const button = element('button', { type: 'button', textContent: 'Choose…', title: 'Pick the symbol from the libraries' });
-  button.addEventListener('click', () => handlers.pickSymbol((symbol) => apply(members, (p) => s.set(symbol, p), handlers)));
+  button.addEventListener('click', () => handlers.pickSymbol((symbol) => apply(s.label, members, (p) => s.set(symbol, p), handlers)));
   return button;
 }
 
 function pairControl(s: PairSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
   const halves = s.fields.map((f) =>
     element('div', { className: 'pair-half' }, [
-      numberInput(f, members, handlers),
+      numberInput(f, members, handlers, s.label),
       element('label', { htmlFor: f.id, className: 'setting-note' }, [[f.label, numberNote(f, members)].filter(Boolean).join(' · ')]),
     ]),
   );

@@ -543,8 +543,9 @@ export function createMcpServer(host: McpHost) {
         const wanted = Object.entries((args.settings ?? {}) as Record<string, unknown>);
         if (wanted.length === 0) throw new Error('settings is empty');
         const edits: [number, [number, number][]][] = indices.map((index) => [index, settingChanges(score, index, wanted)]);
-        return change(`Set ${wanted.map(([n]) => n).join(', ')}`, (editor) => {
-          editor.setParamsOf(edits);
+        const what = wanted.map(([n]) => n).join(', ');
+        return change(`Set ${what}`, (editor) => {
+          editor.setParamsOf(edits, what);
           editor.select(indices);
         });
       },
@@ -576,7 +577,7 @@ export function createMcpServer(host: McpHost) {
           return [index!, set];
         });
         return change('Set parameters', (editor) => {
-          editor.setParamsOf(edits);
+          editor.setParamsOf(edits, 'parameters');
           editor.select(edits.map(([index]) => index));
         });
       },

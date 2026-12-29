@@ -245,7 +245,7 @@ export function runScript(kit: ScriptKit, code: string, label: string): ScriptOu
             const index = indexOf(id);
             const wanted = Object.entries(settings ?? {});
             const changes = kit.settingChanges(score, index, wanted);
-            edit(() => editor.setParamsOf([[index, changes]]));
+            edit(() => editor.setParamsOf([[index, changes]], wanted.map(([name]) => name).join(', ')));
             return this;
           },
           setParams(params: Record<string, number>) {
@@ -256,7 +256,7 @@ export function runScript(kit: ScriptKit, code: string, label: string): ScriptOu
               if (!Number.isFinite(Number(v))) throw new Error(`P${k} must be a number`);
               return [k, Number(v)];
             });
-            edit(() => editor.setParamsOf([[index, changes]]));
+            edit(() => editor.setParamsOf([[index, changes]], 'parameters'));
             return this;
           },
           move(dx = 0, dy = 0, staves = 0) {

@@ -152,7 +152,7 @@ const cleared = (...ns: number[]): Change[] => ns.map((n) => [n, 0]);
 const isSmall = (p4: number) => Math.abs(p4) >= 100;
 
 /** P4 without the hundred of cue size. */
-const level = (p4: number) => (isSmall(p4) ? tidy(p4 - 100 * Math.sign(p4)) : p4);
+export const level = (p4: number) => (isSmall(p4) ? tidy(p4 - 100 * Math.sign(p4)) : p4);
 
 /** A level as P4, cue size or not ("add 100, or -100 if P4 is negative"). */
 const atLevel = (lvl: number, small: boolean) => (small ? lvl + (lvl < 0 ? -100 : 100) : lvl);

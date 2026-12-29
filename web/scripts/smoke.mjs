@@ -110,14 +110,15 @@ try {
   // line where it is clicked (P7 301); a barline dragged from a five-line staff below up to it ends
   // on the lines they have (P10, P11), as its preview shows.
   // The primary selected item's parameters, which the panel shows only as settings, through the MCP server's test hook.
-  const params = (...ns) =>
-    page.evaluate(async (ns) => {
+  const paramsOn = (on, ...ns) =>
+    on.evaluate(async (ns) => {
       const call = async (name, args) =>
         JSON.parse((await window.keaton.mcp({ jsonrpc: '2.0', id: 0, method: 'tools/call', params: { name, arguments: args } })).result.content[0].text);
       const { selection } = await call('get_document', {});
       const [item] = await call('get_items', { ids: selection.slice(-1) });
       return ns.map((n) => item.params[n - 1] ?? 0);
     }, ns);
+  const params = (...ns) => paramsOn(page, ...ns);
   await page.focus('#viewport');
   await page.keyboard.press('f');
   await page.click('[data-option="lines:301"]');
@@ -306,7 +307,7 @@ try {
   await page.press('#f-pitch', 'Enter');
   assert.equal(await page.inputValue('#f-pitch'), 'F♯3');
   assert.deepEqual(await params(4, 5), [9, 12]);
-  assert.match(await page.getAttribute('#undo', 'title'), /^Undo Set P4, P5 /);
+  assert.match(await page.getAttribute('#undo', 'title'), /^Undo Set Pitch /);
   await page.click('#f-stem-2');
   assert.deepEqual(await params(5), [22]);
   await page.selectOption('#f-value', { label: 'Eighth' });
@@ -562,7 +563,7 @@ try {
   await page.mouse.down();
   await page.mouse.move(curve.x, curve.y - 30, { steps: 6 });
   await page.mouse.up();
-  assert.match(await page.textContent('#message'), /^Curve · Item 38 /);
+  assert.match(await page.textContent('#message'), /^Curve · Item 38 [^\d]+$/);
   assert.ok(Number(await page.inputValue('#p7')) > 5, 'the curve rose');
   assert.match(await page.getAttribute('#undo', 'title'), /^Undo Curve /);
   await page.click('#undo');
@@ -786,7 +787,7 @@ try {
   assert.ok(await mobile.isHidden('#panel'));
   assert.ok(await mobile.isVisible('#help'));
   assert.ok(await mobile.isVisible('#palette'));
-  assert.match(await mobile.textContent('#message'), /^Item 2 Staff/);
+  assert.match(await mobile.textContent('#message'), /^Item 2 Staff$/);
 
   // A tap selects; taps down the centre column find the staff, as the clicks above did.
   const middle = await mobile.evaluate(() => {
@@ -803,9 +804,11 @@ try {
 
   // A finger dragged from the selected staff moves it; undo puts it back.
   await swipe(staffAt, [staffAt[0] + 60, staffAt[1]]);
-  assert.match(await mobile.textContent('#message'), /^Drag · Item 2 Staff: 8 1 [1-9]/);
+  assert.match(await mobile.textContent('#message'), /^Drag · Item 2 Staff$/);
+  assert.ok((await paramsOn(mobile, 3))[0] >= 1, 'the finger moved the staff');
   await mobile.locator('#undo').tap();
-  assert.match(await mobile.textContent('#message'), /^Undo Drag · Item 2 Staff: 8 1 0 /);
+  assert.match(await mobile.textContent('#message'), /^Undo Drag · Item 2 Staff$/);
+  assert.deepEqual(await paramsOn(mobile, 3), [0]);
 
   // Elsewhere it pans, and the selection stays; two fingers pinch the zoom.
   const top = await scrolled();

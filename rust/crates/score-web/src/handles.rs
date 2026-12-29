@@ -704,7 +704,7 @@ impl Handle {
                 if let Some(n) = *x {
                     let p = rounded(f64::from(start.get(n)) + local.x / P3_UNIT, 0.01);
                     values.push((n, p));
-                    words.push(format!("P{n} {}", num(f64::from(p))));
+                    words.push(format!("position {}", num(f64::from(p))));
                 }
                 if let Some(n) = *y {
                     let level = rounded(level_of(start.get(n), *cue) + local.y / step, 0.01);
@@ -795,7 +795,7 @@ impl Handle {
             }
             Action::Place { step } => {
                 let v = rounded(f64::from(start.get(4)) + d.y / step, 0.01);
-                Adjusted { values: vec![(4, v)], readout: format!("Staff place P4 {}", num(f64::from(v))) }
+                Adjusted { values: vec![(4, v)], readout: format!("Staff place {}", num(f64::from(v))) }
             }
             Action::StaffSize { bottom, param } => {
                 let from = travel.from.y - bottom;

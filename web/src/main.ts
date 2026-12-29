@@ -10,7 +10,7 @@ import { scoreEditor, type Change, type Editor, type Place } from './editor';
 import { loadFaces } from './fonts';
 import { buildField, codeOf, moveProbes, paintGuides, snap, wantsForHandle, wantsForMove, type Field, type Guide, type Probes, type ScoreFacts } from './guides';
 import { cursorFor, decodeHandles, devicePoint, handleAt as handleUnder, paintHandles, paintPill, visibleHandles, type Handle, type HandleSet } from './handles';
-import { formatParam, type Context } from './item-fields';
+import { formatParam, level, type Context } from './item-fields';
 import { bindInteraction, type Client } from './interaction';
 import { labelOf, MOD, type Action, type Menu } from './menu';
 import { appMenus, type DialogKind } from './menus';
@@ -235,19 +235,19 @@ function message(text: string, error = false) {
   ui.message.classList.toggle('error', error);
 }
 
-/** The primary selected item as WinScore's edit mode lists it: number, kind and P1…Pn. */
+/** The primary selected item: its number and kind. */
 function itemLine(): string {
   const index = primary();
   const info = index === null ? undefined : state.score?.item(index);
   if (!info) return '';
   try {
-    return `Item ${index} ${info.name ?? ''}: ${Array.from(info.params, formatParam).join(' ')}`;
+    return `Item ${index} ${info.name ?? ''}`.trimEnd();
   } finally {
     info.free();
   }
 }
 
-/** The status line: what just happened, then the item in edit mode; the engine's own message instead when it has one. */
+/** The status line: what just happened, then the selected item; the engine's own message instead when it has one. */
 function report(change: Change | null) {
   if (change?.message) message(change.message, true);
   else message([change?.label, itemLine()].filter(Boolean).join(' · '));
@@ -631,7 +631,7 @@ const handlers: PanelHandlers = {
     runCommand(command);
     ui.viewport.focus();
   },
-  setParams: (edits) => edit((editor) => editor.setParamsOf(edits)),
+  setParams: (edits, what) => edit((editor) => editor.setParamsOf(edits, what)),
   async pickSymbol(set) {
     const symbol = await symbolDialog.choose();
     if (symbol !== null) set(symbol);
@@ -996,7 +996,7 @@ function handleAt(clientX: number, clientY: number, finger = false): Handle | nu
   return handleUnder(state.handles, view.transform(), dpr(), view.deviceAt(clientX, clientY), radius);
 }
 
-/** The primary item's place while it moves: P3 and P4. */
+/** The primary item's place while it moves: its position, and its level where it moves up and down. */
 function moveReadout(): string {
   const index = primary();
   const info = index === null ? undefined : state.score?.item(index);
@@ -1004,7 +1004,7 @@ function moveReadout(): string {
   const [, , p3 = 0, p4 = 0] = info.params;
   info.free();
   const shown = (v: number) => formatParam(Math.round(v * 100) / 100);
-  return `P3 ${shown(p3)} · P4 ${shown(p4)}`;
+  return [`Position ${shown(p3)}`, ...(state.drag?.axes.y ? [`level ${shown(level(p4))}`] : [])].join(' · ');
 }
 
 /** The axes along which guides may pull a handle: those it moves on, unless its frame is turned. */
