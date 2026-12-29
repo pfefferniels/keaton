@@ -10,11 +10,11 @@ import { scoreEditor, type Change, type Editor, type Place } from './editor';
 import { loadFaces } from './fonts';
 import { buildField, codeOf, moveProbes, paintGuides, snap, wantsForHandle, wantsForMove, type Field, type Guide, type Probes, type ScoreFacts } from './guides';
 import { cursorFor, decodeHandles, devicePoint, handleAt as handleUnder, paintHandles, paintPill, visibleHandles, type Handle, type HandleSet } from './handles';
-import type { Context } from './item-fields';
+import { formatParam, type Context } from './item-fields';
 import { bindInteraction, type Client } from './interaction';
 import { labelOf, MOD, type Action, type Menu } from './menu';
 import { appMenus, type DialogKind } from './menus';
-import { bindPanelGrip, formatParam, renderSelection, type ItemDetails, type ItemSummary, type PanelHandlers } from './panel';
+import { bindPanelGrip, renderSelection, type ItemDetails, type ItemSummary, type PanelHandlers } from './panel';
 import { createMcpServer, type McpHost } from './mcp';
 import { byName, createPageBar, folderOf, listed, nextName } from './pages';
 import { paint, type Layer, type Overlay } from './paint';
@@ -414,6 +414,11 @@ function clefAt(score: Score, index: number): Context['clef'] {
   return { p4: params[3] ?? 0, p5: params[4] ?? 0 };
 }
 
+/** What the settings of item `index` read besides its rounded parameters. */
+function contextOf(score: Score, index: number, code: number, params: Float32Array): Context {
+  return { clef: code === 1 ? clefAt(score, index) : null, symbolName, exact: (n) => params[n - 1] ?? 0 };
+}
+
 /** What the panel shows of item `index`; whether it is drawn only when it is `alone` in the selection. */
 function details(score: Score, index: number, alone: boolean): ItemDetails | null {
   const info = score.item(index);
@@ -427,8 +432,7 @@ function details(score: Score, index: number, alone: boolean): ItemDetails | nul
       staff: params[1] ?? 0,
       p3: params[2] ?? 0,
       params,
-      paramNames: paramNames(info.code),
-      context: { clef: info.code === 1 ? clefAt(score, index) : null, symbolName },
+      context: contextOf(score, index, info.code, params),
       text: info.text ?? null,
       drawn: alone ? bounds(elementsOf(state.rust, index)) !== null : undefined,
     };
@@ -628,9 +632,9 @@ const handlers: PanelHandlers = {
     ui.viewport.focus();
   },
   setParams: (edits) => edit((editor) => editor.setParamsOf(edits)),
-  async pickSymbol(items) {
+  async pickSymbol(set) {
     const symbol = await symbolDialog.choose();
-    if (symbol !== null) edit((editor) => editor.setParamsOf(items.map((index) => [index, [[5, symbol]]])));
+    if (symbol !== null) set(symbol);
   },
   setText: (index, text) => edit((editor) => editor.setText(index, text)),
   setFont(items, code) {
@@ -1714,9 +1718,10 @@ const mcpHost: McpHost = {
   context(index) {
     const score = state.score;
     const info = score?.item(index);
-    const code = info?.code;
-    info?.free();
-    return { clef: score && code === 1 ? clefAt(score, index) : null, symbolName };
+    if (!score || !info) return { clef: null, symbolName, exact: () => 0 };
+    const { code, params } = info;
+    info.free();
+    return contextOf(score, index, code, params);
   },
   nameOf,
   paramNames,

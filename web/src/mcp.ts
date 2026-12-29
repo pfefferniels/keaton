@@ -11,7 +11,7 @@
 // accidental and stem in P5, its tails and dots in P9) are written as the
 // panel writes them.
 import type { Editor } from './editor';
-import { pitchLevel, sameValue, sectionsFor, VALUES, type Change as ParamChange, type Context, type P, type Setting } from './item-fields';
+import { choose, isSet, pitchLevel, reader, sameValue, sectionsFor, setPair, VALUES, type Change as ParamChange, type Context, type P, type Setting } from './item-fields';
 import { clipped, runScript, SCRIPT_DESCRIPTION, SCRIPT_SCHEMA, type ScriptKit } from './mcp-script';
 import { withFont } from './text-dialog';
 import { noteParams, restParams, type Facts, type NoteSpec } from './tools';
@@ -128,6 +128,7 @@ function readSetting(s: Setting, p: P, ctx: Context): unknown {
       return s.options.find((o) => sameValue(o.value, v))?.label ?? s.other?.(p) ?? v;
     }
     case 'toggle':
+    case 'colour':
       return s.get(p);
     case 'text':
       return s.show(p, ctx);
@@ -136,17 +137,19 @@ function readSetting(s: Setting, p: P, ctx: Context): unknown {
   }
 }
 
-/** The settings of an item that apply to it, by their names (the panel's labels; a repeated one with its section's title). */
-function settingsOf(code: number, p: P): Map<string, Setting> {
+/** The settings of an item that apply to it, by their names (the panel's labels; a repeated one with its section's title), and those the panel keeps folded. */
+function settingsOf(code: number, p: P): { named: Map<string, Setting>; folded: Set<Setting> } {
   const named = new Map<string, Setting>();
+  const folded = new Set<Setting>();
   for (const section of sectionsFor(code)) {
     for (const setting of section.settings) {
       if (setting.when && !setting.when(p)) continue;
       const name = named.has(setting.label) ? `${section.title} ${setting.label}` : setting.label;
       named.set(name, setting);
+      if (section.folded) folded.add(setting);
     }
   }
-  return named;
+  return { named, folded };
 }
 
 const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9♭♯♮#]+/g, ' ').trim();
@@ -166,18 +169,22 @@ function writeSetting(name: string, s: Setting, value: unknown, p: P, ctx: Conte
         typeof value === 'number'
           ? s.options.find((o) => sameValue(o.value, value))
           : (s.options.find((o) => plain(o.label) === plain(String(value))) ?? s.options.find((o) => plain(o.label).startsWith(plain(String(value)))));
-      return found ? s.set(found.value, p) : fail(`one of ${s.options.map((o) => `"${o.label}"`).join(', ')}`);
+      return found ? choose(s, found.value, p) : fail(`one of ${s.options.map((o) => `"${o.label}"`).join(', ')}`);
     }
     case 'toggle': {
       const on = value === true || value === 'true' || value === 'on' || value === 1;
       const off = value === false || value === 'false' || value === 'off' || value === 0;
-      return on || off ? s.set(on, p) : fail('true or false');
+      return on || off ? choose(s, on, p) : fail('true or false');
     }
     case 'text':
       return s.parse(String(value), p, ctx) ?? fail(`readable (e.g. ${s.placeholder ?? 'a value'})`);
+    case 'colour': {
+      const hex = String(value).toLowerCase();
+      return /^#[0-9a-f]{6}$/.test(hex) ? s.set(hex, p) : fail('a colour such as "#cc0000"');
+    }
     case 'pair': {
       const pair = Array.isArray(value) ? value.map(Number) : [];
-      return pair.length === 2 && pair.every(Number.isFinite) ? [...s.fields[0].set(pair[0]!, p), ...s.fields[1].set(pair[1]!, p)] : fail('two numbers');
+      return pair.length === 2 && pair.every(Number.isFinite) ? setPair(s, [pair[0]!, pair[1]!], p) : fail('two numbers');
     }
   }
 }
@@ -286,11 +293,12 @@ export function createMcpServer(host: McpHost) {
     const code = info.code;
     const characters = info.text ?? null;
     info.free();
-    const p: P = (n) => params[n - 1] ?? 0;
+    const p = reader(params);
     const ctx = host.context(index);
     const settings: Record<string, unknown> = {};
-    for (const [name, setting] of settingsOf(code, p)) {
-      if (name === 'Staff' || name === 'Position') continue;
+    const { named, folded } = settingsOf(code, p);
+    for (const [name, setting] of named) {
+      if (name === 'Staff' || name === 'Position' || (folded.has(setting) && !isSet(setting, p, ctx))) continue;
       settings[name] = readSetting(setting, p, ctx);
     }
     const base = { id: ids[index]!, code, kind: host.nameOf(code), staff: p(2), p3: Math.round(p(3) * 100) / 100, p4: p(4) };
@@ -358,8 +366,8 @@ export function createMcpServer(host: McpHost) {
     const params = Array.from(info.params);
     const code = info.code;
     info.free();
-    const p: P = (n) => params[n - 1] ?? 0;
-    const named = settingsOf(code, p);
+    const p = reader(params);
+    const { named } = settingsOf(code, p);
     const changed = new Map<number, number>();
     for (const [name, value] of wanted) {
       const key = [...named.keys()].find((k) => plain(k) === plain(name));
@@ -471,7 +479,7 @@ export function createMcpServer(host: McpHost) {
     {
       name: 'get_items',
       title: 'Read items',
-      description: 'Everything about items by id: all parameters P1 … Pn with what the SCORE help calls each, the side panel\'s settings by name with their values (Pitch, Value, Stem, Accidental, Type …), and a text\'s characters.',
+      description: 'Everything about items by id: all parameters P1 … Pn with what the SCORE help calls each, the side panel\'s settings by name with their values (Pitch, Value, Stem, Accidental, Type …; those seldom needed only where they are not at their default, describe_kind lists them all), and a text\'s characters.',
       inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'number' } } }, required: ['ids'] },
       annotations: { readOnlyHint: true },
       run(args) {

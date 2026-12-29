@@ -49,6 +49,10 @@ jobs:
         working-directory: web
         run: npm run build
 
+      - name: Check the panel's settings
+        working-directory: web
+        run: npm run check-fields
+
       - name: Smoke test
         working-directory: web
         run: |
