@@ -2838,12 +2838,23 @@ const gridStrings = (p: P) => {
 const gridFrets = (p: P) => Math.max(0, Math.trunc(p(14))) % 10 || 5;
 const gridSize = (s: number, f: number): Change[] => [[14, s === 6 && f === 5 ? 0 : s * 10 + f]];
 
+/** How many strings of the grid have a fret in P13, a digit each. */
+const fretted = (strings: number) => Math.min(6, strings);
+
+/** A grid of `strings`: P13 has a digit for each, so the frets of the lowest strings are kept and new strings get none. */
+function withStrings(strings: number, p: P): Change[] {
+  const size = gridSize(strings, gridFrets(p));
+  if (p(13) <= 0) return size;
+  const digits = String(Math.trunc(p(13))).padStart(fretted(gridStrings(p)), '0');
+  return [...size, [13, Number(digits.slice(0, fretted(strings)).padEnd(fretted(strings), '0'))]];
+}
+
 /**
  * A digit per string from the lowest, left to right, as guitarists write
  * them: P13 has `places` of them, 8 for the open string's 0.
  */
 function perString(n: number, id: string, label: string, letter: string, placesOf: (p: P) => number, more: Partial<TextSetting>): TextSetting {
-  const typed = (p: P) => Math.min(6, gridStrings(p));
+  const typed = (p: P) => fretted(gridStrings(p));
   const stored = (p: P) => String(Math.max(0, Math.trunc(p(n)))).padStart(placesOf(p), '0');
   return {
     kind: 'text',
@@ -3013,7 +3024,7 @@ const BOX_SECTIONS: Section[] = [
       chordText('f-bass', 11, 'Bass', 'e.g. E, Bb, 9', 'What stands after a slash: a bass note or a degree.', (v) => `${LETTERS[Math.trunc(v / 1000) - 1] ?? ''}${degreeText(v % 1000)}`, parseBass),
       ...only(
         (p) => isOwnChord(p) && hasGrid(p),
-        perString(13, 'f-frets', 'Frets', 'x', (p) => Math.min(6, gridStrings(p)), {
+        perString(13, 'f-frets', 'Frets', 'x', (p) => fretted(gridStrings(p)), {
           placeholder: 'e.g. x32010',
           help: 'A fret for each string from the lowest: 0 for an open string, x for a muted one, - for no sign.',
         }),
@@ -3045,7 +3056,7 @@ const BOX_SECTIONS: Section[] = [
     settings: [
       ...only(
         hasGrid,
-        number(14, 'Strings', { id: 'f-grid-strings', get: gridStrings, set: (v, p) => gridSize(clamp(Math.round(v), 2, 9), gridFrets(p)) }),
+        number(14, 'Strings', { id: 'f-grid-strings', get: gridStrings, set: (v, p) => withStrings(clamp(Math.round(v), 2, 9), p) }),
         number(14, 'Frets shown', { id: 'f-grid-frets', get: gridFrets, set: (v, p) => gridSize(gridStrings(p), clamp(Math.round(v), 1, 9)) }),
         defaulted(17, 'String spacing', 'normal (1)', { id: 'f-string-spacing', get: (p) => Math.abs(p(17)), set: (v, p) => [[17, (p(17) < 0 ? -1 : 1) * Math.abs(v)]] }),
         {
