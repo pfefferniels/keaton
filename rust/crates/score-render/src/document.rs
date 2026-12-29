@@ -6,6 +6,7 @@
 
 use score_format::{Item, MusFile, Word};
 
+use crate::codes;
 use crate::colour;
 use crate::display::{Colour, ItemId};
 use crate::page::{self, Page, P3_UNIT};
@@ -71,6 +72,18 @@ impl ItemRef<'_> {
     /// The colour P26 asks for on `medium` (see [`colour::of`]).
     pub fn colour(&self, medium: Medium) -> Colour {
         colour::of(self.p(26), medium)
+    }
+
+    /// The item's opacity, over 0 to 1, from its layer number (see
+    /// [`colour::opacity`]): P25, or P15 of a text item with P14 = -1. User
+    /// symbols and EPS pictures have a file name there and are opaque.
+    pub fn opacity(&self) -> f32 {
+        match self.code() {
+            codes::USER_SYMBOL | codes::EPS => 1.0,
+            codes::TEXT if self.p(14) != -1.0 => 1.0,
+            codes::TEXT => colour::opacity(self.p(15)),
+            _ => colour::opacity(self.p(25)),
+        }
     }
 
     /// A copy of the item with parameters `(n, value)` replaced, for a

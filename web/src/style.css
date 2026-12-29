@@ -1079,6 +1079,38 @@ button.danger:hover {
   padding: 0 8px;
 }
 
+/* A colour picker or a slider with its value as text. */
+.with-aid {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.with-aid input[type='color'] {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+.with-aid input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.settings .with-aid input[type='text'] {
+  flex: none;
+  width: 72px;
+}
+
 .segmented {
   display: flex;
 }
@@ -1278,6 +1310,7 @@ button.danger:hover {
 
   .settings input[type='text'],
   .settings select,
+  .with-aid input[type='color'],
   .with-button button,
   .segmented button,
   .setting-control.toggle {

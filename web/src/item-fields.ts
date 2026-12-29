@@ -40,6 +40,15 @@ export interface NumberSetting extends Base {
   note?(value: number, p: P, ctx: Context): string | null;
   /** A button next to the field that picks the value in a dialog. */
   pick?: 'symbol';
+  /** A slider next to the field, from the first value to the second. */
+  slider?: [min: number, max: number];
+}
+
+/** A colour, read and set as `#rrggbb`. */
+export interface ColourSetting extends Base {
+  kind: 'colour';
+  get(p: P): string;
+  set(colour: string, p: P): Change[];
 }
 
 export interface ChoiceSetting extends Base {
@@ -76,7 +85,7 @@ export interface PairSetting extends Omit<Base, 'id'> {
   fields: [NumberSetting, NumberSetting];
 }
 
-export type Setting = NumberSetting | ChoiceSetting | ToggleSetting | TextSetting | PairSetting;
+export type Setting = NumberSetting | ChoiceSetting | ToggleSetting | TextSetting | ColourSetting | PairSetting;
 
 export interface Section {
   title: string;
@@ -1407,6 +1416,104 @@ const METER_SECTIONS: Section[] = [
 ];
 
 // ---------------------------------------------------------------------------
+// Colour and opacity (every code)
+
+const TEXT = 16;
+/** User symbols and EPS pictures, which keep a file name where others have layer and colour. */
+const NAMED_FILE = [11, 15];
+
+/** An item's layer number, with its opacity in the decimals, and its colour number. */
+interface Look {
+  layer: number;
+  colour: number;
+}
+
+/** P25 and P26; of a text P15 and P16, which it has when P14 is -1. */
+function look(p: P): Look {
+  if (Math.trunc(p(1)) !== TEXT) return { layer: p(25), colour: p(26) };
+  return p(14) === -1 ? { layer: p(15), colour: p(16) } : { layer: 0, colour: 0 };
+}
+
+function withLook(p: P, change: Partial<Look>): Change[] {
+  const { layer, colour } = { ...look(p), ...change };
+  if (Math.trunc(p(1)) !== TEXT) {
+    return [
+      [25, layer],
+      [26, colour],
+    ];
+  }
+  return [
+    [14, layer === 0 && colour === 0 ? 0 : -1],
+    [15, layer],
+    [16, colour],
+  ];
+}
+
+const toHex = (channels: number[]) => `#${channels.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+
+/** The colour of a colour number, as score-render's colour::of prints it. */
+export function colourOf(n: number): string {
+  if (n <= 0) return '#000000';
+  // In single precision, as there: 70 % is a hair under 178.5.
+  const level = (share: number) => Math.round(Math.fround(share) * 255);
+  if (n <= 1) return toHex(Array<number>(3).fill(level(n)));
+  const digits = Math.trunc(n);
+  const channel = (percent: number) => (percent >= 99 ? 255 : level(percent / 100));
+  return toHex([Math.trunc(digits / 10000), Math.trunc(digits / 100) % 100, digits % 100].map(channel));
+}
+
+/** The colour number nearest to `#rrggbb`: greys as a share of white, others as percentages `aabbcc` with 99 for 100. */
+export function colourNumber(colour: string): number {
+  const [r = 0, g = 0, b = 0] = [1, 3, 5].map((at) => Number.parseInt(colour.slice(at, at + 2), 16));
+  if (r === g && g === b) return Math.round((r / 255) * 1000) / 1000;
+  const [red = 0, green = 0, blue = 0] = [r, g, b].map((c) => Math.min(99, Math.round(c / 2.55)));
+  const number = red * 10000 + green * 100 + blue;
+  // 1 is white, so the darkest blue is 2 %.
+  return number === 1 ? 2 : number;
+}
+
+/** Typed `#rrggbb`, `rrggbb` or `#rgb` as `#rrggbb`; null when it is none. */
+export function parseColour(text: string): string | null {
+  const digits = /^\s*#?([0-9a-f]{6}|[0-9a-f]{3})\s*$/i.exec(text)?.[1]?.toLowerCase();
+  if (!digits) return null;
+  return `#${digits.length === 3 ? [...digits].map((d) => d + d).join('') : digits}`;
+}
+
+/** The opacity in percent in the decimals of a layer number, as score-render's colour::opacity reads it. */
+function opacityOf(layer: number): number {
+  const percent = Math.round(Math.abs(layer % 1) * 100);
+  return percent >= 1 && percent <= 99 ? percent : 100;
+}
+
+const APPEARANCE: Section = {
+  title: 'Appearance',
+  settings: [
+    {
+      kind: 'colour',
+      id: 'f-colour',
+      label: 'Color',
+      help: 'Stored in whole percents of red, green and blue. White shows light grey on the screen. A note’s ledger lines go with the staff, or with the note when its P27 is 1.',
+      get: (p) => colourOf(look(p).colour),
+      set: (colour, p) => withLook(p, { colour: colourNumber(colour) }),
+    },
+    {
+      kind: 'number',
+      id: 'f-opacity',
+      label: 'Opacity',
+      help: 'In percent, 1 to 100. Kept in the decimals of the layer number; SCORE itself draws the item opaque.',
+      step: 1,
+      slider: [1, 100],
+      get: (p) => opacityOf(look(p).layer),
+      set: (v, p) => {
+        const percent = Math.min(100, Math.max(1, Math.round(v)));
+        const layer = Math.trunc(look(p).layer);
+        return withLook(p, { layer: percent === 100 ? layer : (layer * 100 + (layer < 0 ? -percent : percent)) / 100 });
+      },
+    },
+  ],
+};
+
+// ---------------------------------------------------------------------------
 
 const BY_CODE: Record<number, Section[]> = {
   1: NOTE_SECTIONS,
@@ -1430,7 +1537,8 @@ const GENERIC: Section[] = [placement(number(4, 'Level'))];
 
 /** The settings of items with code `code`. */
 export function sectionsFor(code: number): Section[] {
-  return BY_CODE[code] ?? GENERIC;
+  const own = BY_CODE[code] ?? GENERIC;
+  return NAMED_FILE.includes(code) ? own : [...own, APPEARANCE];
 }
 
 /**

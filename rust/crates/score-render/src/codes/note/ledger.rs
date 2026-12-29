@@ -129,15 +129,17 @@ fn run(note: &Note, p30: i32) -> Option<Run> {
 }
 
 /// Ledger lines go out before the rest of the note, in the staff's colour
-/// when the note has its own and P27 is 0.
+/// and opacity when the note has its own and P27 is 0.
 fn flush_in_staff_colour(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
-    let staff_p26 = doc.staff_of(item).source.and_then(|id| doc.item(id)).map_or(0.0, |staff| staff.p(26));
-    if item.p(26) == staff_p26 || trunc(f64::from(item.p(27))) != 0 {
+    let staff = doc.staff_of(item).source.and_then(|id| doc.item(id));
+    let (staff_p26, staff_opacity) = staff.map_or((0.0, 1.0), |staff| (staff.p(26), staff.opacity()));
+    let like_staff = item.p(26) == staff_p26 && canvas.opacity == staff_opacity;
+    if like_staff || trunc(f64::from(item.p(27))) != 0 {
         canvas.flush();
         return;
     }
-    let own = canvas.colour;
-    canvas.colour = colour::of(staff_p26, doc.options.medium);
+    let own = (canvas.colour, canvas.opacity);
+    (canvas.colour, canvas.opacity) = (colour::of(staff_p26, doc.options.medium), staff_opacity);
     canvas.flush();
-    canvas.colour = own;
+    (canvas.colour, canvas.opacity) = own;
 }

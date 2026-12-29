@@ -170,11 +170,11 @@ mod tests {
     }
 
     fn fill(paths: Vec<Vec<Point>>, item: u32) -> Shape {
-        Shape { kind: ShapeKind::Fill, colour: Colour::BLACK, paths, width: 0.0, source: Some(ItemId(item)) }
+        Shape { kind: ShapeKind::Fill, colour: Colour::BLACK, paths, width: 0.0, opacity: 1.0, source: Some(ItemId(item)) }
     }
 
     fn stroke(path: Vec<Point>, item: u32) -> Shape {
-        Shape { kind: ShapeKind::Stroke, colour: Colour::BLACK, paths: vec![path], width: 0.0, source: Some(ItemId(item)) }
+        Shape { kind: ShapeKind::Stroke, colour: Colour::BLACK, paths: vec![path], width: 0.0, opacity: 1.0, source: Some(ItemId(item)) }
     }
 
     #[test]
@@ -211,6 +211,7 @@ mod tests {
             width: 160.0,
             escapement: 0,
             colour: Colour::BLACK,
+            opacity: 1.0,
             weight: 400,
             italic: false,
             underline: false,

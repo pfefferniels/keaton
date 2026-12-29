@@ -143,17 +143,22 @@ function boxOf(shape: Shape): Box | null {
   return x0 <= x1 ? { x0, y0, x1, y1 } : null;
 }
 
+function pageBox(shape: Shape): Box | null {
+  let box = boxes.get(shape);
+  if (box === undefined) {
+    box = boxOf(shape);
+    boxes.set(shape, box);
+  }
+  return box;
+}
+
 /**
  * Whether `shape`, drawn with a pen `pen` pixels wide, reaches into the
  * canvas. Shapes outside it are not traced at all, which matters when zoomed
  * in: wider pens make every traced outline dearer.
  */
 function onCanvas(ctx: CanvasRenderingContext2D, t: Transform, shape: Shape, pen: number): boolean {
-  let box = boxes.get(shape);
-  if (box === undefined) {
-    box = boxOf(shape);
-    boxes.set(shape, box);
-  }
+  const box = pageBox(shape);
   if (!box) return false;
   const margin = pen + 2;
   const { width, height } = ctx.canvas;
@@ -342,12 +347,131 @@ function paintText(ctx: CanvasRenderingContext2D, t: Transform, run: TextRun, co
 }
 
 /** The staff numbers at the left (score-render draws them in Helvetica-Narrow, WinScore's dark green): grey here, in the window's black and white. */
-const STAFF_NUMBER_FONT = 'Helvetica-Narrow';
 const STAFF_NUMBER = '#a3a3a3';
 
+/** Told from text in the same font by the dark green of score-render's staff.rs. */
+function isStaffNumber(run: TextRun): boolean {
+  const [r, g, b] = run.colour;
+  return run.font === 'Helvetica-Narrow' && r === 0x00 && g === 0x73 && b === 0x33;
+}
+
+/** Pixels of the canvas, whole ones. */
+interface Area {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Whether the edge of the canvas cuts the shapes off. */
+  cut: boolean;
+}
+
+/** What `shapes` cover of the canvas, their pens included; null for nothing. */
+function areaOf(ctx: CanvasRenderingContext2D, t: Transform, shapes: Shape[]): Area | null {
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const shape of shapes) {
+    const box = pageBox(shape);
+    if (!box) continue;
+    const margin = Math.max(1, (shape.width || PEN) * t.k) + 2;
+    left = Math.min(left, box.x0 * t.k + t.ox - margin);
+    right = Math.max(right, box.x1 * t.k + t.ox + margin);
+    top = Math.min(top, t.oy - box.y1 * t.k - margin);
+    bottom = Math.max(bottom, t.oy - box.y0 * t.k + margin);
+  }
+  const x = Math.max(0, Math.floor(left));
+  const y = Math.max(0, Math.floor(top));
+  const width = Math.min(ctx.canvas.width, Math.ceil(right)) - x;
+  const height = Math.min(ctx.canvas.height, Math.ceil(bottom)) - y;
+  const cut = left < 0 || top < 0 || right > ctx.canvas.width || bottom > ctx.canvas.height;
+  return width > 0 && height > 0 ? { x, y, width, height, cut } : null;
+}
+
+let sheet: CanvasRenderingContext2D | null = null;
+
+/** The empty surface translucent shapes are put together on, as large as `like`. */
+function emptySheet(like: HTMLCanvasElement): CanvasRenderingContext2D {
+  sheet ??= document.createElement('canvas').getContext('2d')!;
+  // Setting its size clears a canvas and its state.
+  sheet.canvas.width = like.width;
+  sheet.canvas.height = like.height;
+  setPen(sheet);
+  return sheet;
+}
+
+/** `shapes` in stretches that are laid on the page as one: an item's shapes of one opacity below 1; an opaque shape stands alone. */
+function stretches(shapes: Shape[]): Shape[][] {
+  const groups: Shape[][] = [];
+  let last: Shape | undefined;
+  for (const shape of shapes) {
+    if (last && shape.opacity < 1 && shape.opacity === last.opacity && shape.source === last.source) groups.at(-1)!.push(shape);
+    else groups.push([shape]);
+    last = shape;
+  }
+  return groups;
+}
+
+/**
+ * Paints shapes of which some are translucent. What an item draws at one
+ * opacity is laid on the page as a whole, so that a stem does not show
+ * through its notehead nor a fill through its outline: it is first drawn
+ * opaque on a sheet beside the page, in the place of the pixels it covers
+ * and moved by whole ones, so it is snapped as on the page. As many items as
+ * fit are drawn on the sheet, in rows, before any is copied: a canvas is
+ * duplicated when it is drawn on after having been copied from, which once
+ * per item takes seconds a page.
+ */
+function paintTranslucent(ctx: CanvasRenderingContext2D, t: Transform, shapes: Shape[]) {
+  const { width, height } = ctx.canvas;
+  const groups = stretches(shapes);
+  for (let start = 0; start < groups.length; ) {
+    const beside = emptySheet(ctx.canvas);
+    const placed = new Map<Shape[], { area: Area; x: number; y: number }>();
+    let [x, y, row] = [0, 0, 0];
+    let end = start;
+    for (; end < groups.length; end++) {
+      const group = groups[end]!;
+      const area = group[0]!.opacity < 1 ? areaOf(ctx, t, group) : null;
+      if (!area) continue;
+      if (x + area.width > width) [x, y, row] = [0, y + row, 0];
+      // An area is no larger than the sheet, so an empty one always takes it.
+      if (y + area.height > height) break;
+      beside.save();
+      if (area.cut) {
+        beside.beginPath();
+        beside.rect(x, y, area.width, area.height);
+        beside.clip();
+      }
+      const there: Transform = { k: t.k, ox: t.ox + x - area.x, oy: t.oy + y - area.y };
+      group.forEach((shape) => paintShape(beside, there, shape, hex(shape.colour)));
+      beside.restore();
+      placed.set(group, { area, x, y });
+      x += area.width;
+      row = Math.max(row, area.height);
+    }
+    for (const group of groups.slice(start, end)) {
+      const [shape] = group;
+      const at = placed.get(group);
+      if (shape!.opacity === 1) paintShape(ctx, t, shape!, hex(shape!.colour));
+      else if (at) {
+        const { area } = at;
+        ctx.globalAlpha = shape!.opacity;
+        ctx.drawImage(beside.canvas, at.x, at.y, area.width, area.height, area.x, area.y, area.width, area.height);
+        ctx.globalAlpha = 1;
+      }
+    }
+    start = end;
+  }
+}
+
+/** Paints `list`, all of it opaque in `tint` if there is one. */
 function paintList(ctx: CanvasRenderingContext2D, t: Transform, list: DisplayList, tint: string | null) {
-  list.shapes.forEach((shape) => paintShape(ctx, t, shape, tint ?? hex(shape.colour)));
-  list.texts.forEach((run) => paintText(ctx, t, run, tint ?? (run.font === STAFF_NUMBER_FONT ? STAFF_NUMBER : rgb(run.colour))));
+  if (tint === null && list.shapes.some((shape) => shape.opacity < 1)) paintTranslucent(ctx, t, list.shapes);
+  else list.shapes.forEach((shape) => paintShape(ctx, t, shape, tint ?? hex(shape.colour)));
+  // Letters stand side by side, so each can go straight on the page.
+  list.texts.forEach((run) => {
+    ctx.globalAlpha = tint === null ? run.opacity : 1;
+    paintText(ctx, t, run, tint ?? (isStaffNumber(run) ? STAFF_NUMBER : rgb(run.colour)));
+  });
+  ctx.globalAlpha = 1;
 }
 
 /** SCORE's line style: round joins (`1 setlinejoin`), PostScript's default butt caps. */

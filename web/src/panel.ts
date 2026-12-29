@@ -4,8 +4,8 @@
 // and "Mixed" where they do not, and a change sets it in every one of them
 // as one undo step.
 import { fillFontMenu } from './text-dialog';
-import { sameValue, sharedSections } from './item-fields';
-import type { Change, ChoiceSetting, Context, NumberSetting, P, PairSetting, Setting } from './item-fields';
+import { parseColour, sameValue, sharedSections } from './item-fields';
+import type { Change, ChoiceSetting, ColourSetting, Context, NumberSetting, P, PairSetting, Setting } from './item-fields';
 
 export interface ItemSummary {
   index: number;
@@ -198,17 +198,68 @@ function choiceControl(s: ChoiceSetting, members: Member[], handlers: PanelHandl
   return select;
 }
 
+/**
+ * Marks a control during whose use the selection shows its own colours, not
+ * the selection's, and gives it the keyboard when it is pressed, which
+ * Safari does not.
+ */
+function showsColours<E extends HTMLElement>(control: E): E {
+  control.dataset.showsColours = '';
+  control.addEventListener('pointerdown', () => control.focus());
+  control.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') control.blur();
+  });
+  return control;
+}
+
+/** Whether such a control has the keyboard. */
+export const showingColours = () => document.activeElement instanceof HTMLElement && 'showsColours' in document.activeElement.dataset;
+
+/** The slider next to a number field; the field follows it, and letting go sets the value. */
+function sliderFor(s: NumberSetting, [min, max]: [number, number], input: HTMLInputElement, members: Member[], handlers: PanelHandlers): HTMLInputElement {
+  const value = common(members.map(({ p }) => s.get(p)), sameNumber);
+  const slider = element('input', { type: 'range', id: `${s.id}-slider`, min: String(min), max: String(max), step: String(s.step) });
+  slider.value = String(value ?? max);
+  slider.setAttribute('aria-label', s.label);
+  slider.addEventListener('input', () => {
+    input.value = slider.value;
+  });
+  slider.addEventListener('change', () => apply(members, (p) => s.set(Number(slider.value), p), handlers));
+  return slider;
+}
+
+/** The system's colour picker, and the colour as text. */
+function colourControl(s: ColourSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
+  const colour = common(members.map(({ p }) => s.get(p)));
+  const set = (to: string) => apply(members, (p) => s.set(to, p), handlers);
+  const picker = element('input', { type: 'color', id: s.id, value: colour ?? '#000000' });
+  const typed = editField(`${s.id}-hex`, colour ?? '', (text) => {
+    const parsed = parseColour(text);
+    return parsed !== null && set(parsed);
+  });
+  typed.setAttribute('aria-label', `${s.label}, #rrggbb`);
+  if (colour === null) showMixed(typed);
+  picker.addEventListener('input', () => {
+    typed.value = picker.value;
+  });
+  picker.addEventListener('change', () => set(picker.value));
+  return element('div', { className: 'with-aid' }, [showsColours(picker), showsColours(typed)]);
+}
+
 /** The control of one setting, and the element its label points at. */
 function control(s: Exclude<Setting, PairSetting>, members: Member[], handlers: PanelHandlers): HTMLElement {
   switch (s.kind) {
     case 'number': {
       const input = numberInput(s, members, handlers);
+      if (s.slider) return element('div', { className: 'with-aid' }, [showsColours(sliderFor(s, s.slider, input, members, handlers)), showsColours(input)]);
       const pick = s.pick === 'symbol' ? [chooseButton(members, handlers)] : [];
       const row = pick.length ? [element('div', { className: 'with-button' }, [input, ...pick])] : [input];
       return element('div', { className: 'setting-control' }, [...row, ...note(numberNote(s, members))]);
     }
     case 'choice':
       return choiceControl(s, members, handlers);
+    case 'colour':
+      return colourControl(s, members, handlers);
     case 'toggle': {
       const on = common(members.map(({ p }) => s.get(p)));
       const box = element('input', { type: 'checkbox', id: s.id, checked: on === true, indeterminate: on === null });

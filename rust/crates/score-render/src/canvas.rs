@@ -6,7 +6,7 @@
 //! modules add points in internal coordinates (see [`crate::units`]), and on
 //! flush the canvas moves them onto the page and appends them to the display
 //! list as the shell would decode them. Everything is tagged with the item's id and
-//! drawn in the canvas colour current at flush time.
+//! drawn in the canvas colour and opacity current at flush time.
 
 use crate::display::{Colour, DisplayList, ItemId, PlacedText, Point, Shape, ShapeKind, TextRun};
 use crate::page::{page_offset, PAPER_ORIGIN};
@@ -50,13 +50,13 @@ impl Stream {
 
     /// As in the engine's flush, a start right after a start replaces it.
     /// `width` is the pen width of a shape this point starts.
-    fn write(&mut self, at: Point, pen: Pen, colour: Colour, width: f32, source: ItemId) {
+    fn write(&mut self, at: Point, pen: Pen, (colour, opacity): (Colour, f32), width: f32, source: ItemId) {
         let previous_started = self.last_pen.is_some_and(|p| p != Pen::Continue);
         if pen != Pen::Continue && previous_started {
             self.drop_last_point();
         }
         let shapes = &mut self.list.shapes;
-        let start = |kind| Shape { kind, colour, paths: vec![vec![at]], width, source: Some(source) };
+        let start = |kind| Shape { kind, colour, paths: vec![vec![at]], width, opacity, source: Some(source) };
         match (pen, shapes.last_mut()) {
             (Pen::Continue, Some(open)) => open.paths.last_mut().expect("shapes have paths").push(at),
             (Pen::SubPath, Some(open)) => open.paths.push(vec![at]),
@@ -113,13 +113,15 @@ pub struct Canvas<'a> {
     /// Pen widths set with [`Canvas::set_width`]: (buffer index, width).
     widths: Vec<(usize, f32)>,
     pub colour: Colour,
+    /// From 0 to 1; a new canvas is opaque.
+    pub opacity: f32,
 }
 
 impl<'a> Canvas<'a> {
     /// A canvas for an item on staff `staff`; points of items on the recto
     /// page are shifted right when they are flushed.
     pub fn new(stream: &'a mut Stream, source: ItemId, staff: i32, colour: Colour) -> Self {
-        Self { stream, source, offset: page_offset(staff), buffer: Vec::new(), widths: Vec::new(), colour }
+        Self { stream, source, offset: page_offset(staff), buffer: Vec::new(), widths: Vec::new(), colour, opacity: 1.0 }
     }
 
     /// The pen width, in engine units, of the shapes started from here on
@@ -179,14 +181,14 @@ impl<'a> Canvas<'a> {
 
     /// Writes the buffered points to the stream, as the engine does after each item.
     pub fn flush(&mut self) {
-        let (offset, colour, source) = (self.offset, self.colour, self.source);
+        let (offset, paint, source) = (self.offset, (self.colour, self.opacity), self.source);
         let mut widths = self.widths.drain(..).peekable();
         let mut width = 0.0;
         self.buffer.drain(..).enumerate().for_each(|(i, p)| {
             while let Some((_, w)) = widths.next_if(|&(at, _)| at <= i) {
                 width = w;
             }
-            self.stream.write(p.at.shifted(offset.x, offset.y), p.pen, colour, width, source);
+            self.stream.write(p.at.shifted(offset.x, offset.y), p.pen, paint, width, source);
         });
     }
 
@@ -206,6 +208,7 @@ impl<'a> Canvas<'a> {
             width: style.width,
             escapement: style.escapement,
             colour: self.colour,
+            opacity: self.opacity,
             weight: style.weight,
             italic: style.italic,
             underline: style.underline,

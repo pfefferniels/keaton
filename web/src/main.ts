@@ -14,7 +14,7 @@ import type { Context } from './item-fields';
 import { bindInteraction, type Client } from './interaction';
 import { labelOf, MOD, type Action, type Menu } from './menu';
 import { appMenus, type DialogKind } from './menus';
-import { bindPanelGrip, formatParam, renderSelection, type ItemDetails, type ItemSummary, type PanelHandlers } from './panel';
+import { bindPanelGrip, formatParam, renderSelection, showingColours, type ItemDetails, type ItemSummary, type PanelHandlers } from './panel';
 import { createMcpServer, type McpHost } from './mcp';
 import { byName, createPageBar, folderOf, listed, nextName } from './pages';
 import { paint, type Layer, type Overlay } from './paint';
@@ -328,7 +328,8 @@ function scene(live = false): Scene {
     layers: layers(),
     paper,
     extent: state.extent,
-    highlights: selection().map((item) => ({ list: state.rust, item })),
+    // While a colour is chosen the page shows it.
+    highlights: showingColours() ? [] : selection().map((item) => ({ list: state.rust, item })),
     overlays: overlays(),
   };
 }
@@ -1602,6 +1603,7 @@ function bindControls() {
   bindPointer();
   bindDrop();
   bindPanelGrip(ui.panel, ui.panelGrip);
+  for (const moved of ['focusin', 'focusout']) ui.item.addEventListener(moved, () => redraw());
   followVisualViewport();
 }
 

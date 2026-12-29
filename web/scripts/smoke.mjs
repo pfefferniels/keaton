@@ -422,6 +422,43 @@ try {
   assert.match(svg, /^<svg[^>]*width="8.5in"/);
   assert.match(svg, /@font-face \{ font-family: "WS Termes"; font-style: normal; [^}]*src: url\(data:font\/woff2;base64,/);
   assert.doesNotMatch(svg, /font-family: "WS Heros Cn"/);
+
+  // Color and opacity: P26 and the decimals of P25 of most items, P16 and P15 of a text (with
+  // P14 = -1); the page, its SVG and undo follow, and black and opaque leaves the item as it was.
+  const looks = (...ns) => Promise.all(ns.map(async (n) => Number(await page.inputValue(`#all-p${n}`))));
+  const setLook = async (colour, opacity) => {
+    await page.fill('#f-colour-hex', colour);
+    await page.press('#f-colour-hex', 'Enter');
+    await page.fill('#f-opacity-slider', String(opacity));
+    assert.deepEqual([await page.inputValue('#f-colour'), await page.inputValue('#f-opacity')], [colour, String(opacity)]);
+  };
+  /** Whether the page has a pixel of just this colour. */
+  const painted = (rgb) =>
+    page.evaluate((rgb) => {
+      const canvas = document.getElementById('canvas');
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < data.length; i += 4) if (rgb.every((c, at) => Math.abs(data[i + at] - c) <= 1)) return true;
+      return false;
+    }, rgb);
+  for (const [item, ...numbers] of [[4, 25, 26], [24, 15, 16]]) {
+    await page.evaluate((i) => window.keaton.select([i]), item);
+    await setLook('#cc0000', 40);
+    assert.deepEqual(await looks(...numbers), [0.4, 800000]);
+    if (item === 24) assert.deepEqual(await looks(14), [-1]);
+    // #cc0000 at 40 % on white, which shows while the slider has the keyboard.
+    await page.waitForFunction(() => document.activeElement.id === 'f-opacity-slider');
+    assert.ok(await painted([235, 153, 153]), `item ${item} is painted translucent`);
+    const [file] = await Promise.all([page.waitForEvent('download'), menu('file', 'export-svg')]);
+    const group = /<g opacity="0.4">[^]*?<\/g>/.exec(fs.readFileSync(await file.path(), 'utf8'))?.[0] ?? '';
+    assert.ok(group.includes('#cc0000') && group.includes(`data-item="${item}"`));
+    // Undo from the slider takes back the opacity, then the colour.
+    await page.focus('#f-opacity-slider');
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await looks(...numbers), [0, 800000]);
+    await setLook('#000000', 100);
+    assert.deepEqual(await looks(...numbers), [0, 0]);
+    if (item === 24) assert.deepEqual(await looks(14), [0]);
+  }
   await page.evaluate(() => (window.print = () => (document.body.dataset.printed = 'yes')));
   await menu('file', 'print');
   await page.waitForSelector('body[data-printed="yes"]', { state: 'attached' });
@@ -596,6 +633,7 @@ try {
   assert.deepEqual([sharp.settings.Pitch, sharp.settings.Value, sharp.settings.Dots], ['F♯5', 'Eighth', '1']);
   assert.equal((await tool('insert_items', { items: [{ word: 'MF', staff: 8, position: 150, level: -4 }] })).data.ids.length, 1);
   assert.ok((await tool('set_settings', { ids: [melody.id], settings: { Colour: 'red' } })).result.isError);
+  assert.ok((await tool('set_settings', { ids: [melody.id], settings: { Color: 'red' } })).result.isError);
   assert.equal(await page.getAttribute('#app', 'data-items'), '347');
   const image = (await mcp('tools/call', { name: 'render_page', arguments: { staves: [7, 8] } })).content[0];
   assert.equal(image.mimeType, 'image/png');

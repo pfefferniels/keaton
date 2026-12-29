@@ -93,6 +93,15 @@ fn item_label(source: Option<score_render::ItemId>) -> String {
     source.map_or_else(|| "-".to_string(), |id| id.0.to_string())
 }
 
+/// Nothing for an opaque element.
+fn opacity(share: f32) -> String {
+    if share < 1.0 {
+        format!(" opacity={share}")
+    } else {
+        String::new()
+    }
+}
+
 /// One line per shape (`S` stroke, `F` fill, sub-paths separated by `|`) and per text run (`T`).
 fn dump(list: &DisplayList) -> String {
     let shapes = list.shapes.iter().map(|s| {
@@ -102,14 +111,15 @@ fn dump(list: &DisplayList) -> String {
         };
         let paths = s.paths.iter().map(|p| points(p)).collect::<Vec<_>>().join(" | ");
         let width = if s.width != 0.0 { format!(" w={}", s.width) } else { String::new() };
-        format!("{kind} item={} {}{width} {paths}\n", item_label(s.source), hex(s.colour))
+        format!("{kind} item={} {}{}{width} {paths}\n", item_label(s.source), hex(s.colour), opacity(s.opacity))
     });
     let texts = list.texts.iter().map(|t| {
         let strings = t.strings.iter().map(|s| format!("{},{} {:?}", s.origin.x, s.origin.y, s.text));
         format!(
-            "T item={} {} {:?} h={} w={} esc={} weight={}{} {}\n",
+            "T item={} {}{} {:?} h={} w={} esc={} weight={}{} {}\n",
             item_label(t.source),
             hex(t.colour),
+            opacity(t.opacity),
             t.font,
             t.height,
             t.width,

@@ -112,7 +112,8 @@ fn segment(canvas: &mut Canvas<'_>, x0: f64, x1: f64, y: f64) {
     canvas.segment(Pos::new(x0, y), Pos::new(x1, y));
 }
 
-/// Staff numbers: Helvetica-Narrow in dark green, independent of staff size.
+/// Staff numbers: Helvetica-Narrow in dark green, independent of staff size,
+/// colour and opacity.
 const NUMBER_COLOUR: Colour = Colour { r: 0x00, g: 0x73, b: 0x33 };
 const NUMBER_HEIGHT: f32 = 12.10625 * 64.0;
 const NUMBER_WIDTH: f32 = 4.993_828_3 * 64.0;
@@ -136,9 +137,10 @@ fn draw_number(staff: &Staff, left: f64, canvas: &mut Canvas<'_>) {
         at: Point::new(x, y),
         text: digit.to_string(),
     });
-    let item_colour = std::mem::replace(&mut canvas.colour, NUMBER_COLOUR);
+    let own = (canvas.colour, canvas.opacity);
+    (canvas.colour, canvas.opacity) = (NUMBER_COLOUR, 1.0);
     canvas.text(&number_style(), strings);
-    canvas.colour = item_colour;
+    (canvas.colour, canvas.opacity) = own;
 }
 
 fn number_style() -> TextStyle {

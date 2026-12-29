@@ -18,6 +18,9 @@
 //! character, so the face only changes glyph shapes. Unrotated characters
 //! on one baseline share a `<text>` element with an x per character, so
 //! viewers select and copy them as words.
+//!
+//! What an item draws at an opacity below 1 is wrapped in a `<g opacity>`,
+//! so that its overlapping parts are laid on the page as one.
 
 use crate::display::{Colour, DisplayList, ItemId, PlacedText, Point, Shape, ShapeKind, TextRun, PEN, UNITS_PER_INCH};
 use crate::page::Paper;
@@ -94,13 +97,28 @@ pub fn to_svg(list: &DisplayList, options: &SvgOptions) -> String {
         "<g fill=\"none\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{pen}\" stroke-linejoin=\"round\" \
          stroke-linecap=\"butt\">\n{}</g>\n",
         hex(Colour::BLACK),
-        list.shapes.iter().map(shape).collect::<String>()
+        translucent(&list.shapes, |s| (s.source, s.opacity), shape)
     );
     let texts = format!(
         "<g stroke=\"none\" style=\"font-variant-ligatures: none\">\n{}</g>\n",
-        list.texts.iter().map(|run| text_run(run, &pen)).collect::<String>()
+        translucent(&list.texts, |t| (t.source, t.opacity), |run| text_run(run, &pen))
     );
     [header, background, shapes, texts, "</svg>\n".to_string()].concat()
+}
+
+/// `elements` as `draw` writes them, each stretch of one source and one
+/// opacity below 1 in a group with that opacity.
+fn translucent<T>(elements: &[T], paint: impl Fn(&T) -> (Option<ItemId>, f32), draw: impl Fn(&T) -> String) -> String {
+    elements
+        .chunk_by(|a, b| paint(a) == paint(b))
+        .map(|group| {
+            let body: String = group.iter().map(&draw).collect();
+            match paint(&group[0]).1 {
+                opacity if opacity < 1.0 => format!("<g opacity=\"{}\">\n{body}</g>\n", num(f64::from(opacity))),
+                _ => body,
+            }
+        })
+        .collect()
 }
 
 /// `value` with at most `places` decimals and no trailing zeros.
@@ -334,6 +352,7 @@ mod tests {
             colour: Colour::BLACK,
             paths: vec![vec![Point::new(10, 20), Point::new(30, 20)]],
             width,
+            opacity: 1.0,
             source: Some(ItemId(3)),
         }
     }
@@ -345,6 +364,7 @@ mod tests {
             width: 287.6445,
             escapement: 0,
             colour: Colour::BLACK,
+            opacity: 1.0,
             weight: 400,
             italic: false,
             underline: false,
@@ -399,6 +419,19 @@ mod tests {
         // The group's stroke outlines black fills with the default pen.
         assert!(svg.contains("<path d=\"M10 -20L30 -20Z\" fill=\"#000000\" data-item=\"3\"/>"), "{svg}");
         assert!(svg.contains("<path d=\"M10 -20L30 -20Z\" fill=\"#ff0000\" stroke=\"#ff0000\" stroke-width=\"13.5\" data-item=\"3\"/>"), "{svg}");
+    }
+
+    #[test]
+    fn an_items_translucent_elements_share_a_group() {
+        let at = |opacity, id| Shape { opacity, source: Some(ItemId(id)), ..stroke(0.0) };
+        let faint = TextRun { opacity: 0.25, ..run("Times", &[(0, 0, "a")]) };
+        let list = DisplayList { shapes: vec![at(1.0, 1), at(0.5, 2), at(0.5, 2), at(0.5, 3), at(1.0, 3)], texts: vec![faint] };
+        let svg = svg(&list);
+        let path = |id| format!("<path d=\"M10 -20L30 -20\" data-item=\"{id}\"/>\n");
+        let group = |body: String| format!("<g opacity=\"0.5\">\n{body}</g>\n");
+        let shapes = [path(1), group(path(2) + &path(2)), group(path(3)), path(3)].concat();
+        assert!(svg.contains(&shapes), "{svg}");
+        assert!(svg.contains("<g opacity=\"0.25\">\n<g font-family="), "{svg}");
     }
 
     #[test]

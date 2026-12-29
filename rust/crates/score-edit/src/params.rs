@@ -10,6 +10,11 @@ const MIN_STORED: usize = 3;
 const TEXT_WORDS: usize = 13;
 const TEXT_COLOUR_WORDS: usize = 16;
 const TEXT_COLOUR_FLAG: usize = 14;
+const TEXT_LAYER: usize = 15;
+const TEXT_COLOUR: usize = 16;
+const COLOUR: usize = 26;
+/// User symbols and EPS pictures keep a file name where others have their colour.
+const NAMED_FILE_CODES: [i32; 2] = [11, 15];
 
 /// Highest parameter number an edit may set; the engine ignores `46 v` and above.
 pub const MAX_PARAM: usize = 45;
@@ -67,6 +72,23 @@ impl Draft {
         let end = to.min(self.params.len());
         if from <= end {
             self.params[from - 1..end].fill(0.0);
+        }
+    }
+
+    /// Sets the colour or grey: P26, or P16 of a text item, whose P14 = -1 says
+    /// that it has one (its characters begin where P17 would be). Items that
+    /// keep a file name there stay as they are.
+    pub fn set_colour(&mut self, value: f32) {
+        match self.code() {
+            TEXT_CODE => {
+                let layer = if self.get(TEXT_COLOUR_FLAG) == -1.0 { self.get(TEXT_LAYER) } else { 0.0 };
+                let coloured = value != 0.0 || layer != 0.0;
+                self.set(TEXT_COLOUR_FLAG, if coloured { -1.0 } else { 0.0 });
+                self.set(TEXT_LAYER, layer);
+                self.set(TEXT_COLOUR, value);
+            }
+            code if NAMED_FILE_CODES.contains(&code) => {}
+            _ => self.set(COLOUR, value),
         }
     }
 
@@ -175,6 +197,36 @@ mod tests {
         let stored = draft.to_item();
         assert_eq!(stored.text(), b"Hello");
         assert_eq!(stored.param(4), 3.0);
+    }
+
+    #[test]
+    fn a_texts_colour_goes_before_its_characters() {
+        let mut params = vec![0.0; 13];
+        (params[0], params[11]) = (16.0, 5.0);
+        let plain = Item::with_text(params.iter().map(|&p| Word::from_f32(p)).collect(), b"Hello   ".to_vec());
+        let mut draft = Draft::of(&plain);
+        draft.set_colour(990000.0);
+        let red = draft.to_item();
+        assert_eq!(red.params().len(), 16);
+        assert_eq!((red.param(14), red.param(15), red.param(16)), (-1.0, 0.0, 990000.0));
+        assert_eq!(red.text(), plain.text());
+        draft.set_colour(0.0);
+        assert_eq!(draft.to_item(), plain);
+        // The layer, and with it the opacity, survives going back to black.
+        draft.set(14, -1.0);
+        draft.set(15, 0.4);
+        draft.set_colour(0.0);
+        assert_eq!((draft.get(14), draft.get(15)), (-1.0, 0.4));
+    }
+
+    #[test]
+    fn colour_leaves_file_names_alone() {
+        let mut picture = Draft::new(&[15.0, 1.0, 20.0]);
+        picture.set_colour(990000.0);
+        assert_eq!(picture.len(), 3);
+        let mut note = Draft::new(&[1.0, 1.0, 20.0]);
+        note.set_colour(0.5);
+        assert_eq!(note.get(26), 0.5);
     }
 
     #[test]

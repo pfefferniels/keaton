@@ -82,6 +82,10 @@ pub struct Shape {
     /// filled shape; 0 is the output's default pen ([`PEN`]). The engine's
     /// own output always has 0: it draws with a one-unit pen.
     pub width: f32,
+    /// From 0 (invisible) to 1. An item's consecutive elements of one opacity
+    /// are drawn together and then laid on the page with it, so that where a
+    /// notehead and its stem overlap they are no darker.
+    pub opacity: f32,
     pub source: Option<ItemId>,
 }
 
@@ -105,6 +109,8 @@ pub struct TextRun {
     /// positive angle along a clockwise line.
     pub escapement: i32,
     pub colour: Colour,
+    /// As [`Shape::opacity`].
+    pub opacity: f32,
     pub weight: i32,
     pub italic: bool,
     pub underline: bool,

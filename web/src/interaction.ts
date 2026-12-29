@@ -120,6 +120,11 @@ function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
 }
 
+/** A slider or a colour picker: a field with no typing of its own to undo. */
+function isPicker(target: EventTarget | null): boolean {
+  return target instanceof HTMLInputElement && (target.type === 'range' || target.type === 'color');
+}
+
 /** Shows the box being drawn, in client coordinates, over `band`'s offset parent. */
 function showBand(band: HTMLElement, from: { x: number; y: number }, to: { x: number; y: number } | null) {
   band.hidden = to === null;
@@ -522,8 +527,9 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
   };
 
   window.addEventListener('keydown', (e) => {
-    if (isTyping(e.target) || document.querySelector('dialog[open]')) return;
     const command = e.metaKey || e.ctrlKey;
+    const undoes = command && ['z', 'y'].includes(e.key.toLowerCase());
+    if ((isTyping(e.target) && !(undoes && isPicker(e.target))) || document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape' && gesture?.kind === 'drag') {
       endDrag(false);
       return;

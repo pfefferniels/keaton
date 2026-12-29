@@ -10,6 +10,8 @@ export interface Shape {
   source: number | null;
   /** Pen width in engine units for the polyline or the fill's outline; 0 = the default pen. */
   width: number;
+  /** Over 0 to 1; an item's consecutive elements of one opacity are laid on the page as one. */
+  opacity: number;
   /** x, y pairs; views into one shared coordinate array. */
   paths: Int32Array[];
 }
@@ -28,6 +30,8 @@ export interface TextRun {
   /** Character height (em size) in engine units. */
   height: number;
   italic: boolean;
+  /** As Shape's. */
+  opacity: number;
   strings: PlacedString[];
   underline: boolean;
   weight: number;
@@ -57,7 +61,7 @@ export interface Encoded {
 }
 
 const FLAG_FILL = 1;
-const HEADER_WORDS = 5;
+const HEADER_WORDS = 6;
 
 export const EMPTY: DisplayList = { shapes: [], texts: [] };
 
@@ -67,15 +71,17 @@ interface Record {
   source: number;
   /** Hundredths of an engine unit. */
   width: number;
+  /** Percent. */
+  opacity: number;
   lengths: Uint32Array;
 }
 
 /** The variable-length shape records of the header array. */
 function* records(header: Uint32Array): Generator<Record> {
   for (let at = 0; at < header.length; ) {
-    const [flags = 0, colour = 0, source = 0, width = 0, count = 0] = header.subarray(at, at + HEADER_WORDS);
+    const [flags = 0, colour = 0, source = 0, width = 0, opacity = 100, count = 0] = header.subarray(at, at + HEADER_WORDS);
     const lengths = header.subarray(at + HEADER_WORDS, at + HEADER_WORDS + count);
-    yield { flags, colour, source, width, lengths };
+    yield { flags, colour, source, width, opacity, lengths };
     at += HEADER_WORDS + count;
   }
 }
@@ -95,10 +101,11 @@ export function decode(encoded: Encoded): DisplayList {
     colour: r.colour,
     source: source(r.source),
     width: r.width / 100,
+    opacity: r.opacity / 100,
     paths: Array.from(r.lengths, take),
   }));
-  const runs = (JSON.parse(encoded.texts) as { texts: (Omit<TextRun, 'source'> & { item?: number })[] }).texts;
-  const texts = runs.map(({ item, ...run }) => ({ ...run, source: item ?? null }));
+  const runs = (JSON.parse(encoded.texts) as { texts: (Omit<TextRun, 'source' | 'opacity'> & { item?: number; opacity?: number })[] }).texts;
+  const texts = runs.map(({ item, opacity = 1, ...run }) => ({ ...run, opacity, source: item ?? null }));
   return { shapes, texts };
 }
 

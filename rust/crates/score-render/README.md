@@ -30,7 +30,7 @@ The dispatch table in `codes/mod.rs` already lists every module, so a new code t
 - `doc.position(item)`: the reference point from P3/P4 (and P15 for the codes that use it), as the engine computes it for every code.
 - `doc.staff_of(item)` / `doc.staves.get(n)`: the staff table entry (`level0` = STAFF_Y, the y of P4 = 0; `step` = 25·size, one scale step is 7 steps; `y(p4)` the y of scale step P4).
 - `doc.screen()`: screen output (editing aids, grey invisible items) versus print.
-- `Canvas` is the engine's point buffer for this item: `point(pos, Pen)`, `segment(a, b)`, `stroke(points)`, `fill(paths)`, `text(style, strings)`, `set_width(w)` and `width()` (the pen of the shapes started next, see Drawing), and `buffer_mut()` for routines that rewrite buffered points. The buffer is flushed after `render` returns and decoded the way the C++ shell does, including the rule that a start point right after another start replaces it. `canvas.colour` starts as the item's P26 colour (`colour::of`).
+- `Canvas` is the engine's point buffer for this item: `point(pos, Pen)`, `segment(a, b)`, `stroke(points)`, `fill(paths)`, `text(style, strings)`, `set_width(w)` and `width()` (the pen of the shapes started next, see Drawing), and `buffer_mut()` for routines that rewrite buffered points. The buffer is flushed after `render` returns and decoded the way the C++ shell does, including the rule that a start point right after another start replaces it. `canvas.colour` starts as the item's P26 colour (`colour::of`), `canvas.opacity` as its opacity.
 
 ### Shared primitives
 
@@ -47,7 +47,7 @@ Use these instead of writing local copies.
 | `codes::line` | `draw` (the code-4 line) with a `Params` array |
 | `codes::rest` | `draw` (a rest at an explicit X_POS) |
 | `document` | `ItemRef::with_params` / `changed`: call a shared routine with parameters overwritten, as the engine's routines overwrite the parameter globals |
-| `colour` | `of` (P26 as SCORE prints it), `SCREEN_INVISIBLE` |
+| `colour` | `of` (P26 as SCORE prints it), `opacity` (the decimals of the layer number P25), `SCREEN_INVISIBLE` |
 
 ## Drawing
 

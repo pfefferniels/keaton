@@ -4,7 +4,6 @@
 
 use crate::params::{Draft, MAX_PARAM};
 
-const COLOUR: usize = 26;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -45,7 +44,7 @@ pub enum Action {
     Set(usize, Expr),
     Delete,
     Cut,
-    /// RGB n, GRA n, BLA: the colour or grey of P26.
+    /// RGB n, GRA n, BLA: the colour or grey (see [`Draft::set_colour`]).
     Colour(f32),
 }
 
@@ -110,7 +109,7 @@ impl Statement {
                 let value = expr.value(draft);
                 draft.set(*n, value);
             }
-            Action::Colour(value) => draft.set(COLOUR, *value),
+            Action::Colour(value) => draft.set_colour(*value),
             Action::Delete | Action::Cut => {}
         });
     }

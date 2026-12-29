@@ -11,7 +11,7 @@
 // accidental and stem in P5, its tails and dots in P9) are written as the
 // panel writes them.
 import type { Editor } from './editor';
-import { pitchLevel, sameValue, sectionsFor, VALUES, type Change as ParamChange, type Context, type P, type Setting } from './item-fields';
+import { parseColour, pitchLevel, sameValue, sectionsFor, VALUES, type Change as ParamChange, type Context, type P, type Setting } from './item-fields';
 import { clipped, runScript, SCRIPT_DESCRIPTION, SCRIPT_SCHEMA, type ScriptKit } from './mcp-script';
 import { withFont } from './text-dialog';
 import { noteParams, restParams, type Facts, type NoteSpec } from './tools';
@@ -97,7 +97,7 @@ const INSTRUCTIONS = `Keaton edits the score open in its window: a file of Lelan
 
 How SCORE places things: staves are numbered from the bottom of the page up (staff 1 lowest). On a staff, P3 is the horizontal position, 0 at its left end to 200 at its right end; P4 is the vertical position in scale steps from the staff's reference level, whatever the clef: on a five-line staff 3 is the bottom line, 7 the middle line, 11 the top line, 1 the first ledger line below. Every item is a list of numbers P1 … Pn: P1 its code (1 note, 2 rest, 3 clef, 4 line or hairpin, 5 slur, tie or ending, 6 beam, 7 trill, ottava or pedal line, 8 staff, 9 symbol, 10 number, 12 box or circle, 14 barline, 16 text, 17 key signature, 18 meter), P2 its staff, P3 and P4 its place. Notes of a chord share a P3. SCORE draws what the numbers say: it does not respace music or add accidentals by itself.
 
-Items are named by "id", which stays with an item through edits and undo. Start with get_document and render_page (an image of the page) to see the score; list_items and get_items read items, with their settings: the side panel's named values (Pitch "F#4", Value "Eighth", Stem "Up" …). set_settings changes items by those names; set_parameters by raw P numbers. add_notes writes notes and rests by pitch name and duration; insert_items makes any item from a SCORE creation word (list_words) or raw parameters; insert_text adds text. run_command runs SCORE's edit commands on items (list_commands), and group and layout commands such as LJ (line up and justify a system), answering their questions. describe_kind explains the parameters of an item code. run_script (where the person at the window allows it) runs JavaScript against the page as one undo step: use it for edits worked out from the music or touching many items, and to read and analyse the whole page, rather than many single calls.
+Items are named by "id", which stays with an item through edits and undo. Start with get_document and render_page (an image of the page) to see the score; list_items and get_items read items, with their settings: the side panel's named values (Pitch "F#4", Value "Eighth", Stem "Up", Color "#cc0000", Opacity 40 in percent …). set_settings changes items by those names; set_parameters by raw P numbers. add_notes writes notes and rests by pitch name and duration; insert_items makes any item from a SCORE creation word (list_words) or raw parameters; insert_text adds text. run_command runs SCORE's edit commands on items (list_commands), and group and layout commands such as LJ (line up and justify a system), answering their questions. describe_kind explains the parameters of an item code. run_script (where the person at the window allows it) runs JavaScript against the page as one undo step: use it for edits worked out from the music or touching many items, and to read and analyse the whole page, rather than many single calls.
 
 A score of several pages is a .mus file for each page (SCORE numbers them by name: SONATA01.MUS, SONATA02.MUS …); the window can hold them all, and the tools act on the page shown. get_document lists the pages; show_page shows another, open_file and new_score with add_page add pages, close_page closes one, and save with all_pages saves every page. Ids belong to their page: after show_page, read the items again.`;
 
@@ -128,6 +128,7 @@ function readSetting(s: Setting, p: P, ctx: Context): unknown {
       return s.options.find((o) => sameValue(o.value, v))?.label ?? s.other?.(p) ?? v;
     }
     case 'toggle':
+    case 'colour':
       return s.get(p);
     case 'text':
       return s.show(p, ctx);
@@ -172,6 +173,10 @@ function writeSetting(name: string, s: Setting, value: unknown, p: P, ctx: Conte
       const on = value === true || value === 'true' || value === 'on' || value === 1;
       const off = value === false || value === 'false' || value === 'off' || value === 0;
       return on || off ? s.set(on, p) : fail('true or false');
+    }
+    case 'colour': {
+      const colour = parseColour(String(value));
+      return colour ? s.set(colour, p) : fail('a colour as "#rrggbb"');
     }
     case 'text':
       return s.parse(String(value), p, ctx) ?? fail(`readable (e.g. ${s.placeholder ?? 'a value'})`);

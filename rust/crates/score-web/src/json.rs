@@ -20,6 +20,9 @@ struct ShapeJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     item: Option<u32>,
     kind: KindJson,
+    /// Absent when 1.
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    opacity: f32,
     paths: Vec<Vec<[i32; 2]>>,
     /// The pen width; absent for the default pen.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -28,6 +31,14 @@ struct ShapeJson {
 
 fn is_zero(width: &f32) -> bool {
     *width == 0.0
+}
+
+fn opaque() -> f32 {
+    1.0
+}
+
+fn is_opaque(opacity: &f32) -> bool {
+    *opacity == opaque()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +57,9 @@ struct TextJson {
     italic: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     item: Option<u32>,
+    /// Absent when 1.
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    opacity: f32,
     /// Outlined letters; absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     outline: bool,
@@ -88,6 +102,7 @@ impl From<ShapeJson> for Shape {
                 .map(|path| path.into_iter().map(|[x, y]| Point::new(x, y)).collect())
                 .collect(),
             width: s.width,
+            opacity: s.opacity,
             source: s.item.map(ItemId),
         }
     }
@@ -102,6 +117,7 @@ impl From<&Shape> for ShapeJson {
                 ShapeKind::Stroke => KindJson::Stroke,
                 ShapeKind::Fill => KindJson::Fill,
             },
+            opacity: s.opacity,
             paths: s
                 .paths
                 .iter()
@@ -120,6 +136,7 @@ impl From<TextJson> for TextRun {
             width: t.width,
             escapement: t.escapement,
             colour: colour_of(t.colour),
+            opacity: t.opacity,
             weight: t.weight,
             italic: t.italic,
             underline: t.underline,
@@ -146,6 +163,7 @@ impl From<&TextRun> for TextJson {
             height: t.height,
             italic: t.italic,
             item: t.source.map(|ItemId(i)| i),
+            opacity: t.opacity,
             outline: t.outline,
             strings: t
                 .strings
