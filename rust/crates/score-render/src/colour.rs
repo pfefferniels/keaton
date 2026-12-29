@@ -104,8 +104,12 @@ mod tests {
         assert_eq!(printed_rgb(2.0, Medium::Print), (0, 0, 5));
     }
 
+    const fn characters(four: &[u8; 4]) -> f32 {
+        f32::from_le_bytes(*four)
+    }
+
     /// An item of each kind that draws, by its first parameters.
-    const KINDS: [&[f32]; 15] = [
+    const KINDS: [&[f32]; 16] = [
         &[1.0, 1.0, 20.0, 1.0, 12.0, 0.0, 0.5, 0.0, 11.0, 0.0, 5.0],
         &[2.0, 1.0, 20.0, 0.0, 0.0, 0.0, 1.0, 5.0],
         &[3.0, 1.0, 20.0, 0.0, 0.8],
@@ -116,6 +120,7 @@ mod tests {
         &[8.0, 1.0, 0.0, 0.0, 1.0],
         &[9.0, 1.0, 20.0, 5.0, 10.0],
         &[10.0, 1.0, 20.0, 5.0, 12.0, 1.0, 0.0, 1.0],
+        &[11.0, 1.0, 20.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, characters(b"KBRH"), characters(b"Y.DR"), characters(b"W   ")],
         &[12.0, 1.0, 20.0, 5.0, 1.0, 4.0, 4.0],
         &[14.0, 1.0, 60.0, 1.0, 3.0],
         &[17.0, 1.0, 20.0, 0.0, 3.0],
@@ -160,6 +165,23 @@ mod tests {
                 assert!(paints.iter().all(|&paint| paint == (red, 0.4)), "code {code} on {medium:?}: {paints:?}");
             }
         }
+    }
+
+    #[test]
+    fn characters_of_a_long_file_name_are_no_opacity() {
+        let opacity_with = |code: f32, p24: f32| {
+            let mut params = [0.0; 26];
+            (params[0], params[23], params[24]) = (code, p24, 0.4);
+            let mut file = MusFile::empty();
+            file.items = vec![Item::new(params.iter().map(|&p| Word::from_f32(p)).collect())];
+            let doc = Document::new(&file);
+            let opacity = doc.items().next().unwrap().opacity();
+            opacity
+        };
+        assert_eq!(opacity_with(11.0, 0.0), 0.4);
+        assert_eq!(opacity_with(11.0, characters(b"    ")), 0.4);
+        assert_eq!(opacity_with(11.0, characters(b"NAME")), 1.0);
+        assert_eq!(opacity_with(15.0, 0.0), 1.0);
     }
 
     #[test]

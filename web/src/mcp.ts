@@ -11,7 +11,7 @@
 // accidental and stem in P5, its tails and dots in P9) are written as the
 // panel writes them.
 import type { Editor } from './editor';
-import { parseColour, pitchLevel, sameValue, sectionsFor, VALUES, type Change as ParamChange, type Context, type P, type Setting } from './item-fields';
+import { choose, isSet, pitchLevel, reader, sameValue, sectionsFor, setPair, VALUES, type Change as ParamChange, type Context, type P, type Setting } from './item-fields';
 import { clipped, runScript, SCRIPT_DESCRIPTION, SCRIPT_SCHEMA, type ScriptKit } from './mcp-script';
 import { withFont } from './text-dialog';
 import { noteParams, restParams, type Facts, type NoteSpec } from './tools';
@@ -97,7 +97,7 @@ const INSTRUCTIONS = `Keaton edits the score open in its window: a file of Lelan
 
 How SCORE places things: staves are numbered from the bottom of the page up (staff 1 lowest). On a staff, P3 is the horizontal position, 0 at its left end to 200 at its right end; P4 is the vertical position in scale steps from the staff's reference level, whatever the clef: on a five-line staff 3 is the bottom line, 7 the middle line, 11 the top line, 1 the first ledger line below. Every item is a list of numbers P1 … Pn: P1 its code (1 note, 2 rest, 3 clef, 4 line or hairpin, 5 slur, tie or ending, 6 beam, 7 trill, ottava or pedal line, 8 staff, 9 symbol, 10 number, 12 box or circle, 14 barline, 16 text, 17 key signature, 18 meter), P2 its staff, P3 and P4 its place. Notes of a chord share a P3. SCORE draws what the numbers say: it does not respace music or add accidentals by itself.
 
-Items are named by "id", which stays with an item through edits and undo. Start with get_document and render_page (an image of the page) to see the score; list_items and get_items read items, with their settings: the side panel's named values (Pitch "F#4", Value "Eighth", Stem "Up", Color "#cc0000", Opacity 40 in percent …). set_settings changes items by those names; set_parameters by raw P numbers. add_notes writes notes and rests by pitch name and duration; insert_items makes any item from a SCORE creation word (list_words) or raw parameters; insert_text adds text. run_command runs SCORE's edit commands on items (list_commands), and group and layout commands such as LJ (line up and justify a system), answering their questions. describe_kind explains the parameters of an item code. run_script (where the person at the window allows it) runs JavaScript against the page as one undo step: use it for edits worked out from the music or touching many items, and to read and analyse the whole page, rather than many single calls.
+Items are named by "id", which stays with an item through edits and undo. Start with get_document and render_page (an image of the page) to see the score; list_items and get_items read items, with their settings: the side panel's named values (Pitch "F#4", Value "Eighth", Stem "Up", Colour "#cc0000", Opacity 40 in per cent …). set_settings changes items by those names; set_parameters by raw P numbers. add_notes writes notes and rests by pitch name and duration; insert_items makes any item from a SCORE creation word (list_words) or raw parameters; insert_text adds text. run_command runs SCORE's edit commands on items (list_commands), and group and layout commands such as LJ (line up and justify a system), answering their questions. describe_kind explains the parameters of an item code. run_script (where the person at the window allows it) runs JavaScript against the page as one undo step: use it for edits worked out from the music or touching many items, and to read and analyse the whole page, rather than many single calls.
 
 A score of several pages is a .mus file for each page (SCORE numbers them by name: SONATA01.MUS, SONATA02.MUS …); the window can hold them all, and the tools act on the page shown. get_document lists the pages; show_page shows another, open_file and new_score with add_page add pages, close_page closes one, and save with all_pages saves every page. Ids belong to their page: after show_page, read the items again.`;
 
@@ -137,17 +137,19 @@ function readSetting(s: Setting, p: P, ctx: Context): unknown {
   }
 }
 
-/** The settings of an item that apply to it, by their names (the panel's labels; a repeated one with its section's title). */
-function settingsOf(code: number, p: P): Map<string, Setting> {
+/** The settings of an item that apply to it, by their names (the panel's labels; a repeated one with its section's title), and those the panel keeps folded. */
+function settingsOf(code: number, p: P): { named: Map<string, Setting>; folded: Set<Setting> } {
   const named = new Map<string, Setting>();
+  const folded = new Set<Setting>();
   for (const section of sectionsFor(code)) {
     for (const setting of section.settings) {
       if (setting.when && !setting.when(p)) continue;
       const name = named.has(setting.label) ? `${section.title} ${setting.label}` : setting.label;
       named.set(name, setting);
+      if (section.folded) folded.add(setting);
     }
   }
-  return named;
+  return { named, folded };
 }
 
 const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9♭♯♮#]+/g, ' ').trim();
@@ -167,22 +169,22 @@ function writeSetting(name: string, s: Setting, value: unknown, p: P, ctx: Conte
         typeof value === 'number'
           ? s.options.find((o) => sameValue(o.value, value))
           : (s.options.find((o) => plain(o.label) === plain(String(value))) ?? s.options.find((o) => plain(o.label).startsWith(plain(String(value)))));
-      return found ? s.set(found.value, p) : fail(`one of ${s.options.map((o) => `"${o.label}"`).join(', ')}`);
+      return found ? choose(s, found.value, p) : fail(`one of ${s.options.map((o) => `"${o.label}"`).join(', ')}`);
     }
     case 'toggle': {
       const on = value === true || value === 'true' || value === 'on' || value === 1;
       const off = value === false || value === 'false' || value === 'off' || value === 0;
-      return on || off ? s.set(on, p) : fail('true or false');
-    }
-    case 'colour': {
-      const colour = parseColour(String(value));
-      return colour ? s.set(colour, p) : fail('a colour as "#rrggbb"');
+      return on || off ? choose(s, on, p) : fail('true or false');
     }
     case 'text':
       return s.parse(String(value), p, ctx) ?? fail(`readable (e.g. ${s.placeholder ?? 'a value'})`);
+    case 'colour': {
+      const hex = String(value).toLowerCase();
+      return /^#[0-9a-f]{6}$/.test(hex) ? s.set(hex, p) : fail('a colour such as "#cc0000"');
+    }
     case 'pair': {
       const pair = Array.isArray(value) ? value.map(Number) : [];
-      return pair.length === 2 && pair.every(Number.isFinite) ? [...s.fields[0].set(pair[0]!, p), ...s.fields[1].set(pair[1]!, p)] : fail('two numbers');
+      return pair.length === 2 && pair.every(Number.isFinite) ? setPair(s, [pair[0]!, pair[1]!], p) : fail('two numbers');
     }
   }
 }
@@ -291,11 +293,12 @@ export function createMcpServer(host: McpHost) {
     const code = info.code;
     const characters = info.text ?? null;
     info.free();
-    const p: P = (n) => params[n - 1] ?? 0;
+    const p = reader(params);
     const ctx = host.context(index);
     const settings: Record<string, unknown> = {};
-    for (const [name, setting] of settingsOf(code, p)) {
-      if (name === 'Staff' || name === 'Position') continue;
+    const { named, folded } = settingsOf(code, p);
+    for (const [name, setting] of named) {
+      if (name === 'Staff' || name === 'Position' || (folded.has(setting) && !isSet(setting, p, ctx))) continue;
       settings[name] = readSetting(setting, p, ctx);
     }
     const base = { id: ids[index]!, code, kind: host.nameOf(code), staff: p(2), p3: Math.round(p(3) * 100) / 100, p4: p(4) };
@@ -363,8 +366,8 @@ export function createMcpServer(host: McpHost) {
     const params = Array.from(info.params);
     const code = info.code;
     info.free();
-    const p: P = (n) => params[n - 1] ?? 0;
-    const named = settingsOf(code, p);
+    const p = reader(params);
+    const { named } = settingsOf(code, p);
     const changed = new Map<number, number>();
     for (const [name, value] of wanted) {
       const key = [...named.keys()].find((k) => plain(k) === plain(name));
@@ -476,7 +479,7 @@ export function createMcpServer(host: McpHost) {
     {
       name: 'get_items',
       title: 'Read items',
-      description: 'Everything about items by id: all parameters P1 … Pn with what the SCORE help calls each, the side panel\'s settings by name with their values (Pitch, Value, Stem, Accidental, Type …), and a text\'s characters.',
+      description: 'Everything about items by id: all parameters P1 … Pn with what the SCORE help calls each, the side panel\'s settings by name with their values (Pitch, Value, Stem, Accidental, Type …; those seldom needed only where they are not at their default, describe_kind lists them all), and a text\'s characters.',
       inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'number' } } }, required: ['ids'] },
       annotations: { readOnlyHint: true },
       run(args) {
@@ -540,8 +543,9 @@ export function createMcpServer(host: McpHost) {
         const wanted = Object.entries((args.settings ?? {}) as Record<string, unknown>);
         if (wanted.length === 0) throw new Error('settings is empty');
         const edits: [number, [number, number][]][] = indices.map((index) => [index, settingChanges(score, index, wanted)]);
-        return change(`Set ${wanted.map(([n]) => n).join(', ')}`, (editor) => {
-          editor.setParamsOf(edits);
+        const what = wanted.map(([n]) => n).join(', ');
+        return change(`Set ${what}`, (editor) => {
+          editor.setParamsOf(edits, what);
           editor.select(indices);
         });
       },
@@ -573,7 +577,7 @@ export function createMcpServer(host: McpHost) {
           return [index!, set];
         });
         return change('Set parameters', (editor) => {
-          editor.setParamsOf(edits);
+          editor.setParamsOf(edits, 'parameters');
           editor.select(edits.map(([index]) => index));
         });
       },

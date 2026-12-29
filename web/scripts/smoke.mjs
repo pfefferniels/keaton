@@ -109,12 +109,21 @@ try {
   // Staves of other than five lines, and what crosses them. F with "1 line" puts a staff of one
   // line where it is clicked (P7 301); a barline dragged from a five-line staff below up to it ends
   // on the lines they have (P10, P11), as its preview shows.
-  const all = (...ns) => Promise.all(ns.map((n) => page.inputValue(`#all-p${n}`)));
+  // The primary selected item's parameters, which the panel shows only as settings, through the MCP server's test hook.
+  const paramsOn = (on, ...ns) =>
+    on.evaluate(async (ns) => {
+      const call = async (name, args) =>
+        JSON.parse((await window.keaton.mcp({ jsonrpc: '2.0', id: 0, method: 'tools/call', params: { name, arguments: args } })).result.content[0].text);
+      const { selection } = await call('get_document', {});
+      const [item] = await call('get_items', { ids: selection.slice(-1) });
+      return ns.map((n) => item.params[n - 1] ?? 0);
+    }, ns);
+  const params = (...ns) => paramsOn(page, ...ns);
   await page.focus('#viewport');
   await page.keyboard.press('f');
   await page.click('[data-option="lines:301"]');
   await page.mouse.click(blank.x, blank.y);
-  assert.deepEqual(await all(7), ['301']);
+  assert.deepEqual(await params(7), [301]);
   await page.click('[data-option="lines:0"]');
   await page.mouse.click(blank.x, blank.y + 150);
   assert.equal(await page.getAttribute('#app', 'data-items'), '2');
@@ -124,7 +133,7 @@ try {
   await page.mouse.move(blank.x - 100, blank.y, { steps: 5 });
   await page.mouse.up();
   assert.match(await page.textContent('#item h2'), /^Item \d+ · Barline/);
-  assert.deepEqual(await all(10, 11), ['3', '7']);
+  assert.deepEqual(await params(10, 11), [3, 7]);
   // A line dragged straight down is a vertical one, where it was pressed, from the lower level to the higher.
   await page.keyboard.press('l');
   await page.mouse.move(blank.x + 100, blank.y + 20);
@@ -132,7 +141,7 @@ try {
   await page.mouse.move(blank.x + 100, blank.y + 120, { steps: 5 });
   await page.mouse.up();
   assert.match(await page.textContent('#item h2'), /^Item \d+ · Line/);
-  const upright = (await all(3, 4, 5, 6)).map(Number);
+  const upright = await params(3, 4, 5, 6);
   assert.ok(upright[3] === upright[0] && upright[2] > upright[1], `a vertical line: P3 P4 P5 P6 ${upright}`);
   // A symbol of the music font comes at the size it has in music, a quarter of its library size.
   await page.keyboard.press('y');
@@ -141,7 +150,7 @@ try {
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => /sharp/.test(document.querySelector('[data-option="symbol"]')?.textContent ?? ''));
   await page.mouse.click(blank.x + 200, blank.y + 150);
-  assert.deepEqual(await all(5, 6), ['7', '0.25']);
+  assert.deepEqual(await params(5, 6), [7, 0.25]);
   // After a value typed into a field of the panel and Escape, ⌘C copies the item, not the field's text.
   await page.click('#p6');
   await page.keyboard.press('Control+a');
@@ -219,12 +228,12 @@ try {
   assert.equal(await page.getAttribute('#app', 'data-items'), '345');
   assert.equal(await page.textContent('#item h2'), 'Item 344 · Note');
   assert.match(await page.getAttribute('#undo', 'title'), /^Undo Insert note /);
-  assert.deepEqual(await Promise.all([2, 7].map((n) => page.inputValue(`#all-p${n}`))), ['1', '0.5']);
-  const firstLevel = Number(await page.inputValue('#all-p4'));
+  assert.deepEqual(await params(2, 7), [1, 0.5]);
+  const [firstLevel] = await params(4);
   // Staff lines lie about 33 px apart at 400 %.
   await page.mouse.click(noteAt.x + 40, noteAt.y - 33);
   assert.equal(await page.textContent('#item h2'), 'Item 345 · Note');
-  assert.equal(Number(await page.inputValue('#all-p4')), firstLevel + 2);
+  assert.deepEqual(await params(4), [firstLevel + 2]);
   // S draws a slur from where the button goes down to where it comes up.
   await page.keyboard.press('s');
   await page.mouse.move(noteAt.x, noteAt.y - 60);
@@ -233,7 +242,7 @@ try {
   assert.match(await page.getAttribute('#stage', 'data-preview'), /^Slur, curving up · staff 1$/);
   await page.mouse.up();
   assert.equal(await page.textContent('#item h2'), 'Item 346 · Slur, tie, ending');
-  const [slurP3, slurP6] = await Promise.all([3, 6].map(async (n) => Number(await page.inputValue(`#all-p${n}`))));
+  const [slurP3, slurP6] = await params(3, 6);
   assert.ok(slurP6 - slurP3 > 5 && slurP6 - slurP3 < 9, `the slur spans the drag: P3 ${slurP3}, P6 ${slurP6}`);
   // Esc goes back to selecting, the new item still selected; each insertion undoes on its own.
   await page.keyboard.press('Escape');
@@ -252,7 +261,7 @@ try {
     assert.equal(await page.getAttribute('#stage', 'data-preview'), 'Beam (1) · staff 1');
     await page.mouse.up();
     assert.equal(await page.textContent('#item h2'), 'Item 344 · Beam');
-    const [p3, p4, p5, p6, p7] = await Promise.all([3, 4, 5, 6, 7].map(async (n) => Number(await page.inputValue(`#all-p${n}`))));
+    const [p3, p4, p5, p6, p7] = await params(3, 4, 5, 6, 7);
     await page.click('#undo');
     return { p3, p4, p5, p6, p7 };
   };
@@ -272,7 +281,7 @@ try {
   await page.click('[data-option="clef:1"]');
   await page.mouse.click(noteAt.x, noteAt.y);
   assert.equal(await page.textContent('#item h2'), 'Item 344 · Clef');
-  assert.deepEqual(await Promise.all([4, 5].map((n) => page.inputValue(`#all-p${n}`))), ['100', '1']);
+  assert.deepEqual(await params(4, 5), [100, 1]);
   await page.keyboard.press('v');
   assert.equal(await page.getAttribute('#viewport', 'data-tool'), '');
   await page.click('#undo');
@@ -292,22 +301,42 @@ try {
 
   // The panel's settings read and write a note's packed parameters: item 4 is
   // a beamed sixteenth G2 (P4 3), stem up (P5 10), after a bass clef.
-  const params = (...ns) => Promise.all(ns.map(async (n) => (await page.inputValue(`#all-p${n}`)) || '0'));
   await pick(4);
   assert.equal(await page.inputValue('#f-pitch'), 'G2');
   await page.fill('#f-pitch', 'F#3');
   await page.press('#f-pitch', 'Enter');
   assert.equal(await page.inputValue('#f-pitch'), 'F♯3');
-  assert.deepEqual(await params(4, 5), ['9', '12']);
-  assert.match(await page.getAttribute('#undo', 'title'), /^Undo Set P4, P5 /);
+  assert.deepEqual(await params(4, 5), [9, 12]);
+  assert.match(await page.getAttribute('#undo', 'title'), /^Undo Set Pitch /);
   await page.click('#f-stem-2');
-  assert.deepEqual(await params(5), ['22']);
+  assert.deepEqual(await params(5), [22]);
   await page.selectOption('#f-value', { label: 'Eighth' });
-  assert.deepEqual(await params(6, 7, 9), ['0', '0.5', '0']);
+  assert.deepEqual(await params(6, 7, 9), [0, 0.5, 0]);
   await page.click('#f-dots-1');
-  assert.deepEqual(await params(7, 9), ['0.75', '10']);
+  assert.deepEqual(await params(7, 9), [0.75, 10]);
   for (let i = 0; i < 4; i++) await page.click('#undo');
-  assert.deepEqual(await params(4, 5, 7), ['3', '10', '0.25']);
+  assert.deepEqual(await params(4, 5, 7), [3, 10, 0.25]);
+  // The panel names every parameter; what is seldom needed is in groups that unfold, a dot marking one in use.
+  assert.doesNotMatch(await page.textContent('#item'), /\bP\d/);
+  const colours = page.locator('#item details', { has: page.locator('h3', { hasText: /^Colour and opacity$/ }) });
+  assert.equal(await colours.evaluate((details) => details.open), false);
+  assert.equal(await colours.locator('h3.changed').count(), 0);
+  await colours.locator('summary').click();
+  await page.fill('#f-colour', '#ff0000');
+  assert.deepEqual(await params(26), [990000]);
+  assert.equal(await colours.evaluate((details) => details.open), true);
+  assert.equal(await colours.locator('h3.changed').count(), 1);
+  await colours.locator('summary').click();
+  await page.click('#undo');
+  // A library symbol as the note head, chosen from the grid.
+  await page.selectOption('#f-head', { label: 'Library symbol' });
+  assert.deepEqual(await params(6), [89]);
+  await page.click('.with-button button');
+  await page.click('#symbol-grid .symbol-cell[data-number="50"]');
+  // The dialog hands its choice over a moment after the click, once it has closed.
+  await page.waitForFunction(() => document.getElementById('f-head-symbol')?.value === '50');
+  assert.deepEqual(await params(5, 6), [10, 50]);
+  for (let i = 0; i < 2; i++) await page.click('#undo');
 
   // Several selected items are edited together: shared settings show what they agree on, "Mixed"
   // where they differ, and a change goes to every one as one undo step; ↑/↓ step each on its own.
@@ -321,7 +350,7 @@ try {
   assert.equal(await page.inputValue('#f-pitch'), '');
   assert.equal(await page.getAttribute('#f-pitch', 'placeholder'), 'Mixed');
   await page.selectOption('#f-value', { label: 'Eighth' });
-  assert.equal(await page.inputValue('#all-p7'), '0.5');
+  assert.deepEqual(await params(7), [0.5]);
   assert.match(await page.getAttribute('#undo', 'title'), /^Undo Set .* of 2 items /);
   await page.click('#undo');
   const before = await params(4);
@@ -343,7 +372,7 @@ try {
   await pick(4);
   await menu('edit', 'FLI');
   assert.match(await page.getAttribute('#undo', 'title'), /^Undo FLI /);
-  assert.equal(await page.inputValue('#all-p5'), '20');
+  assert.deepEqual(await params(5), [20]);
   await page.keyboard.press('Control+z');
   await pick(2);
 
@@ -423,42 +452,49 @@ try {
   assert.match(svg, /@font-face \{ font-family: "WS Termes"; font-style: normal; [^}]*src: url\(data:font\/woff2;base64,/);
   assert.doesNotMatch(svg, /font-family: "WS Heros Cn"/);
 
-  // Color and opacity: P26 and the decimals of P25 of most items, P16 and P15 of a text (with
+  // Colour and opacity: P26 and the decimals of P25 of most items, P16 and P15 of a text (with
   // P14 = -1); the page, its SVG and undo follow, and black and opaque leaves the item as it was.
-  const looks = (...ns) => Promise.all(ns.map(async (n) => Number(await page.inputValue(`#all-p${n}`))));
+  const look = page.locator('#item details', { has: page.locator('h3', { hasText: /^Colour and opacity$/ }) });
   const setLook = async (colour, opacity) => {
-    await page.fill('#f-colour-hex', colour);
-    await page.press('#f-colour-hex', 'Enter');
+    await page.fill('#f-colour', colour);
     await page.fill('#f-opacity-slider', String(opacity));
     assert.deepEqual([await page.inputValue('#f-colour'), await page.inputValue('#f-opacity')], [colour, String(opacity)]);
   };
-  /** Whether the page has a pixel of just this colour. */
+  /** Waits until the page, painted on the next frame, has a pixel of just this colour. */
   const painted = (rgb) =>
-    page.evaluate((rgb) => {
+    page.waitForFunction((rgb) => {
       const canvas = document.getElementById('canvas');
       const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
       for (let i = 0; i < data.length; i += 4) if (rgb.every((c, at) => Math.abs(data[i + at] - c) <= 1)) return true;
       return false;
-    }, rgb);
+    }, rgb, { timeout: 5000 });
+  await page.evaluate(() => window.keaton.select([4]));
+  await look.locator('summary').click();
   for (const [item, ...numbers] of [[4, 25, 26], [24, 15, 16]]) {
     await page.evaluate((i) => window.keaton.select([i]), item);
     await setLook('#cc0000', 40);
-    assert.deepEqual(await looks(...numbers), [0.4, 800000]);
-    if (item === 24) assert.deepEqual(await looks(14), [-1]);
+    assert.deepEqual(await params(...numbers), [0.4, 800000]);
+    if (item === 24) assert.deepEqual(await params(14), [-1]);
+    // The layer number and the opacity share a parameter and leave each other alone.
+    await page.fill('#f-layer', '2');
+    await page.press('#f-layer', 'Enter');
+    assert.deepEqual([...(await params(...numbers)), await page.inputValue('#f-opacity')], [2.4, 800000, '40']);
+    await page.click('#undo');
     // #cc0000 at 40 % on white, which shows while the slider has the keyboard.
-    await page.waitForFunction(() => document.activeElement.id === 'f-opacity-slider');
-    assert.ok(await painted([235, 153, 153]), `item ${item} is painted translucent`);
+    await page.focus('#f-opacity-slider');
+    await painted([235, 153, 153]);
     const [file] = await Promise.all([page.waitForEvent('download'), menu('file', 'export-svg')]);
     const group = /<g opacity="0.4">[^]*?<\/g>/.exec(fs.readFileSync(await file.path(), 'utf8'))?.[0] ?? '';
     assert.ok(group.includes('#cc0000') && group.includes(`data-item="${item}"`));
-    // Undo from the slider takes back the opacity, then the colour.
+    // Undo from the slider takes back the opacity.
     await page.focus('#f-opacity-slider');
     await page.keyboard.press('Control+z');
-    assert.deepEqual(await looks(...numbers), [0, 800000]);
+    assert.deepEqual(await params(...numbers), [0, 800000]);
     await setLook('#000000', 100);
-    assert.deepEqual(await looks(...numbers), [0, 0]);
-    if (item === 24) assert.deepEqual(await looks(14), [0]);
+    assert.deepEqual(await params(...numbers), [0, 0]);
+    if (item === 24) assert.deepEqual(await params(14), [0]);
   }
+  await look.locator('summary').click();
   await page.evaluate(() => (window.print = () => (document.body.dataset.printed = 'yes')));
   await menu('file', 'print');
   await page.waitForSelector('body[data-printed="yes"]', { state: 'attached' });
@@ -573,7 +609,7 @@ try {
   await page.mouse.down();
   await page.mouse.move(curve.x, curve.y - 30, { steps: 6 });
   await page.mouse.up();
-  assert.match(await page.textContent('#message'), /^Curve · Item 38 /);
+  assert.match(await page.textContent('#message'), /^Curve · Item 38 [^\d]+$/);
   assert.ok(Number(await page.inputValue('#p7')) > 5, 'the curve rose');
   assert.match(await page.getAttribute('#undo', 'title'), /^Undo Curve /);
   await page.click('#undo');
@@ -633,7 +669,6 @@ try {
   assert.deepEqual([sharp.settings.Pitch, sharp.settings.Value, sharp.settings.Dots], ['F♯5', 'Eighth', '1']);
   assert.equal((await tool('insert_items', { items: [{ word: 'MF', staff: 8, position: 150, level: -4 }] })).data.ids.length, 1);
   assert.ok((await tool('set_settings', { ids: [melody.id], settings: { Colour: 'red' } })).result.isError);
-  assert.ok((await tool('set_settings', { ids: [melody.id], settings: { Color: 'red' } })).result.isError);
   assert.equal(await page.getAttribute('#app', 'data-items'), '347');
   const image = (await mcp('tools/call', { name: 'render_page', arguments: { staves: [7, 8] } })).content[0];
   assert.equal(image.mimeType, 'image/png');
@@ -798,7 +833,7 @@ try {
   assert.ok(await mobile.isHidden('#panel'));
   assert.ok(await mobile.isVisible('#help'));
   assert.ok(await mobile.isVisible('#palette'));
-  assert.match(await mobile.textContent('#message'), /^Item 2 Staff/);
+  assert.match(await mobile.textContent('#message'), /^Item 2 Staff$/);
 
   // A tap selects; taps down the centre column find the staff, as the clicks above did.
   const middle = await mobile.evaluate(() => {
@@ -815,9 +850,11 @@ try {
 
   // A finger dragged from the selected staff moves it; undo puts it back.
   await swipe(staffAt, [staffAt[0] + 60, staffAt[1]]);
-  assert.match(await mobile.textContent('#message'), /^Drag · Item 2 Staff: 8 1 [1-9]/);
+  assert.match(await mobile.textContent('#message'), /^Drag · Item 2 Staff$/);
+  assert.ok((await paramsOn(mobile, 3))[0] >= 1, 'the finger moved the staff');
   await mobile.locator('#undo').tap();
-  assert.match(await mobile.textContent('#message'), /^Undo Drag · Item 2 Staff: 8 1 0 /);
+  assert.match(await mobile.textContent('#message'), /^Undo Drag · Item 2 Staff$/);
+  assert.deepEqual(await paramsOn(mobile, 3), [0]);
 
   // Elsewhere it pans, and the selection stays; two fingers pinch the zoom.
   const top = await scrolled();

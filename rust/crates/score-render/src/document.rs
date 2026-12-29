@@ -41,6 +41,9 @@ const P15_SHIFTED_CODES: [i32; 8] = [3, 7, 9, 10, 12, 14, 17, 18];
 /// Codes whose P4 keeps other information in its hundreds.
 const P4_MOD_100_CODES: [i32; 4] = [1, 2, 3, 6];
 
+/// Above four blanks read as a number, which may pad a file name.
+const BLANK: f32 = 1e-6;
+
 /// One item and its index in the file.
 #[derive(Debug, Clone, Copy)]
 pub struct ItemRef<'a> {
@@ -75,11 +78,13 @@ impl ItemRef<'_> {
     }
 
     /// The item's opacity, over 0 to 1, from its layer number (see
-    /// [`colour::opacity`]): P25, or P15 of a text item with P14 = -1. User
-    /// symbols and EPS pictures have a file name there and are opaque.
+    /// [`colour::opacity`]): P25, or P15 of a text item with P14 = -1. EPS
+    /// pictures, and user symbols whose file name reaches P24, have
+    /// characters there and are opaque.
     pub fn opacity(&self) -> f32 {
         match self.code() {
-            codes::USER_SYMBOL | codes::EPS => 1.0,
+            codes::EPS => 1.0,
+            codes::USER_SYMBOL if self.p(24).abs() >= BLANK => 1.0,
             codes::TEXT if self.p(14) != -1.0 => 1.0,
             codes::TEXT => colour::opacity(self.p(15)),
             _ => colour::opacity(self.p(25)),

@@ -1,11 +1,11 @@
-// The side panel: the selection, with buttons for what can be done to it,
-// its settings (item-fields.ts) and all its parameters. Several selected
-// items are edited together: a setting shows their value where they agree
+// The side panel: the selection, with buttons for what can be done to it and
+// its settings (item-fields.ts), those seldom needed in groups to unfold.
+// Several selected items are edited together: a setting shows their value where they agree
 // and "Mixed" where they do not, and a change sets it in every one of them
 // as one undo step.
 import { fillFontMenu } from './text-dialog';
-import { parseColour, sameValue, sharedSections } from './item-fields';
-import type { Change, ChoiceSetting, ColourSetting, Context, NumberSetting, P, PairSetting, Setting } from './item-fields';
+import { choose, formatParam, isSet, reader, sameValue, sharedSections } from './item-fields';
+import type { Change, ChoiceSetting, ColourSetting, Context, NumberSetting, P, PairSetting, Section, Setting } from './item-fields';
 
 export interface ItemSummary {
   index: number;
@@ -17,8 +17,6 @@ export interface ItemSummary {
 
 export interface ItemDetails extends ItemSummary {
   params: Float32Array;
-  /** What parameters P1, P2, … mean, from the WinScore help; null where it says nothing. */
-  paramNames: (string | null)[];
   /** What its settings read from the rest of the score. */
   context: Context;
   text: string | null;
@@ -34,19 +32,14 @@ export interface PanelHandlers {
   selectItems(items: number[]): void;
   /** Runs a SCORE command on the selection. */
   run(command: string): void;
-  /** Sets parameters of items, each with changes of its own, as one undo step. */
-  setParams(edits: ItemChanges[]): void;
-  /** Picks a library symbol for code-9 items in the symbol dialog. */
-  pickSymbol(items: number[]): void;
+  /** Sets parameters of items, each with changes of its own, as one undo step named after the setting `what`. */
+  setParams(edits: ItemChanges[], what: string): void;
+  /** Has a library symbol chosen in the symbol dialog, and hands it to `set`. */
+  pickSymbol(set: (symbol: number) => void): void;
   /** Replaces a text item's characters. */
   setText(index: number, text: string): void;
   /** Gives text items one of WinScore's fonts (`_NN`). */
   setFont(items: number[], code: number): void;
-}
-
-/** A float parameter as SCORE shows it: up to seven significant digits. */
-export function formatParam(value: number): string {
-  return String(Number.parseFloat(value.toPrecision(7)));
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -58,15 +51,6 @@ function element<K extends keyof HTMLElementTagNameMap>(
   Object.assign(node, props);
   node.append(...children);
   return node;
-}
-
-/**
- * An item's parameters as SCORE shows them, to seven significant digits, so
- * that what settings derive from them (201.31 less its hundreds) has no
- * single-precision noise; unset ones are 0.
- */
-function reader(params: Float32Array): P {
-  return (n) => Number(formatParam(params[n - 1] ?? 0));
 }
 
 /** A selected item with its parameters as the settings read them. */
@@ -91,10 +75,10 @@ function showMixed(input: HTMLInputElement) {
 }
 
 /**
- * Sends, as one step, what `edit` changes in each item that changes
- * something; false, sending nothing, when it cannot be read for one of them.
+ * Sends, as one step of the setting `what`, what `edit` changes in each item
+ * that changes something; false, sending nothing, when it cannot be read for one of them.
  */
-function apply(members: Member[], edit: (p: P, ctx: Context) => Change[] | null, handlers: PanelHandlers): boolean {
+function apply(what: string, members: Member[], edit: (p: P, ctx: Context) => Change[] | null, handlers: PanelHandlers): boolean {
   const edits: ItemChanges[] = [];
   for (const { item, p } of members) {
     const changes = edit(p, item.context);
@@ -102,7 +86,7 @@ function apply(members: Member[], edit: (p: P, ctx: Context) => Change[] | null,
     const real = changes.filter(([n, v]) => Number.isFinite(v) && Math.fround(v) !== Math.fround(p(n)));
     if (real.length > 0) edits.push([item.index, real]);
   }
-  if (edits.length > 0) handlers.setParams(edits);
+  if (edits.length > 0) handlers.setParams(edits, what);
   return true;
 }
 
@@ -144,17 +128,17 @@ function editField(id: string, shown: string, set: (text: string) => boolean, st
   return input;
 }
 
-/** A typed value goes to every item; ↑/↓ step each from its own. */
-function numberInput(s: NumberSetting, members: Member[], handlers: PanelHandlers): HTMLInputElement {
+/** A typed value goes to every item; ↑/↓ step each from its own. `what` names the setting it is part of. */
+function numberInput(s: NumberSetting, members: Member[], handlers: PanelHandlers, what = s.label): HTMLInputElement {
   const value = common(members.map(({ p }) => s.get(p)), sameNumber);
   const input = editField(
     s.id,
     value === null ? '' : formatParam(value),
     (text) => {
       const parsed = Number.parseFloat(text);
-      return Number.isFinite(parsed) && apply(members, (p) => s.set(parsed, p), handlers);
+      return Number.isFinite(parsed) && apply(what, members, (p) => s.set(parsed, p), handlers);
     },
-    (delta) => apply(members, (p) => s.set(tidy(s.get(p) + delta * s.step), p), handlers),
+    (delta) => apply(what, members, (p) => s.set(tidy(s.get(p) + delta * s.step), p), handlers),
   );
   input.inputMode = 'decimal';
   if (value === null) showMixed(input);
@@ -175,7 +159,7 @@ function choiceControl(s: ChoiceSetting, members: Member[], handlers: PanelHandl
   const chosen = current === null ? -1 : s.options.findIndex((o) => sameValue(o.value, current));
   // What a value that is none of the options reads as, where the items agree on it.
   const other = current === null ? null : common(members.map(({ p }) => s.other?.(p) ?? null));
-  const pick = (i: number) => apply(members, (p) => s.set(s.options[i]!.value, p), handlers);
+  const pick = (i: number) => apply(s.label, members, (p) => choose(s, s.options[i]!.value, p), handlers);
   if (s.buttons) {
     const buttons = s.options.map((o, i) => {
       const button = element('button', { type: 'button', id: `${s.id}-${i}`, textContent: o.label, className: i === chosen ? 'on' : '' });
@@ -215,8 +199,8 @@ function showsColours<E extends HTMLElement>(control: E): E {
 /** Whether such a control has the keyboard. */
 export const showingColours = () => document.activeElement instanceof HTMLElement && 'showsColours' in document.activeElement.dataset;
 
-/** The slider next to a number field; the field follows it, and letting go sets the value. */
-function sliderFor(s: NumberSetting, [min, max]: [number, number], input: HTMLInputElement, members: Member[], handlers: PanelHandlers): HTMLInputElement {
+/** A number's slider and its field, which follows it; letting go sets the value. */
+function sliderControl(s: NumberSetting, [min, max]: [number, number], input: HTMLInputElement, members: Member[], handlers: PanelHandlers): HTMLElement {
   const value = common(members.map(({ p }) => s.get(p)), sameNumber);
   const slider = element('input', { type: 'range', id: `${s.id}-slider`, min: String(min), max: String(max), step: String(s.step) });
   slider.value = String(value ?? max);
@@ -224,26 +208,8 @@ function sliderFor(s: NumberSetting, [min, max]: [number, number], input: HTMLIn
   slider.addEventListener('input', () => {
     input.value = slider.value;
   });
-  slider.addEventListener('change', () => apply(members, (p) => s.set(Number(slider.value), p), handlers));
-  return slider;
-}
-
-/** The system's colour picker, and the colour as text. */
-function colourControl(s: ColourSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
-  const colour = common(members.map(({ p }) => s.get(p)));
-  const set = (to: string) => apply(members, (p) => s.set(to, p), handlers);
-  const picker = element('input', { type: 'color', id: s.id, value: colour ?? '#000000' });
-  const typed = editField(`${s.id}-hex`, colour ?? '', (text) => {
-    const parsed = parseColour(text);
-    return parsed !== null && set(parsed);
-  });
-  typed.setAttribute('aria-label', `${s.label}, #rrggbb`);
-  if (colour === null) showMixed(typed);
-  picker.addEventListener('input', () => {
-    typed.value = picker.value;
-  });
-  picker.addEventListener('change', () => set(picker.value));
-  return element('div', { className: 'with-aid' }, [showsColours(picker), showsColours(typed)]);
+  slider.addEventListener('change', () => apply(s.label, members, (p) => s.set(Number(slider.value), p), handlers));
+  return element('div', { className: 'with-slider' }, [showsColours(slider), showsColours(input)]);
 }
 
 /** The control of one setting, and the element its label points at. */
@@ -251,47 +217,55 @@ function control(s: Exclude<Setting, PairSetting>, members: Member[], handlers: 
   switch (s.kind) {
     case 'number': {
       const input = numberInput(s, members, handlers);
-      if (s.slider) return element('div', { className: 'with-aid' }, [showsColours(sliderFor(s, s.slider, input, members, handlers)), showsColours(input)]);
-      const pick = s.pick === 'symbol' ? [chooseButton(members, handlers)] : [];
+      if (s.slider) return sliderControl(s, s.slider, input, members, handlers);
+      const pick = s.pick === 'symbol' ? [chooseButton(s, members, handlers)] : [];
       const row = pick.length ? [element('div', { className: 'with-button' }, [input, ...pick])] : [input];
       return element('div', { className: 'setting-control' }, [...row, ...note(numberNote(s, members))]);
     }
     case 'choice':
       return choiceControl(s, members, handlers);
-    case 'colour':
-      return colourControl(s, members, handlers);
     case 'toggle': {
       const on = common(members.map(({ p }) => s.get(p)));
       const box = element('input', { type: 'checkbox', id: s.id, checked: on === true, indeterminate: on === null });
-      box.addEventListener('change', () => apply(members, (p) => s.set(box.checked, p), handlers));
+      box.addEventListener('change', () => apply(s.label, members, (p) => choose(s, box.checked, p), handlers));
       return element('div', { className: 'setting-control toggle' }, [box]);
     }
     case 'text': {
       const shown = common(members.map(({ item, p }) => s.show(p, item.context)));
+      const { step } = s;
       const input = editField(
         s.id,
         shown ?? '',
-        (text) => apply(members, (p, ctx) => s.parse(text, p, ctx), handlers),
-        (delta) => apply(members, (p, ctx) => s.step(delta, p, ctx), handlers),
+        (text) => apply(s.label, members, (p, ctx) => s.parse(text, p, ctx), handlers),
+        step && ((delta) => apply(s.label, members, (p, ctx) => step(delta, p, ctx), handlers)),
       );
       if (shown === null) showMixed(input);
       else if (s.placeholder) input.placeholder = s.placeholder;
       const reading = common(members.map(({ item, p }) => s.note?.(p, item.context) ?? null));
       return element('div', { className: 'setting-control' }, [input, ...note(reading)]);
     }
+    case 'colour':
+      return colourControl(s, members, handlers);
   }
 }
 
-function chooseButton(members: Member[], handlers: PanelHandlers): HTMLButtonElement {
+function colourControl(s: ColourSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
+  const shown = common(members.map(({ p }) => s.get(p)));
+  const input = element('input', { type: 'color', id: s.id, value: shown ?? '#000000' });
+  input.addEventListener('change', () => apply(s.label, members, (p) => s.set(input.value, p), handlers));
+  return element('div', { className: 'setting-control' }, [showsColours(input), ...note(shown === null ? 'Mixed' : null)]);
+}
+
+function chooseButton(s: NumberSetting, members: Member[], handlers: PanelHandlers): HTMLButtonElement {
   const button = element('button', { type: 'button', textContent: 'Choose…', title: 'Pick the symbol from the libraries' });
-  button.addEventListener('click', () => handlers.pickSymbol(members.map(({ item }) => item.index)));
+  button.addEventListener('click', () => handlers.pickSymbol((symbol) => apply(s.label, members, (p) => s.set(symbol, p), handlers)));
   return button;
 }
 
 function pairControl(s: PairSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
   const halves = s.fields.map((f) =>
     element('div', { className: 'pair-half' }, [
-      numberInput(f, members, handlers),
+      numberInput(f, members, handlers, s.label),
       element('label', { htmlFor: f.id, className: 'setting-note' }, [[f.label, numberNote(f, members)].filter(Boolean).join(' · ')]),
     ]),
   );
@@ -317,79 +291,51 @@ function settingRow(s: Setting, members: Member[], of: number, handlers: PanelHa
   return [label, body];
 }
 
-/** The settings the selected items share, each for the items it fits. */
-function sections(members: Member[], handlers: PanelHandlers): HTMLElement[] {
-  const codes = [...new Set(members.map(({ item }) => item.code))];
-  return sharedSections(codes).flatMap((section) => {
-    const rows = section.settings.flatMap((s) => {
-      const fit = members.filter(({ p }) => s.when?.(p) ?? true);
-      return fit.length > 0 ? settingRow(s, fit, members.length, handlers) : [];
-    });
-    if (rows.length === 0) return [];
-    return [element('section', { className: 'settings' }, [element('h3', {}, [section.title]), element('div', { className: 'settings-grid' }, rows)])];
-  });
-}
+const UNFOLDED_KEY = 'keaton.unfolded';
 
-const ALL_PARAMS_KEY = 'keaton.allParams';
-
-function allParamsOpen(): boolean {
+/** The titles of the groups left unfolded, for every item that has them. */
+function unfoldedTitles(): Set<string> {
   try {
-    return localStorage.getItem(ALL_PARAMS_KEY) === 'open';
+    return new Set(JSON.parse(localStorage.getItem(UNFOLDED_KEY) ?? '[]') as string[]);
   } catch {
-    return false;
+    return new Set();
   }
 }
 
-function rememberAllParams(open: boolean) {
+function rememberUnfolded(title: string, open: boolean) {
+  const titles = unfoldedTitles();
+  if (open) titles.add(title);
+  else titles.delete(title);
   try {
-    localStorage.setItem(ALL_PARAMS_KEY, open ? 'open' : 'closed');
+    localStorage.setItem(UNFOLDED_KEY, JSON.stringify([...titles]));
   } catch {
     // The setting is a convenience; without storage it is not kept.
   }
 }
 
-/** Highest parameter number an edit may set; the engine ignores `46 v` and above. */
-const MAX_PARAM = 45;
-
-/**
- * Every parameter P1…Pn as SCORE stores it, with the help's label, and those
- * the help describes but the item does not store; below them any other
- * parameter by number. For several items, a value set here goes to each, and
- * a label shows where their kinds agree on it.
- */
-function allParams(members: Member[], handlers: PanelHandlers): HTMLDetailsElement {
-  const count = Math.max(...members.map(({ item }) => Math.max(item.params.length, item.paramNames.length)));
-  const rows = Array.from({ length: count }, (_, i) => {
-    const n = i + 1;
-    const stored = members.some(({ item }) => n <= item.params.length);
-    const value = common(members.map(({ p }) => p(n)));
-    const input = editField(`all-p${n}`, stored && value !== null ? formatParam(value) : '', (text) => {
-      const parsed = Number.parseFloat(text);
-      return Number.isFinite(parsed) && apply(members, () => [[n, parsed]], handlers);
-    });
-    input.inputMode = 'decimal';
-    if (!stored) input.placeholder = '0';
-    else if (value === null) showMixed(input);
-    const name = common(members.map(({ item }) => item.paramNames[i] ?? null));
-    const cell = element('div', { className: 'param' }, [input, ...(name ? [element('span', { className: 'param-name' }, [name])] : [])]);
-    return [element('label', { htmlFor: input.id }, [`P${n}`]), cell];
-  });
-  const number = element('input', { type: 'number', min: '1', max: String(MAX_PARAM), step: '1', placeholder: 'P', id: 'all-other-n' });
-  const value = element('input', { type: 'text', inputMode: 'decimal', placeholder: 'value', id: 'all-other-v' });
-  const set = element('button', { type: 'button' }, ['Set']);
-  set.addEventListener('click', () => {
-    const n = Number.parseInt(number.value, 10);
-    const v = Number.parseFloat(value.value);
-    if (n >= 1 && n <= MAX_PARAM && Number.isFinite(v)) apply(members, () => [[n, v]], handlers);
-  });
-  const other = element('div', { className: 'add-param', title: 'Any other parameter, by number' }, [number, value, set]);
-  const details = element('details', { className: 'all-params', open: allParamsOpen() }, [
-    element('summary', {}, ['All parameters']),
-    element('div', { className: 'params' }, rows.flat()),
-    other,
-  ]);
-  details.addEventListener('toggle', () => rememberAllParams(details.open));
+/** A group under its title; a folded one marks its title when something in it is `changed`. */
+function group(section: Section, changed: boolean, rows: HTMLElement[]): HTMLElement {
+  const grid = element('div', { className: 'settings-grid' }, rows);
+  if (!section.folded) return element('section', { className: 'settings' }, [element('h3', {}, [section.title]), grid]);
+  const summary = element('summary', { title: changed ? 'Something here is not at its default' : '' }, [element('h3', { className: changed ? 'changed' : '' }, [section.title])]);
+  const details = element('details', { className: 'settings', open: unfoldedTitles().has(section.title) }, [summary, grid]);
+  // On the click (or key) rather than the later `toggle` event: a change right after it draws the panel anew.
+  summary.addEventListener('click', () => rememberUnfolded(section.title, !details.open));
   return details;
+}
+
+/** The settings the selected items share, each for the items it fits. */
+function sections(members: Member[], handlers: PanelHandlers): HTMLElement[] {
+  const codes = [...new Set(members.map(({ item }) => item.code))];
+  return sharedSections(codes).flatMap((section) => {
+    let changed = false;
+    const rows = section.settings.flatMap((s) => {
+      const fit = members.filter(({ p }) => s.when?.(p) ?? true);
+      changed ||= section.folded === true && fit.some(({ item, p }) => isSet(s, p, item.context));
+      return fit.length > 0 ? settingRow(s, fit, members.length, handlers) : [];
+    });
+    return rows.length > 0 ? [group(section, changed, rows)] : [];
+  });
 }
 
 /** WinScore's font menu, for text items. */
@@ -404,7 +350,7 @@ function fontMenu(items: number[], handlers: PanelHandlers): HTMLSelectElement {
 
 /** The characters of a text item, editable, and a font menu for it. */
 function textEditor(item: ItemDetails, text: string, handlers: PanelHandlers): HTMLElement {
-  const input = element('input', { type: 'text', value: text, id: 'item-text', spellcheck: false, title: 'Text (P12 characters); Enter sets it' });
+  const input = element('input', { type: 'text', value: text, id: 'item-text', spellcheck: false, title: 'The text; Enter sets it' });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && input.value !== text) handlers.setText(item.index, input.value);
     if (e.key === 'Escape') input.value = text;
@@ -508,7 +454,7 @@ export function renderSelection(section: HTMLElement, items: ItemDetails[], hand
   const head = item
     ? [element('header', { className: 'item-head' }, [element('h2', {}, [`Item ${item.index} · ${item.name}`]), step])]
     : selectionHead(members, step, handlers);
-  section.replaceChildren(...head, actions(handlers), ...notes, ...sections(members, handlers), allParams(members, handlers));
+  section.replaceChildren(...head, actions(handlers), ...notes, ...sections(members, handlers));
 }
 
 /**

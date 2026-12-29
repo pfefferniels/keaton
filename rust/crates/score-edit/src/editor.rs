@@ -252,22 +252,21 @@ impl Editor {
 
     /// Sets parameter `n` (1-based) of any item, selected or not.
     pub fn set_param(&mut self, id: ItemId, n: usize, value: f32) -> Result<Change, EditError> {
-        self.set_params(id, &[(n, value)])
+        self.set_params(id, &[(n, value)], "parameter")
     }
 
-    /// Sets several parameters of item `id` as one undo step, named after
-    /// them ("Set P6, P7, P9"), in the order given.
-    pub fn set_params(&mut self, id: ItemId, values: &[(usize, f32)]) -> Result<Change, EditError> {
-        self.set_params_of(&[(id, values.to_vec())])
+    /// Sets several parameters of item `id`, in the order given, as one undo
+    /// step named after `what` they are ("Set Pitch").
+    pub fn set_params(&mut self, id: ItemId, values: &[(usize, f32)], what: &str) -> Result<Change, EditError> {
+        self.set_params_of(&[(id, values.to_vec())], what)
     }
 
     /// Sets parameters of several items, each with values of its own, as one
     /// undo step: a setting changed for a whole selection. Each item comes
-    /// once. The step is named after the parameters in the order they first
-    /// come, and how many items there are when more than one ("Set P7, P9
-    /// of 12 items"). On an error nothing changes.
-    pub fn set_params_of(&mut self, edits: &[(ItemId, Vec<(usize, f32)>)]) -> Result<Change, EditError> {
-        let mut numbers: Vec<usize> = Vec::new();
+    /// once. The step is named after `what` the parameters are, and how many
+    /// items there are when more than one ("Set Value of 12 items"). On an
+    /// error nothing changes.
+    pub fn set_params_of(&mut self, edits: &[(ItemId, Vec<(usize, f32)>)], what: &str) -> Result<Change, EditError> {
         let mut stored = Vec::with_capacity(edits.len());
         for (id, values) in edits {
             if let Some(&(n, _)) = values.iter().find(|(n, _)| !(1..=MAX_PARAM).contains(n)) {
@@ -277,16 +276,10 @@ impl Editor {
             let mut draft = Draft::of(item);
             values.iter().for_each(|&(n, value)| draft.set(n, value));
             stored.push((*id, draft.to_item()));
-            for &(n, _) in values {
-                if !numbers.contains(&n) {
-                    numbers.push(n);
-                }
-            }
         }
-        let names: Vec<String> = numbers.iter().map(|n| format!("P{n}")).collect();
         let label = match edits.len() {
-            1 => format!("Set {}", names.join(", ")),
-            count => format!("Set {} of {count} items", names.join(", ")),
+            1 => format!("Set {what}"),
+            count => format!("Set {what} of {count} items"),
         };
         self.act(&label, |run| {
             for (id, item) in stored {

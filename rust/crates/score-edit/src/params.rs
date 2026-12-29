@@ -13,8 +13,12 @@ const TEXT_COLOUR_FLAG: usize = 14;
 const TEXT_LAYER: usize = 15;
 const TEXT_COLOUR: usize = 16;
 const COLOUR: usize = 26;
-/// User symbols and EPS pictures keep a file name where others have their colour.
-const NAMED_FILE_CODES: [i32; 2] = [11, 15];
+const USER_SYMBOL_CODE: i32 = 11;
+const PICTURE_CODE: i32 = 15;
+/// The last parameter before layer and colour that a file name may reach.
+const NAME_END: usize = 24;
+/// Above four blanks read as a number, which may pad a file name.
+const BLANK: f32 = 1e-6;
 
 /// Highest parameter number an edit may set; the engine ignores `46 v` and above.
 pub const MAX_PARAM: usize = 45;
@@ -76,8 +80,8 @@ impl Draft {
     }
 
     /// Sets the colour or grey: P26, or P16 of a text item, whose P14 = -1 says
-    /// that it has one (its characters begin where P17 would be). Items that
-    /// keep a file name there stay as they are.
+    /// that it has one (its characters begin where P17 would be). Pictures, and
+    /// user symbols whose file name reaches that far, stay as they are.
     pub fn set_colour(&mut self, value: f32) {
         match self.code() {
             TEXT_CODE => {
@@ -87,7 +91,13 @@ impl Draft {
                 self.set(TEXT_LAYER, layer);
                 self.set(TEXT_COLOUR, value);
             }
-            code if NAMED_FILE_CODES.contains(&code) => {}
+            PICTURE_CODE => {}
+            USER_SYMBOL_CODE if self.get(NAME_END).abs() >= BLANK => {}
+            USER_SYMBOL_CODE => {
+                // A name padded with blanks ends before them, or it would run on into the colour.
+                self.set(NAME_END, 0.0);
+                self.set(COLOUR, value);
+            }
             _ => self.set(COLOUR, value),
         }
     }
@@ -224,6 +234,15 @@ mod tests {
         let mut picture = Draft::new(&[15.0, 1.0, 20.0]);
         picture.set_colour(990000.0);
         assert_eq!(picture.len(), 3);
+        let blank = f32::from_le_bytes(*b"    ");
+        let named = |last: f32| {
+            let mut symbol = Draft::new(&[11.0, 1.0, 20.0]);
+            (14..=45).for_each(|n| symbol.set(n, if n == 24 { last } else { blank }));
+            symbol.set_colour(990000.0);
+            (symbol.get(24), symbol.get(26))
+        };
+        assert_eq!(named(blank), (0.0, 990000.0));
+        assert_eq!(named(f32::from_le_bytes(*b"NAME")), (f32::from_le_bytes(*b"NAME"), blank));
         let mut note = Draft::new(&[1.0, 1.0, 20.0]);
         note.set_colour(0.5);
         assert_eq!(note.get(26), 0.5);
