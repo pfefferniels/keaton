@@ -288,7 +288,8 @@ function group(section: Section, changed: boolean, rows: HTMLElement[]): HTMLEle
   if (!section.folded) return element('section', { className: 'settings' }, [element('h3', {}, [section.title]), grid]);
   const summary = element('summary', { title: changed ? 'Something here is not at its default' : '' }, [element('h3', { className: changed ? 'changed' : '' }, [section.title])]);
   const details = element('details', { className: 'settings', open: unfoldedTitles().has(section.title) }, [summary, grid]);
-  details.addEventListener('toggle', () => rememberUnfolded(section.title, details.open));
+  // On the click (or key) rather than the later `toggle` event: a change right after it draws the panel anew.
+  summary.addEventListener('click', () => rememberUnfolded(section.title, !details.open));
   return details;
 }
 
