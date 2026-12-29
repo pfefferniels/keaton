@@ -333,6 +333,8 @@ try {
   assert.deepEqual(await params(6), [89]);
   await page.click('.with-button button');
   await page.click('#symbol-grid .symbol-cell[data-number="50"]');
+  // The dialog hands its choice over a moment after the click, once it has closed.
+  await page.waitForFunction(() => document.getElementById('f-head-symbol')?.value === '50');
   assert.deepEqual(await params(5, 6), [10, 50]);
   for (let i = 0; i < 2; i++) await page.click('#undo');
 
