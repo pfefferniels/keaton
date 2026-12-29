@@ -66,7 +66,7 @@ export function stretch(run: TextRun): number {
 }
 
 /** GDI's tmAscent of `run`'s font in engine units, the pivot depth for rotated text. */
-export function ascent(run: TextRun): number {
+export function ascent(run: Pick<TextRun, 'font' | 'height'>): number {
   return (faceOf(run.font).ascent ?? TIMES_NEW_ROMAN) * run.height;
 }
 

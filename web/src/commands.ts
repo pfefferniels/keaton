@@ -23,7 +23,7 @@ export function fontCodes(): FontCode[] {
   const fonts = Object.values(COMMANDS)
     .map(({ command, tooltip }) => ({ match: /^FNT(\d\d)$/.exec(command), tooltip }))
     .filter((f): f is { match: RegExpExecArray; tooltip: string } => f.match !== null)
-    .map(({ match, tooltip }) => ({ code: Number(match[1]), name: tooltip }));
+    .map(({ match, tooltip }) => ({ code: Number(match[1]), name: tooltip.replace(/\s+_\d\d$/, '') }));
   return [...new Map(fonts.map((f) => [f.code, f])).values()].sort((a, b) => a.code - b.code);
 }
 

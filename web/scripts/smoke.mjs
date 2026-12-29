@@ -513,11 +513,58 @@ try {
   await page.click('#text-insert');
   await page.waitForFunction(() => document.getElementById('app').dataset.items === '345');
   assert.match(await page.textContent('#item h2'), /^Item 344 · Text/);
-  assert.equal(await page.inputValue('#item-text'), '_01Allegro');
-  await page.fill('#item-text', '_01Allegro vivace');
+  assert.deepEqual([await page.inputValue('#item-text'), await page.inputValue('#item-font')], ['Allegro', '1']);
+  await page.fill('#item-text', 'Allegro vivace');
   await page.press('#item-text', 'Enter');
   assert.match(await page.textContent('#message'), /^Edit text/);
-  assert.equal(await page.inputValue('#item-text'), '_01Allegro vivace');
+  assert.deepEqual([await page.inputValue('#item-text'), await page.inputValue('#item-font')], ['Allegro vivace', '1']);
+  await page.click('#undo');
+  await page.click('#undo');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '344');
+
+  // Text on the page: T and a click, then it is typed where it stands, in its font; ⌘B changes that, and
+  // so does a font code typed out, which does not show. "/" is a character of it.
+  const typing = () => page.locator('.type-input').count();
+  const typed = () => page.inputValue('.type-input');
+  const cursor = async () => {
+    await page.waitForTimeout(50);
+    const box = await page.locator('.type-caret').boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  await page.focus('#viewport');
+  await page.keyboard.press('t');
+  await page.mouse.click(blank.x, blank.y);
+  await page.keyboard.type('and/or _02ma');
+  await page.keyboard.press('Control+b');
+  await page.keyboard.type(' non');
+  assert.equal(await typed(), 'and/or ma non');
+  assert.equal(await page.inputValue('#type-font'), '3');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '344');
+  const last = await cursor();
+  assert.ok(last.x > blank.x + 40);
+  await page.keyboard.press('Enter');
+  assert.equal(await typing(), 0);
+  assert.equal(await page.getAttribute('#app', 'data-items'), '345');
+  assert.match(await page.inputValue('#item-text'), /^and\/or _02ma_03 non$/);
+
+  // A click on a text puts the cursor there; ⌘Z undoes in it, Escape leaves it as it was, a click elsewhere takes it.
+  await page.mouse.click(last.x, last.y);
+  await page.keyboard.type('!');
+  assert.equal(await typed(), 'and/or ma non!');
+  await page.keyboard.press('Control+z');
+  assert.equal(await typed(), 'and/or ma non');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('gone');
+  await page.keyboard.press('Escape');
+  assert.equal(await typing(), 0);
+  await page.keyboard.press('v');
+  await page.mouse.dblclick(last.x - 3, last.y);
+  await page.keyboard.press('Home');
+  await page.keyboard.type('x');
+  await page.mouse.click(blank.x, blank.y + 200);
+  assert.equal(await typing(), 0);
+  await page.evaluate(() => window.keaton.select([344]));
+  assert.match(await page.inputValue('#item-text'), /^xand\/or _02ma_03 non$/);
   await page.click('#undo');
   await page.click('#undo');
   assert.equal(await page.getAttribute('#app', 'data-items'), '344');

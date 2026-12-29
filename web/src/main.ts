@@ -1,5 +1,5 @@
 import './style.css';
-import init, { codeName, commandSupported, creationParams, librarySymbols, paramName, Score, type EncodedList } from './wasm/score_web.js';
+import init, { codeName, commandSupported, creationParams, librarySymbols, paramName, Score, textFonts, type EncodedList } from './wasm/score_web.js';
 import { createPageView, type Scene } from './canvas';
 import { baseName, desktop } from './desktop';
 import { bindClipboard } from './clipboard';
@@ -23,7 +23,8 @@ import { download, printPages } from './print';
 import { createQuestion } from './question';
 import { embedFonts } from './svg-fonts';
 import { createSymbolDialog } from './symbol-dialog';
-import { createTextDialog, editInPlace, withFont } from './text-dialog';
+import { createTextDialog } from './text-dialog';
+import { covers, createTextEditor, type FontFace, type Target, type TextLine } from './text-edit';
 import { createToolbar } from './toolbar';
 import { createTools, headWidthOf, type Facts, type Tool } from './tools';
 import { cssPerUnit, stepZoom, toDevice, ZOOM_LEVELS } from './view';
@@ -278,7 +279,8 @@ function extent(paper: Box): Box {
 }
 
 function layers(): Layer[] {
-  return [{ list: state.rust }];
+  const typed = textEditor.drawn;
+  return typed ? [{ list: withoutTyped() }, { list: typed }] : [{ list: state.rust }];
 }
 
 function selection(): number[] {
@@ -297,7 +299,7 @@ const dpr = () => window.devicePixelRatio || 1;
 function overlays(): Overlay[] {
   const drawn: Overlay[] = [];
   // In an insertion mode a press puts a new item down, so the selection's handles are not offered.
-  const shown = state.handles && state.editor?.prompt() == null && !toolbar.tool;
+  const shown = state.handles && state.editor?.prompt() == null && !toolbar.tool && !textEditor.active;
   if (shown && (!state.drag || state.drag.handle)) {
     drawn.push((ctx, t) => {
       const drag = state.drag;
@@ -328,8 +330,8 @@ function scene(live = false): Scene {
     layers: layers(),
     paper,
     extent: state.extent,
-    // While a colour is chosen the page shows it.
-    highlights: showingColours() ? [] : selection().map((item) => ({ list: state.rust, item })),
+    // While a colour is chosen the page shows it; a text being typed shows in its own too.
+    highlights: showingColours() ? [] : selection().filter((item) => item !== typedItem()).map((item) => ({ list: state.rust, item })),
     overlays: overlays(),
   };
 }
@@ -511,6 +513,7 @@ function edited(change: Change | null, live: boolean) {
     refreshPanel();
     void loadFontsAndRepaint();
     report(change);
+    textEditor.refresh();
   }
   redraw(live);
 }
@@ -610,20 +613,126 @@ async function openDialog(kind: DialogKind) {
   ui.viewport.focus();
 }
 
-/** Double click on a text item: edit its characters where they stand. */
-async function openItem(item: number | null) {
-  const info = item === null ? undefined : state.score?.item(item);
+// ---------------------------------------------------------------------------
+// Typing on the page (text-edit.ts)
+
+/** The text item being edited, by the identity it keeps when items before it come or go; null for a new text or none. */
+let typedKey: number | null = null;
+
+/** Its index now; null for a new text or none. */
+function typedItem(): number | null {
+  if (typedKey === null) return null;
+  const index = state.score?.keys().indexOf(typedKey) ?? -1;
+  return index < 0 ? null : index;
+}
+
+let pageWithout: { list: DisplayList; item: number | null; rest: DisplayList } | null = null;
+
+/** The page less the text item being edited, worked out once per rendering. */
+function withoutTyped(): DisplayList {
+  const item = typedItem();
+  if (item === null) return state.rust;
+  if (pageWithout?.list !== state.rust || pageWithout.item !== item) {
+    const { shapes, texts } = state.rust;
+    pageWithout = { list: state.rust, item, rest: { shapes: shapes.filter((s) => s.source !== item), texts: texts.filter((r) => r.source !== item) } };
+  }
+  return pageWithout.rest;
+}
+
+let faces: FontFace[] | null = null;
+
+const textEditor = createTextEditor({
+  stage: ui.stage,
+  viewport: ui.viewport,
+  bar: ui.toolOptions,
+  faces: () => (faces ??= (JSON.parse(textFonts()) as [number, string, boolean, boolean][]).map(([font, family, bold, italic]) => ({ font, family, bold, italic }))),
+  transform: () => view.transform(),
+  showBar: (controls) => toolbar.showInstead(controls),
+  changed() {
+    redraw(true);
+    const drawn = textEditor.drawn;
+    if (drawn) void loadFaces(drawn.texts).then(() => view.repaint());
+  },
+  reveal: (box) => view.reveal(box),
+  over: () => preview.show(null),
+});
+view.onPaint(() => textEditor.follow());
+
+/** Draws text item `item()`, or a new one at `place`, with other characters. */
+function drawText(item: () => number | null, place: Place | null, coded: string) {
+  const index = item();
+  if (index === null && !place) return null;
+  const typed = state.score?.typedText(index ?? undefined, Float32Array.of(place?.staff ?? 0, place?.p3 ?? 0, place?.p4 ?? 0), coded);
+  if (!typed) return null;
+  try {
+    return { list: decodeAndFree(typed.list()), carets: typed.carets, height: typed.height, escapement: typed.escapement };
+  } finally {
+    typed.free();
+  }
+}
+
+/** Edits text item `item` where it stands, the cursor at client point `at`; false when it is none. */
+function openText(item: number, at: Client | null): boolean {
+  const score = state.score;
+  const info = score?.item(item);
   const text = info?.text ?? null;
   info?.free();
-  if (item === null || text === null) return;
-  const box = bounds(elementsOf(state.rust, item));
-  if (!box) {
-    ui.item.querySelector<HTMLInputElement>('#item-text')?.focus();
-    return;
+  if (!score || text === null) return false;
+  textEditor.end(true);
+  if (primary() !== item || selection().length > 1) select([item]);
+  typedKey = score.keys()[item] ?? null;
+  textEditor.begin(
+    {
+      text,
+      font: score.textFont(item),
+      draw: (coded) => drawText(typedItem, null, coded),
+      done(coded) {
+        const index = typedItem();
+        typedKey = null;
+        if (coded === null || index === null) redraw();
+        else if (coded !== '') edit((editor) => editor.setText(index, coded));
+        else {
+          // Nothing left of it: the item goes too.
+          edit((editor) => {
+            editor.select([index]);
+            return editor.deleteSelection();
+          });
+        }
+        ui.viewport.focus();
+      },
+    },
+    at,
+  );
+  return true;
+}
+
+/** Double click on a text: edit its characters where they stand. */
+function openItem(item: number | null, at: Client) {
+  if ((item !== null && openText(item, at)) || state.rust.texts.length === 0) return;
+  const text = textAt(at);
+  if (text !== null) openText(text, at);
+}
+
+let linesKnown: { list: DisplayList; lines: (TextLine & { item: number })[] } | null = null;
+
+/** The lines of the page's texts that are drawn, read once per rendering. */
+function textLines() {
+  if (linesKnown?.list !== state.rust) {
+    const fonts = new Map(state.rust.texts.map((run) => [run.source, run.font]));
+    const numbers = state.score?.textLines() ?? new Float32Array();
+    const lines = Array.from({ length: numbers.length / 7 }, (_, i) => {
+      const [item = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0, height = 0, escapement = 0] = numbers.subarray(7 * i, 7 * i + 7);
+      return { item, from: { x: x0, y: y0 }, to: { x: x1, y: y1 }, height, escapement, font: fonts.get(item) ?? '' };
+    });
+    linesKnown = { list: state.rust, lines: lines.filter((line) => fonts.has(line.item)) };
   }
-  const edited = await editInPlace(ui.stage, view.clientRect(box), text);
-  if (edited !== null && edited !== text) edit((editor) => editor.setText(item, edited));
-  ui.viewport.focus();
+  return linesKnown.lines;
+}
+
+/** The text item under a client point: anywhere on its line, between its letters too. */
+function textAt(at: Client): number | null {
+  const p = view.pageAt(at.x, at.y);
+  return textLines().find((line) => covers(line, p, view.unitsPerCss(CLICK_TOLERANCE_PX)))?.item ?? null;
 }
 
 const handlers: PanelHandlers = {
@@ -646,6 +755,7 @@ const handlers: PanelHandlers = {
 
 /** Asks before changes to `pages` (default all of them) that were not saved are thrown away. */
 async function mayDiscard(pages: Page[] = state.pages): Promise<boolean> {
+  textEditor.end(true);
   const unsaved = pages.filter((page) => page.modified).map((page) => page.fileName);
   if (unsaved.length === 0) return true;
   const question = `Discard the unsaved changes to ${listed(unsaved)}?`;
@@ -670,6 +780,7 @@ function rememberView() {
 function showPage(index: number, fit = false) {
   const page = state.pages[index];
   if (!page) return;
+  textEditor.end(true);
   preview.show(null);
   state.current = index;
   state.rust = decodeAndFree(page.score.render());
@@ -711,6 +822,7 @@ function stepPage(step: 1 | -1) {
 /** Puts `pages` in the window and shows the first: in place of the pages open, or (`add`) after the one shown. */
 function openPages(pages: Page[], add = false) {
   if (pages.length === 0) return;
+  textEditor.end(true);
   if (add && state.pages.length > 0) {
     rememberView();
     const at = state.current + 1;
@@ -741,6 +853,7 @@ async function closePage(index = state.current): Promise<boolean> {
 function removePage(page: Page) {
   const at = state.pages.indexOf(page);
   if (at < 0) return;
+  textEditor.end(true);
   const shown = state.page;
   if (shown !== page) rememberView();
   state.pages.splice(at, 1);
@@ -866,6 +979,7 @@ async function openPaths(paths: string[], add = false) {
 /** The desktop app: writes `page` to `path`, which becomes its file. */
 async function writePage(page: Page, path: string) {
   if (!desktop) throw new Error('No file to save to');
+  textEditor.end(true);
   await desktop.write(path, page.score.save() as Uint8Array<ArrayBuffer>);
   page.path = path;
   page.fileName = baseName(path);
@@ -880,6 +994,7 @@ function folderFor(page: Page): string | null {
 
 /** Saves `page`: in a browser as a download, in the desktop app to its file (`as`, or without one: where the save panel says). The path written (a name in a browser), or null. */
 async function savePage(page: Page, as = false): Promise<string | null> {
+  textEditor.end(true);
   const bytes = page.score.save() as Uint8Array<ArrayBuffer>;
   if (!desktop) {
     download(bytes, page.fileName || 'score.mus', 'application/octet-stream');
@@ -910,6 +1025,7 @@ const DOWNLOAD_GAP_MS = 300;
 
 /** Save all: every page with unsaved changes, each to its file (a page without one where the save panel says; Cancel stops), or as downloads. */
 async function saveAll() {
+  textEditor.end(true);
   const unsaved = state.pages.filter((page) => page.modified);
   if (unsaved.length === 0) {
     message(state.pages.length > 1 ? 'Every page is saved' : 'The score is saved');
@@ -940,6 +1056,7 @@ function exportName(extension: string): string {
 /** The printed page as an SVG file, with the faces of its text embedded. */
 async function exportSvg() {
   if (!state.score) return;
+  textEditor.end(true);
   try {
     const svg = await embedFonts(state.score.exportSvg());
     if (!desktop) {
@@ -959,6 +1076,7 @@ async function exportSvg() {
 /** Prints every page, in their order, on paper of the page shown's size. */
 async function print() {
   if (!state.score) return;
+  textEditor.end(true);
   try {
     await printPages(
       state.pages.map((page) => page.score.exportSvg()),
@@ -1316,6 +1434,17 @@ function sketchFor(tool: Tool, at: Point, from: Point | null): Sketch | null {
 /** The preview of the mode in force for the pointer at client point `at` (none: away), pressed at `from`. */
 function showPreview(at: Client | null, from: Client | null) {
   const tool = toolbar.tool;
+  if (textEditor.active) {
+    preview.show(null);
+    return;
+  }
+  // Over a text the text mode edits it instead of putting a new one there.
+  const over = at !== null && tool?.shape === 'text' && textAt(at) !== null;
+  if (tool) ui.viewport.style.cursor = over ? 'text' : '';
+  if (over) {
+    preview.show(null);
+    return;
+  }
   if (!at || !tool || !state.score || state.editor?.prompt() != null) {
     preview.show(null);
     return;
@@ -1331,6 +1460,10 @@ function insert(from: Client, to: Client, dragged: boolean) {
   const down = view.pageAt(from.x, from.y);
   const up = view.pageAt(to.x, to.y);
   state.lastPaper = up;
+  if (tool.shape === 'text') {
+    const under = textAt(to);
+    if (under !== null && openText(under, to)) return;
+  }
   let params: number[] | null;
   if (tool.shape === 'staff') {
     const { staff, p4 } = editor.newStaffAt(up);
@@ -1343,7 +1476,7 @@ function insert(from: Client, to: Client, dragged: boolean) {
       return;
     }
     if (tool.shape === 'text') {
-      void typeText(tool, start, to);
+      typeText(tool, start);
       return;
     }
     let end: Place | null = null;
@@ -1362,14 +1495,27 @@ function insert(from: Client, to: Client, dragged: boolean) {
   }
 }
 
-/** The text mode: the characters typed where the page was clicked, as a text item there in the font chosen. */
-async function typeText(tool: Tool, place: Place, at: Client) {
+/** The text mode: a new text typed at `place`, in the font chosen, which follows the one it ends in. */
+function typeText(tool: Tool, place: Place) {
+  const score = state.score;
+  if (!score) return;
   preview.show(null);
-  const typed = await editInPlace(ui.stage, new DOMRect(at.x, at.y - 18, 0, 22), '');
-  ui.viewport.focus();
-  if (!typed?.trim()) return;
-  const font = Number(tool.groups.find((g) => g.id === 'font')?.value ?? -1);
-  edit((editor) => editor.insertText(withFont(typed, font), [place.staff, place.p3, place.p4]));
+  textEditor.end(true);
+  const font = tool.groups.find((g) => g.id === 'font');
+  const chosen = Number(font?.value ?? -1);
+  const target: Target = {
+    text: '',
+    font: chosen < 0 ? score.textFont() : chosen,
+    draw: (coded) => drawText(() => null, place, coded),
+    done(coded, last) {
+      if (coded) {
+        if (font?.options.some((o) => o.value === String(last))) font.value = String(last);
+        edit((editor) => editor.typeText(coded, place));
+      } else redraw();
+      ui.viewport.focus();
+    },
+  };
+  textEditor.begin(target, null);
 }
 
 function bindPointer() {
@@ -1390,7 +1536,7 @@ function bindPointer() {
     },
     clickedPaper: (at) => (state.lastPaper = at),
     clicked: (at) => (state.pasteAt = at),
-    open: (item) => void openItem(item),
+    open: (item, x, y) => openItem(item, { x, y }),
     handleAt: (x, y, finger) => handleAt(x, y, finger)?.index ?? null,
     handleBegin: beginHandle,
     handleTo: dragHandle,
@@ -1835,9 +1981,9 @@ function bindDesktop(app: NonNullable<typeof desktop>) {
     'save-all': () => void saveAll(),
     'export-svg': () => void exportSvg(),
     print: () => void print(),
-    // In a text field Undo and Redo are its own.
-    undo: () => (textFocused() ? document.execCommand('undo') : edit((editor) => editor.undo())),
-    redo: () => (textFocused() ? document.execCommand('redo') : edit((editor) => editor.redo())),
+    // In a text field, and in a text typed on the page, Undo and Redo are its own.
+    undo: () => (textEditor.active ? textEditor.undo() : textFocused() ? document.execCommand('undo') : edit((editor) => editor.undo())),
+    redo: () => (textEditor.active ? textEditor.redo() : textFocused() ? document.execCommand('redo') : edit((editor) => editor.redo())),
     duplicate: () => !textFocused() && duplicate(),
     delete: () => !textFocused() && selection().length > 0 && edit((editor) => editor.deleteSelection()),
     'zoom-in': () => zoom(1),

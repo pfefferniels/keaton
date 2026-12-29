@@ -105,6 +105,11 @@ pub struct TextString {
     pub text: String,
 }
 
+/// Where a text record's string at `at` has its origin on the page: on its baseline.
+pub fn text_origin(at: Point) -> Point {
+    at.shifted(-PAPER_ORIGIN.x, TEXT_BASELINE - PAPER_ORIGIN.y)
+}
+
 pub struct Canvas<'a> {
     stream: &'a mut Stream,
     source: ItemId,
@@ -198,7 +203,7 @@ impl<'a> Canvas<'a> {
         let strings = strings
             .into_iter()
             .map(|s| PlacedText {
-                origin: s.at.shifted(-PAPER_ORIGIN.x, TEXT_BASELINE - PAPER_ORIGIN.y),
+                origin: text_origin(s.at),
                 text: s.text,
             })
             .collect();

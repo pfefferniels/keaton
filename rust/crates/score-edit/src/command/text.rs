@@ -33,10 +33,19 @@ impl Run<'_, '_> {
             .iter()
             .map(|t| t.number().ok_or_else(|| EditError::UnknownCommand(format!("{t:?}"))))
             .collect::<Result<_, _>>()?;
-        let parts = text::divided(text, self.session.text_font);
-        let Some(last) = parts.last() else { return Ok(()) };
+        self.place_texts(&text::divided(text, self.session.text_font), &numbers);
+        Ok(())
+    }
+
+    /// One text item as typed on the page, `/` and all; `numbers` are P2, P3, ….
+    pub fn type_text(&mut self, text: &[u8], numbers: &[f32]) {
+        self.place_texts(&[text::with_font_code(text, self.session.text_font)], numbers);
+    }
+
+    fn place_texts(&mut self, parts: &[Vec<u8>], numbers: &[f32]) {
+        let Some(last) = parts.last() else { return };
         self.session.text_font = text::last_font_code(last).unwrap_or(self.session.text_font);
-        let template = entered_params(&numbers);
+        let template = entered_params(numbers);
         let typed_p3 = template.get(3);
         let mut next_p3 = typed_p3;
         let ids: Vec<ItemId> = parts
@@ -56,7 +65,6 @@ impl Run<'_, '_> {
             })
             .collect();
         self.session.select(self.tx.doc(), &ids[ids.len() - 1..]);
-        Ok(())
     }
 
     /// New characters for a text item; without a font code of their own they

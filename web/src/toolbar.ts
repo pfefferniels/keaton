@@ -27,6 +27,8 @@ export interface Toolbar {
   readonly tool: Tool | null;
   /** Chooses a mode by its id; null or `select` goes back to selecting. */
   choose(id: string | null): void;
+  /** Shows `controls` in place of the mode's options (while a text is typed); null puts those back. */
+  showInstead(controls: Node[] | null): void;
   /** Shows the toolbar for a score, or hides it. */
   setVisible(shown: boolean): void;
 }
@@ -47,6 +49,7 @@ const keyName = (key: string) => key.toUpperCase();
 
 export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools: Tool[], hooks: ToolbarHooks): Toolbar {
   let tool: Tool | null = null;
+  let instead: Node[] | null = null;
   toolRow.setAttribute('role', 'toolbar');
   toolRow.setAttribute('aria-label', 'Insertion modes');
   toolRow.setAttribute('aria-orientation', 'vertical');
@@ -137,6 +140,10 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
   }
 
   function renderOptions() {
+    if (instead) {
+      options.replaceChildren(...instead);
+      return;
+    }
     if (!tool) {
       options.replaceChildren(
         el('span', { className: 'tool-name', textContent: 'Select' }),
@@ -224,6 +231,10 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
       return tool;
     },
     choose,
+    showInstead(controls) {
+      instead = controls;
+      renderOptions();
+    },
     setVisible(shown) {
       toolRow.hidden = !shown;
       options.hidden = !shown;

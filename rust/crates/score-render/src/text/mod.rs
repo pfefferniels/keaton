@@ -23,7 +23,7 @@ mod scan;
 
 pub use fonts::{weight_and_italic, Font, FontLibrary};
 
-use crate::canvas::{Canvas, TextString, TextStyle};
+use crate::canvas::{text_origin, Canvas, TextString, TextStyle};
 use crate::colour;
 use crate::display::{Colour, Point};
 use crate::document::{Document, ItemRef};
@@ -90,6 +90,36 @@ pub fn draw_text(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>,
 /// string's length in P3 units, times the spread factor.
 pub fn width(doc: &Document<'_>, call: &TextCall<'_>) -> f32 {
     Text::new(doc, call).length
+}
+
+/// Where a text cursor stands in a string, for editing it on the page.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Carets {
+    /// On the baseline, in page coordinates, as a text run's strings.
+    pub at: Vec<Point>,
+    /// The character height and the angle of the string's text runs.
+    pub height: f32,
+    pub escapement: i32,
+}
+
+/// The places between the characters of `call` that lie `offsets` bytes into
+/// its string: where a glyph drawn there would start. Inside a spelling such
+/// as `<<e` it is the start of the character it spells.
+pub fn carets(doc: &Document<'_>, call: &TextCall<'_>, offsets: &[usize]) -> Carets {
+    let text = Text::new(doc, call);
+    let starts = text.starts();
+    let y = nint(call.origin.y);
+    let at = offsets
+        .iter()
+        .map(|&offset| {
+            let next = text.entries.iter().position(|entry| entry.end > offset).unwrap_or(text.entries.len());
+            let level = Point::new(nint(starts[next]), y);
+            let at = if text.rotated() { text.turned(level) } else { level };
+            text_origin(at.shifted(0, -RECORD_DROP))
+        })
+        .collect();
+    let style = text.style(text.scan_font);
+    Carets { at, height: style.height, escapement: style.escapement }
 }
 
 /// What right-justification (JR) subtracts from P13 for the last
@@ -273,27 +303,35 @@ impl<'c> Text<'c> {
         self.call.rotation != 0.0
     }
 
-    /// Positions: NINT of the running x before each
-    /// glyph's advance; tabs set x absolutely, plus the recto shift (the
-    /// engine leaves it out, so that the text after a tab lands on the verso
-    /// page).
+    /// The running x before each entry, then the one after the last: a glyph
+    /// moves it by its advance; tabs set it absolutely, plus the recto shift
+    /// (the engine leaves it out, so that the text after a tab lands on the
+    /// verso page).
+    fn starts(&self) -> Vec<f64> {
+        let tab_shift = recto_shift(self.call);
+        let after = self.entries.iter().scan(f64::from(self.x), |x, entry| {
+            *x = match entry.code {
+                _ if entry.advance != 0.0 => real(f64::from(entry.advance) * P3_UNIT + *x),
+                Code::Tab(tenths) => real(f64::from(tenths) * TAB_TENTH + tab_shift),
+                _ => *x,
+            };
+            Some(*x)
+        });
+        std::iter::once(f64::from(self.x)).chain(after).collect()
+    }
+
+    /// Positions: NINT of the running x before each glyph's advance.
     fn place(&self) -> Vec<Placed> {
         let y = nint(self.call.origin.y);
-        let mut x = f64::from(self.x);
-        let tab_shift = recto_shift(self.call);
         self.entries
             .iter()
-            .map(|entry| {
+            .zip(self.starts())
+            .map(|(entry, x)| {
                 let placed = if entry.advance != 0.0 {
-                    let at = Point::new(nint(x), y);
-                    x = real(f64::from(entry.advance) * P3_UNIT + x);
-                    Placed { code: entry.code, mark: Mark::At(at), byte: entry.byte }
+                    Placed { code: entry.code, mark: Mark::At(Point::new(nint(x), y)), byte: entry.byte }
                 } else {
                     let code = match entry.code {
-                        Code::Tab(tenths) => {
-                            x = real(f64::from(tenths) * TAB_TENTH + tab_shift);
-                            Code::Glyph(SPACE)
-                        }
+                        Code::Tab(_) => Code::Glyph(SPACE),
                         code => code,
                     };
                     let accent = matches!(code, Code::Glyph(g) if (83..127).contains(&g) && g != SPACE);
@@ -321,19 +359,24 @@ impl<'c> Text<'c> {
     /// leaves glyphs 80–126 alone too, so that the symbols 80–92 and the
     /// characters 95–126 stay on the unturned line).
     fn rotate(&self, placed: &mut [Placed]) {
+        placed.iter_mut().filter(|p| matches!(p.code, Code::Glyph(_))).for_each(|p| {
+            if let Mark::At(at) = p.mark {
+                p.mark = Mark::At(self.turned(at));
+            }
+        });
+    }
+
+    /// Where the rotation puts a glyph at `at` of the level string.
+    fn turned(&self, at: Point) -> Point {
         let degrees = f64::from(self.call.rotation);
         let radians = real(degrees / f64::from(DEGREE));
         let (sin, cos) = (real(radians.sin()), real(radians.cos()));
         let (dx, dy) = self.record_shift();
         let centre = Point::new(nint(f64::from(self.x)), nint(self.call.origin.y));
-        placed.iter_mut().filter(|p| matches!(p.code, Code::Glyph(_))).for_each(|p| {
-            if let Mark::At(at) = p.mark {
-                let (ox, oy) = (real(f64::from(at.x - centre.x)), real(f64::from(at.y - centre.y)));
-                let x = centre.x + nint(cos * ox + sin * oy);
-                let y = centre.y + nint(cos * oy - sin * ox);
-                p.mark = Mark::At(Point::new(trunc(f64::from(x) + dx), trunc(f64::from(y) - dy)));
-            }
-        });
+        let (ox, oy) = (real(f64::from(at.x - centre.x)), real(f64::from(at.y - centre.y)));
+        let x = centre.x + nint(cos * ox + sin * oy);
+        let y = centre.y + nint(cos * oy - sin * ox);
+        Point::new(trunc(f64::from(x) + dx), trunc(f64::from(y) - dy))
     }
 
     /// What the rotation adds to x and takes from y after the turn: the
@@ -623,6 +666,33 @@ mod tests {
         assert_eq!(text(&file), "étçaü");
         let at = |file: &MusFile| strings(&drawn(file, Medium::Screen)).iter().map(|s| s.1).collect::<Vec<_>>();
         assert_eq!(at(&file), at(&text_file(1.0, b"_000t0a 0", &[])));
+    }
+
+    fn carets_of(file: &MusFile, offsets: &[usize]) -> Carets {
+        let doc = Document::new(file);
+        let item = doc.item(ItemId(1)).unwrap();
+        carets(&doc, &crate::codes::text::text_call(&doc, item, item.item.text(), Font::TIMES), offsets)
+    }
+
+    #[test]
+    fn carets_stand_where_the_glyphs_start() {
+        [0.0, 30.0].into_iter().for_each(|rotation| {
+            let file = text_file(1.0, b"_00ab_02<<ec", &[(9, rotation)]);
+            let list = drawn(&file, Medium::Screen);
+            let glyphs: Vec<Point> = strings(&list).iter().map(|s| s.1).collect();
+            let carets = carets_of(&file, &[0, 3, 4, 5, 8, 9, 11, 12]);
+            let [a, b, e, c] = glyphs[..] else { panic!("{glyphs:?}") };
+            assert_eq!(carets.at[..7], [a, a, b, e, e, e, c]);
+            assert!(carets.at[7].x > c.x);
+            assert_eq!((carets.height, carets.escapement), (list.texts[0].height, list.texts[0].escapement));
+        });
+    }
+
+    #[test]
+    fn carets_pass_spaces_and_stand_in_an_empty_text() {
+        let carets = carets_of(&text_file(1.0, b"_00a  b", &[]), &[3, 4, 5, 6]).at;
+        assert!(carets.windows(2).all(|w| w[0].x < w[1].x), "{carets:?}");
+        assert_eq!(carets_of(&text_file(1.0, b"_00", &[]), &[0, 3]).at, [carets[0], carets[0]]);
     }
 
     #[test]

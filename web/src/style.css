@@ -497,14 +497,52 @@ button.icon[aria-pressed='true'] {
   pointer-events: none;
 }
 
-.text-in-place {
+/* A text typed on the page (text-edit.ts): the page shows it, these its cursor and selection. */
+.type-input {
   position: absolute;
-  padding: 0 6px;
-  border: 2px solid var(--accent);
-  border-radius: 4px;
-  background: var(--bg);
-  font-size: 15px;
-  z-index: 2;
+  width: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  /* iOS zooms into smaller ones. */
+  font-size: 16px;
+  pointer-events: none;
+}
+
+.type-caret,
+.type-range {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.type-caret {
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  animation: type-blink 1.06s step-end infinite;
+}
+
+.type-range {
+  background: var(--accent);
+  opacity: 0.25;
+}
+
+@keyframes type-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.style-bold {
+  font-weight: 700;
+}
+
+.style-italic {
+  font-family: serif;
+  font-style: italic;
 }
 
 .symbol-dialog,
@@ -1641,6 +1679,10 @@ canvas.preview {
 
   .tool-hint {
     display: none;
+  }
+
+  .tool-options select {
+    max-width: 45vw;
   }
 }
 
