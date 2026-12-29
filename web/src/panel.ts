@@ -351,14 +351,23 @@ function fontMenu(items: number[], handlers: PanelHandlers): HTMLSelectElement {
   return font;
 }
 
-/** The characters of a text item, editable, and a font menu for it. */
-function textEditor(item: ItemDetails, text: string, handlers: PanelHandlers): HTMLElement {
+/** The characters of a text item, editable, and a font menu for it, which shows the font code the text starts with. */
+function textEditor(item: ItemDetails, stored: string, handlers: PanelHandlers): HTMLElement {
+  const code = /^_\d\d/.exec(stored)?.[0] ?? '';
+  // Without a font code of its own what is typed keeps the item's font.
+  const text = stored.slice(code.length);
   const input = element('input', { type: 'text', value: text, id: 'item-text', spellcheck: false, title: 'Text (P12 characters); Enter sets it' });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && input.value !== text) handlers.setText(item.index, input.value);
     if (e.key === 'Escape') input.value = text;
   });
-  return element('div', { className: 'text-editor' }, [input, fontMenu([item.index], handlers)]);
+  const font = fontMenu([item.index], handlers);
+  if (code) {
+    const value = String(Number(code.slice(1)));
+    if (![...font.options].some((o) => o.value === value)) font.append(new Option(code, value));
+    font.value = value;
+  }
+  return element('div', { className: 'text-editor' }, [input, font]);
 }
 
 /** A button that sends `command` to the selection. */

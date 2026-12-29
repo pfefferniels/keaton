@@ -63,23 +63,36 @@ const QUOTES: [(char, u8); 2] = [('‘', b'`'), ('’', b'\'')];
 /// Windows-1252, whose bytes from 128 up WinScore cannot draw (é is "0");
 /// others become `?`.
 pub fn encode(text: &str) -> Vec<u8> {
-    text.chars()
-        .flat_map(|c| {
-            if let Some(&(_, spelling)) = SPELLINGS.iter().find(|&&(s, _)| s == c) {
-                return spelling.as_bytes().to_vec();
-            }
-            let byte = match u32::from(c) {
-                code @ (0..=0x7F | 0xA0..=0xFF) => code as u8,
-                _ => QUOTES
-                    .iter()
-                    .find(|&&(q, _)| q == c)
-                    .map(|&(_, b)| b)
-                    .or_else(|| HIGH.iter().position(|&h| h == c).map(|i| 0x80 + i as u8))
-                    .unwrap_or(b'?'),
-            };
-            vec![byte]
-        })
-        .collect()
+    text.chars().flat_map(encoded).collect()
+}
+
+/// [`encode`]'s bytes for one character.
+fn encoded(c: char) -> Vec<u8> {
+    if let Some(&(_, spelling)) = SPELLINGS.iter().find(|&&(s, _)| s == c) {
+        return spelling.as_bytes().to_vec();
+    }
+    let byte = match u32::from(c) {
+        code @ (0..=0x7F | 0xA0..=0xFF) => code as u8,
+        _ => QUOTES
+            .iter()
+            .find(|&&(q, _)| q == c)
+            .map(|&(_, b)| b)
+            .or_else(|| HIGH.iter().position(|&h| h == c).map(|i| 0x80 + i as u8))
+            .unwrap_or(b'?'),
+    };
+    vec![byte]
+}
+
+/// [`encode`]'s bytes for `text`, and how far into them each UTF-16 unit of
+/// it (JavaScript's index) starts, then where the last one ends.
+pub fn encode_with_offsets(text: &str) -> (Vec<u8>, Vec<usize>) {
+    let (mut bytes, mut offsets) = (Vec::new(), Vec::new());
+    text.chars().for_each(|c| {
+        offsets.extend(std::iter::repeat_n(bytes.len(), c.len_utf16()));
+        bytes.extend(encoded(c));
+    });
+    offsets.push(bytes.len());
+    (bytes, offsets)
 }
 
 /// The characters of a text item for editing: Windows-1252, with the
@@ -296,6 +309,12 @@ mod tests {
         assert_eq!(encode("€ ‰ ×"), b"\x80 \x89 \xd7");
         assert_eq!(encode("✓"), b"?");
         assert_eq!(decode(b"\xa9 B. \x96 x"), "© B. – x");
+    }
+
+    #[test]
+    fn offsets_count_utf_16_units() {
+        assert_eq!(encode_with_offsets("aé😀b"), (b"a<<e?b".to_vec(), vec![0, 1, 4, 4, 5, 6]));
+        assert_eq!(encode_with_offsets(""), (vec![], vec![0]));
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub struct Entry {
     pub advance: f32,
     /// The byte from 128 up that the glyph was read from, see [`Token::High`].
     pub byte: Option<u8>,
+    /// Where the characters it was read from end in the string.
+    pub end: usize,
 }
 
 /// What the parser reads, before widths: the syntax of a string.
@@ -238,7 +240,10 @@ pub fn scan(text: &[u8], settings: &ScanSettings<'_>) -> Scan {
         entries: Vec::new(),
         length: 0.0,
     };
-    Tokens { text, at: 0 }.for_each(|token| state.push(token));
+    let mut tokens = Tokens { text, at: 0 };
+    while let Some(token) = tokens.next() {
+        state.push(token, tokens.at);
+    }
     let Scanner { mut entries, font, length, .. } = state;
     if matches!(entries.last(), Some(Entry { code: Code::Font(_) | Code::Tab(_), .. })) {
         entries.pop();
@@ -260,7 +265,8 @@ struct Scanner<'f> {
 const FIRST_OVERRIDE_FONT: i32 = 90;
 
 impl Scanner<'_> {
-    fn push(&mut self, token: Token) {
+    /// Adds `token`, whose characters end at `end`.
+    fn push(&mut self, token: Token, end: usize) {
         let code = match token {
             Token::Glyph(code) | Token::High { glyph: code, .. } => Code::Glyph(code),
             Token::DoubleQuote => Code::Glyph(if self.font.outline() { 110 } else { 77 }),
@@ -278,13 +284,13 @@ impl Scanner<'_> {
             _ => 0.0,
         };
         if self.entries.is_empty() && !matches!(code, Code::Font(_)) {
-            self.entries.push(Entry { code: Code::Font(self.font), advance: 0.0, byte: None });
+            self.entries.push(Entry { code: Code::Font(self.font), advance: 0.0, byte: None, end: 0 });
         }
         let byte = match token {
             Token::High { byte, .. } => Some(byte),
             _ => None,
         };
-        self.entries.push(Entry { code, advance, byte });
+        self.entries.push(Entry { code, advance, byte, end });
     }
 
     /// The glyph's advance in P3 units; P13 grows by it.

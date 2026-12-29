@@ -38,6 +38,8 @@ export interface Editor {
   insertText(text: string, params: number[]): Change | null;
   /** Replaces a text item's characters. */
   setText(item: number, text: string): Change | null;
+  /** One new text item as typed on the page, selected. */
+  typeText(text: string, place: Place): Change | null;
   /** A code-9 item showing a library symbol, selected. */
   insertSymbol(symbol: number, place: Place): Change | null;
   /** The selected items in file order as a `.mus` file of their own, for the clipboard; empty without a selection. */
@@ -112,6 +114,7 @@ export function scoreEditor(score: Score): Editor {
     },
     insertText: (text, params) => change(score.insertText(text, Float32Array.from(params))),
     setText: (item, text) => change(score.setText(item, text)),
+    typeText: (text, place) => change(score.typeText(text, place.staff, place.p3, place.p4)),
     insertSymbol: (symbol, place) => change(score.insertSymbol(symbol, place.staff, place.p3, place.p4)),
     copySelection: () => score.copySelection(),
     cutSelection: () => change(score.cutSelection()),

@@ -337,6 +337,21 @@ impl Editor {
         })
     }
 
+    /// One text item typed on the page, `/` and all, on `staff` at P3, P4, selected.
+    pub fn type_text(&mut self, text: &str, staff: f32, p3: f32, p4: f32) -> Result<Change, EditError> {
+        self.act("Text", |run| {
+            run.session.clear();
+            run.type_text(&crate::text::encode(text), &[staff, p3, p4]);
+            Ok(())
+        })
+    }
+
+    /// The font a new text gets without a font code of its own: the one the
+    /// text entered last ended in.
+    pub fn text_font(&self) -> u8 {
+        self.session.text_font
+    }
+
     /// A code-9 item showing library symbol `number` (see
     /// [`crate::symbols::library_symbols`]) on `staff` at P3, P4, selected, at
     /// the size it has in music.

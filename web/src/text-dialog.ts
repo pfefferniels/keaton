@@ -1,7 +1,6 @@
 // Text items (code 16): a dialog that creates them, as SCORE's quick entry
-// `"text" staff P3 P4` does, and an editor for the characters of an existing
-// one, placed over the text on the page. A font from WinScore's font menu
-// goes in front of the text as its `_NN` code.
+// `"text" staff P3 P4` does. A font from WinScore's font menu goes in front
+// of the text as its `_NN` code. Typing on the page is text-edit.ts.
 import { fontCodes, fontPrefix } from './commands';
 import type { Place } from './editor';
 
@@ -63,40 +62,4 @@ export function createTextDialog(dialog: HTMLDialogElement): TextDialog {
       });
     },
   };
-}
-
-/**
- * Edits `value` in a text field laid over `rect` (client coordinates) on
- * `host`; resolves with the new text on Enter or blur, null on Escape.
- */
-export function editInPlace(host: HTMLElement, rect: DOMRect, value: string): Promise<string | null> {
-  const input = document.createElement('input');
-  input.className = 'text-in-place';
-  input.value = value;
-  input.spellcheck = false;
-  const origin = host.getBoundingClientRect();
-  Object.assign(input.style, {
-    left: `${rect.left - origin.left - 4}px`,
-    top: `${rect.top - origin.top - 4}px`,
-    minWidth: `${Math.max(rect.width + 8, 160)}px`,
-    height: `${Math.max(rect.height + 8, 28)}px`,
-  });
-  host.append(input);
-  input.focus();
-  input.select();
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (result: string | null) => {
-      if (done) return;
-      done = true;
-      input.remove();
-      resolve(result);
-    };
-    input.addEventListener('keydown', (e) => {
-      e.stopPropagation();
-      if (e.key === 'Enter') finish(input.value);
-      if (e.key === 'Escape') finish(null);
-    });
-    input.addEventListener('blur', () => finish(input.value));
-  });
 }

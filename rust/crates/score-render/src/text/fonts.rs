@@ -64,6 +64,11 @@ impl FontLibrary {
         BUNDLED.get_or_init(|| FontLibrary::from_files(FILES.iter().copied()).expect("the bundled font metrics parse"))
     }
 
+    /// The numbers of the fonts with a metric file.
+    pub fn numbers(&self) -> impl Iterator<Item = i32> + '_ {
+        (0..).zip(&self.fonts).filter(|(_, font)| font.is_some()).map(|(n, _)| n)
+    }
+
     /// The metrics the engine uses for font `number` (0–99).
     pub fn metrics(&self, number: i32) -> Option<&FontMetrics> {
         let get = |n: usize| self.fonts.get(n).and_then(Option::as_ref);

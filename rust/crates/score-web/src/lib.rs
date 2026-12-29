@@ -20,6 +20,7 @@ pub mod output;
 pub mod param_names;
 pub mod placing;
 pub mod symbols;
+pub mod typing;
 
 use score_format::MusFile;
 use score_render::{DisplayList, ItemId};

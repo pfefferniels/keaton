@@ -47,7 +47,7 @@ impl Score {
         Outcome { label: self.0.label(change).unwrap_or_default(), message: change.message.clone() }
     }
 
-    fn finish(&self, result: Result<Change, EditError>) -> Result<Outcome, JsError> {
+    pub(crate) fn finish(&self, result: Result<Change, EditError>) -> Result<Outcome, JsError> {
         Ok(self.outcome(&result?))
     }
 
