@@ -829,7 +829,7 @@ function durationSetting(dotsOf: (p: P) => number): NumberSetting {
 
 const STEM_LENGTH = number(8, 'Stem length', {
   step: 0.5,
-  help: 'Scale steps longer (+) or shorter (−) than the normal octave. ADJ fits it to a beam.',
+  help: 'Scale steps longer (+) or shorter (−) than the normal octave. “Fit stems” makes it reach its beam.',
   get: (p) => (Math.abs(p(8)) >= 100 ? p(8) - 100 * Math.sign(p(8)) : p(8)),
   set: (v, p) => [[8, Math.abs(p(8)) >= 100 ? v + (v < 0 ? -100 : 100) : v]],
   note: (v) => (v === 0 ? 'normal' : 'steps'),

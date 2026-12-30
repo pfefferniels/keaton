@@ -1,5 +1,5 @@
 import './style.css';
-import init, { codeName, commandSupported, creationParams, librarySymbols, paramName, Score, textFonts, type EncodedList } from './wasm/score_web.js';
+import init, { codeName, commandSupported, creationParams, drawingFile, librarySymbols, paramName, Score, textFonts, type EncodedList } from './wasm/score_web.js';
 import { createPageView, type Scene } from './canvas';
 import { bindClipboard } from './clipboard';
 import { showCommands } from './command-list';
@@ -7,6 +7,9 @@ import { fontCodes, fontPrefix } from './commands';
 import { desktop } from './desktop';
 import { bounds, decode, drawnBy, elementsOf, EMPTY, itemBoxes, union, type Box, type DisplayList } from './display';
 import { dialogOpen, element, isTextField, pixelRatio } from './dom';
+import { createDrawing } from './drawing';
+import { isDrawingFile, missingDrawings, missingLine, rememberDrawings, restoreDrawings, takeDrawing } from './drawing-files';
+import { decodePaths } from './drawing-shape';
 import type { Change, Editor, Place } from './editor';
 import { messageOf } from './errors';
 import { baseName, download, fetched, folderOf, fromBase64, withExtension } from './files';
@@ -17,7 +20,7 @@ import { cursorFor, decodeHandles, devicePoint, handleAt as handleUnder, paintHa
 import { endsOf, factsOf, sketchOf } from './insertion';
 import { bindInteraction } from './interaction';
 import { formatParam, level, type Context } from './item-fields';
-import { LAST_PARAMETER, readSummaries } from './items';
+import { LAST_PARAMETER, readSummaries, type Summary } from './items';
 import { appCommand, zoomStep, type AppCommand } from './keys';
 import { memoEach, memoLast } from './memo';
 import { MOD, type Menu } from './menu';
@@ -27,11 +30,13 @@ import { showMcpDialog } from './mcp-dialog';
 import { createPage, type Page } from './page';
 import { byName, createPageBar, listed, nextName, savedLine, shownAfterClosing } from './pages';
 import { paint, type Layer, type Overlay } from './paint';
+import { copiesTo, regionLine, regionOf, stavesOf, transposeLines, wholePageAnswer } from './passage';
+import { createPassageDialogs } from './passage-dialogs';
 import { bindPanelGrip, renderSelection, showingColours, type ItemDetails, type PanelHandlers } from './panel';
 import { createPreview } from './preview';
 import { printPages } from './print';
 import { createQuestion } from './question';
-import { readStaves, stavesBox } from './staves';
+import { NORMAL_STEP, readStaves, stavesBox } from './staves';
 import { embedFonts } from './svg-fonts';
 import { createSymbolDialog } from './symbol-dialog';
 import { createTextDialog } from './text-dialog';
@@ -128,6 +133,7 @@ const ui = {
   symbolDialog: $<HTMLDialogElement>('symbol-dialog'),
   mcpDialog: $<HTMLDialogElement>('mcp-dialog'),
   textDialog: $<HTMLDialogElement>('text-dialog'),
+  passageDialog: $<HTMLDialogElement>('passage-dialog'),
   band: $<HTMLDivElement>('band'),
   zoomOut: $<HTMLButtonElement>('zoom-out'),
   zoomIn: $<HTMLButtonElement>('zoom-in'),
@@ -202,9 +208,11 @@ const nameOf = memoEach((code: number) => codeName(code) ?? `Code ${code}`);
 view.onPaint(describeSelection);
 const symbolDialog = createSymbolDialog(ui.symbolDialog);
 const textDialog = createTextDialog(ui.textDialog);
+const passageDialogs = createPassageDialogs(ui.passageDialog);
 /** A group command's question, answered by drawing on the page or in its field. */
 const question = createQuestion(ui.stage, {
   answer: (line) => void runCommand(line),
+  wholePage: (asked) => wholePageAnswer(asked, stavesOf(layout(state.rust).items)),
   cancel: () => void runCommand('X'),
   left: () => ui.viewport.focus(),
 });
@@ -285,10 +293,13 @@ function extent(paper: Box): Box {
   return { x0: content.x0 - MARGIN, y0: content.y0 - MARGIN, x1: content.x1 + MARGIN, y1: content.y1 + MARGIN };
 }
 
-/** The page as drawn; a text being typed in place of its item. */
+/** The page as drawn; a text being typed, or a drawing being made, in place of its item. */
 function layers(): Layer[] {
-  const typed = textEditor.drawn;
-  return typed ? [{ list: withoutTyped() }, { list: typed }] : [{ list: state.rust }];
+  const item = typedItem() ?? sketchedItem();
+  const page = item === null ? state.rust : without(state.rust, item);
+  const edited = textEditor.drawn ?? drawing.drawn;
+  if (edited) return [{ list: page }, { list: edited }];
+  return [{ list: drawing.active ? page : state.rust }];
 }
 
 /** The selected items of the page shown, by file index, the primary one last. */
@@ -306,7 +317,7 @@ const touchScreen = () => matchMedia(COARSE).matches;
 
 /** Handles, guides and the readout over the page. */
 function overlays(): Overlay[] {
-  const drawn: Overlay[] = [];
+  const drawn: Overlay[] = drawing.active ? [drawing.overlay] : [];
   // In an insertion mode a press puts a new item down, so the selection's handles are not offered.
   const shown = state.handles && state.editor?.prompt() == null && !toolbar.tool && !textEditor.active;
   if (shown && (!state.drag || state.drag.handle)) {
@@ -340,7 +351,7 @@ function scene(live = false): Scene {
     paper,
     extent: state.extent,
     // While a colour is chosen the page shows it; a text being typed shows in its own too.
-    highlights: showingColours() ? [] : selection().filter((item) => item !== typedItem()).map((item) => ({ list: state.rust, item })),
+    highlights: showingColours() ? [] : selection().filter((item) => item !== typedItem() && item !== sketchedItem()).map((item) => ({ list: state.rust, item })),
     overlays: overlays(),
   };
 }
@@ -358,6 +369,17 @@ const REDO_KEYS = MOD === '⌘' ? '⇧⌘Z' : 'Ctrl+Y';
 /** The window's title in the desktop app. */
 let shownTitle = '';
 
+/** Shows what the undo and redo buttons do: to the page, or to the drawing being made. */
+function refreshHistory() {
+  const step = (label: string | null | undefined, can: boolean) => (drawing.active ? (can ? 'drawing' : null) : (label ?? null));
+  const undo = step(state.editor?.undoLabel(), drawing.canUndo);
+  const redo = step(state.editor?.redoLabel(), drawing.canRedo);
+  ui.undo.disabled = undo === null;
+  ui.redo.disabled = redo === null;
+  ui.undo.title = undo === null ? 'Nothing to undo' : `Undo ${undo} (${MOD}Z)`;
+  ui.redo.title = redo === null ? 'Nothing to redo' : `Redo ${redo} (${REDO_KEYS})`;
+}
+
 /** Shows what is open, whether it is saved, what can be undone and what the controls can do. */
 function refreshStatus() {
   const page = state.page;
@@ -373,12 +395,7 @@ function refreshStatus() {
   ui.docState.textContent = modified ? 'Unsaved changes' : '';
   ui.doc.title = modified ? `${name}: changed since it was opened or saved` : name;
   pageBar.render(state.pages.map(tabOf), state.current);
-  const undo = state.editor?.undoLabel() ?? null;
-  const redo = state.editor?.redoLabel() ?? null;
-  ui.undo.disabled = undo === null;
-  ui.redo.disabled = redo === null;
-  ui.undo.title = undo === null ? 'Nothing to undo' : `Undo ${undo} (${MOD}Z)`;
-  ui.redo.title = redo === null ? 'Nothing to redo' : `Redo ${redo} (${REDO_KEYS})`;
+  refreshHistory();
   [ui.zoomIn, ui.zoomOut, ui.zoom, ui.fit].forEach((control) => (control.disabled = !open));
   ui.start.hidden = open;
   toolbar.setVisible(open);
@@ -428,6 +445,9 @@ function contextOf(score: Score, index: number, code: number, params: Float32Arr
   return { clef: code === 1 ? clefAt(score, index) : null, symbolName, exact: (n) => params[n - 1] ?? 0 };
 }
 
+/** P1 of user symbols, which show drawings. */
+const USER_SYMBOL = 11;
+
 /** What the panel shows of item `index`; whether it is drawn only when it is `alone` in the selection. */
 function details(score: Score, index: number, alone: boolean): ItemDetails | null {
   const info = score.item(index);
@@ -444,6 +464,7 @@ function details(score: Score, index: number, alone: boolean): ItemDetails | nul
       context: contextOf(score, index, info.code, params),
       text: info.text ?? null,
       drawn: alone ? bounds(elementsOf(state.rust, index)) !== null : undefined,
+      drawing: alone && info.code === USER_SYMBOL ? (score.drawingPoints(index) ? 'here' : 'missing') : undefined,
     };
   } finally {
     info.free();
@@ -546,12 +567,105 @@ function runCommand(line: string): Change | null {
   return change;
 }
 
-/** Group edits (M, CO, DG, A, CPX) start outside edit mode and ask for the area; a drawn box answers. */
+/** Group edits (M, CO, DG, FLN) start outside edit mode and ask for the area; a drawn box answers. */
 function runArea(line: string) {
   state.editor?.select([]);
   selectionChanged();
   runCommand(line);
 }
+
+/** A group edit on what the selection spans, which stays selected; without a selection it asks for the area. */
+function runOnSelection(command: string) {
+  const { score, editor } = state;
+  const items = selection();
+  const region = regionOf(summaries(items));
+  if (!score || !editor || !region) {
+    runArea(command);
+    return;
+  }
+  const keys = score.keys();
+  const chosen = items.map((item) => keys[item]);
+  edit((ed) => {
+    ed.select([]);
+    const change = ed.execute(`${command} ${regionLine(region)}`);
+    const now = new Map(Array.from(score.keys(), (key, index) => [key, index]));
+    ed.select(chosen.flatMap((key) => now.get(key!) ?? []));
+    return change;
+  });
+}
+
+/** Makes what `action` does to the page shown one undo step called `label`; a failure undoes it and is thrown. The step's name, or null when nothing changed. */
+function asOneStep(label: string, action: (editor: Editor, score: Score) => void): string | null {
+  const { score, editor } = state;
+  if (!score || !editor) throw new Error('No score is open');
+  const mark = score.mark();
+  try {
+    action(editor, score);
+  } catch (err) {
+    score.rollback(mark);
+    edited(null, false);
+    throw err;
+  }
+  const step = score.combine(mark, label) ? label : null;
+  edited(step ? { label: step, message: null } : null, false);
+  revealSelection();
+  return step;
+}
+
+// ---------------------------------------------------------------------------
+// Passages (passage.ts)
+
+/** The items `items` (file indices) of the page shown by code, staff and position. */
+function summaries(items: number[]) {
+  const all = layout(state.rust).items;
+  return items.flatMap((item) => all[item] ?? []);
+}
+
+/** Asks with one of the passage dialogs and does what it asks for; what fails is said in the status line. */
+async function withPassage<T>(ask: (facts: { items: Summary[]; selected: number[]; nameOf(code: number): string }) => Promise<T | null>, then: (wanted: T) => void) {
+  if (!state.score) return;
+  const { items } = layout(state.rust);
+  if (stavesOf(items).length === 0) {
+    message('There is nothing on the page yet', true);
+    return;
+  }
+  const wanted = await ask({ items, selected: selection(), nameOf });
+  try {
+    if (wanted !== null) then(wanted);
+  } catch (err) {
+    failed(err);
+  }
+  ui.viewport.focus();
+}
+
+/** Transpose… */
+const transpose = () =>
+  void withPassage(passageDialogs.transpose, ({ region, how }) => {
+    asOneStep('Transpose', (editor) => {
+      editor.select([]);
+      transposeLines(region, how).forEach((line) => editor.execute(line));
+    });
+  });
+
+/** Copy to staves… */
+const copyToStaves = () =>
+  void withPassage(passageDialogs.copy, ({ source, targets }) => {
+    const copies = copiesTo(source, targets, layout(state.rust).items);
+    asOneStep('Copy to staves', (editor) => {
+      const files = copies.map(({ items }) => {
+        editor.select(items);
+        return editor.copySelection();
+      });
+      copies.forEach(({ staff, p3 }, i) => editor.pasteAt(files[i]!, { staff, p3, p4: 0 }));
+    });
+  });
+
+/** Change all of a kind…: selects them, for the side panel. */
+const selectKinds = () =>
+  void withPassage(passageDialogs.kinds, (items) => {
+    setPanel(true);
+    select(items);
+  });
 
 /** Where a new item goes: at the selected item, else at the last click on the paper, else on the top staff at P3 100. */
 function placeForNew(): Place {
@@ -592,7 +706,7 @@ function duplicate() {
 
 const clipboard = bindClipboard(
   {
-    ready: () => state.editor !== null,
+    ready: () => state.editor !== null && !drawing.active,
     hasSelection: () => selection().length > 0,
     copy: () => copySelection(false),
     cut: () => copySelection(true),
@@ -632,12 +746,6 @@ function typedItem(): number | null {
 
 /** A rendering less what it draws of one item. */
 const without = memoLast((list: DisplayList, item: number) => drawnBy(list, (source) => source !== item));
-
-/** The page less the text item being edited. */
-function withoutTyped(): DisplayList {
-  const item = typedItem();
-  return item === null ? state.rust : without(state.rust, item);
-}
 
 /** The faces of WinScore's fonts. */
 const faces = memoLast(() => (JSON.parse(textFonts()) as [number, string, boolean, boolean][]).map(([font, family, bold, italic]): FontFace => ({ font, family, bold, italic })));
@@ -707,9 +815,102 @@ function openText(item: number, at: Client | null): boolean {
   return true;
 }
 
-/** Double click on a text: edit its characters where they stand. */
+// ---------------------------------------------------------------------------
+// Drawing on the page (drawing.ts)
+
+/** The user symbol whose drawing is being edited, by the identity it keeps; null for a new drawing or none. */
+let sketchedKey: number | null = null;
+
+/** Its index now; null for a new drawing or none. */
+function sketchedItem(): number | null {
+  if (sketchedKey === null) return null;
+  const index = state.score?.keys().indexOf(sketchedKey) ?? -1;
+  return index < 0 ? null : index;
+}
+
+const drawing = createDrawing({
+  showBar: (controls) => toolbar.showInstead(controls),
+  changed() {
+    redraw(true);
+    refreshHistory();
+  },
+  units: (px) => view.unitsPerCss(px),
+  cursor: (cursor) => (ui.viewport.style.cursor = cursor),
+  left: () => ui.viewport.focus(),
+  finish(keep) {
+    drawing.end(keep);
+    toolbar.choose(null);
+    ui.viewport.focus();
+  },
+});
+
+/** The size of a drawing on its staff's grid (P6 of its item), and of a scale step in that grid's units. */
+const DRAWING_SIZE = 0.25;
+const UNITS_PER_STEP = 7;
+
+/** The step of the grid of a drawing on staff `number`, in page units. */
+function drawingGrid(number: number | undefined): number {
+  const staff = layout(state.rust).staves.find((s) => s.number === number);
+  return ((staff?.step ?? NORMAL_STEP) / UNITS_PER_STEP) * DRAWING_SIZE;
+}
+
+/** The draw mode: a new drawing, or the one of the symbol `openDrawing` chose. */
+function beginDrawing() {
+  const { score } = state;
+  if (!score) return;
+  const item = sketchedItem();
+  const params = item === null ? [] : paramsOf(score, item);
+  const grid = drawingGrid(params[1]);
+  const points = item === null ? undefined : score.drawingPoints(item);
+  if (item === null && selection().length > 0) select([]);
+  drawing.begin({
+    paths: decodePaths(points ?? [], 2 * grid),
+    pixels: Math.max(0, Math.round(params[9] ?? 0)),
+    grid,
+    draw: (drawn, pixels) => decodeAndFree(score.drawingPreview(sketchedItem() ?? undefined, Float32Array.from(drawn), pixels)),
+    done(drawn, pixels) {
+      const edited = sketchedItem();
+      sketchedKey = null;
+      if (drawn === null) redraw();
+      else if (drawn.length > 0) {
+        edit((editor) => (edited === null ? editor.insertDrawing(drawn, pixels) : editor.setDrawing(edited, drawn, pixels)));
+        rememberDrawings(score.drawingFiles());
+      } else if (edited !== null) {
+        // Nothing left of it: the item goes too.
+        edit((editor) => {
+          editor.select([edited]);
+          return editor.deleteSelection();
+        });
+      } else redraw();
+    },
+  });
+}
+
+/** Edits the drawing of user symbol `item` where it stands; false when it is no user symbol. */
+function openDrawing(item: number): boolean {
+  const { score } = state;
+  if (!score || drawing.active || layout(state.rust).items[item]?.code !== USER_SYMBOL) return false;
+  if (!score.drawingPoints(item)) {
+    message(missingLine(missingDrawings([score])), true);
+    return true;
+  }
+  toolbar.choose(null);
+  if (primary() !== item || selection().length > 1) select([item]);
+  sketchedKey = score.keys()[item] ?? null;
+  toolbar.choose('draw');
+  return true;
+}
+
+/** Ends what is being typed or drawn, which goes on the page. */
+function endEditing() {
+  textEditor.end(true);
+  if (drawing.active) toolbar.choose(null);
+}
+
+/** Double click: edits the characters of a text, or a drawing, where it stands. */
 function openItem(item: number | null, at: Client) {
-  if ((item !== null && openText(item, at)) || state.rust.texts.length === 0) return;
+  if (item !== null && (openText(item, at) || openDrawing(item))) return;
+  if (state.rust.texts.length === 0) return;
   const text = textAt(at);
   if (text !== null) openText(text, at);
 }
@@ -740,11 +941,16 @@ const handlers: PanelHandlers = {
     state.editor?.select(items);
     runCommand(`FNT${fontPrefix(code).slice(1)}`);
   },
+  runArea: runOnSelection,
+  transpose,
+  copyToStaves,
+  selectKinds,
+  editDrawing: (item) => void openDrawing(item),
 };
 
 /** Asks before changes to `pages` (default all of them) that were not saved are thrown away. */
 async function mayDiscard(pages: Page[] = state.pages): Promise<boolean> {
-  textEditor.end(true);
+  endEditing();
   const unsaved = pages.filter((page) => page.modified).map((page) => page.fileName);
   if (unsaved.length === 0) return true;
   const question = `Discard the unsaved changes to ${listed(unsaved)}?`;
@@ -773,7 +979,7 @@ function rememberView() {
 function showPage(index: number, fit = false) {
   const page = state.pages[index];
   if (!page) return;
-  textEditor.end(true);
+  endEditing();
   preview.show(null);
   state.current = index;
   state.rust = decodeAndFree(page.score.render());
@@ -815,7 +1021,7 @@ function stepPage(step: 1 | -1) {
 /** Puts `pages` in the window and shows the first: in place of the pages open, or (`add`) after the one shown. */
 function openPages(pages: Page[], add = false) {
   if (pages.length === 0) return;
-  textEditor.end(true);
+  endEditing();
   if (add && state.pages.length > 0) {
     rememberView();
     const at = state.current + 1;
@@ -846,7 +1052,7 @@ async function closePage(index = state.current): Promise<boolean> {
 function removePage(page: Page) {
   const at = state.pages.indexOf(page);
   if (at < 0) return;
-  textEditor.end(true);
+  endEditing();
   if (state.page !== page) rememberView();
   state.pages.splice(at, 1);
   page.score.free();
@@ -917,11 +1123,39 @@ function cannotOpen(failures: string[]) {
   if (failures.length > 0) message(`Cannot open ${failures.join('; ')}`, true);
 }
 
-/** Opens `files` as pages, in the order of their names: in place of the pages open, or (`add`) after the page shown. */
+/** Says which drawings the open pages name that are not there. */
+function reportMissing() {
+  const missing = missingDrawings(state.pages.map((page) => page.score));
+  if (missing.length > 0) message(missingLine(missing), true);
+}
+
+/** Shows the page again with .DRW files that came after it, `names`. */
+function drawingsTaken(names: string[]) {
+  if (names.length === 0) return;
+  if (!state.page) {
+    message(`Opened ${names.join(', ')}: now the score it belongs to`);
+    return;
+  }
+  state.rust = decodeAndFree(state.page.score.render());
+  refreshPanel();
+  redraw();
+  message(`Opened ${names.join(', ')}`);
+}
+
+/** Opens `files` as pages, in the order of their names: in place of the pages open, or (`add`) after the page shown. The .DRW files among them give the scores their drawings. */
 async function openFiles(files: File[], add = false) {
   const pages: Page[] = [];
   const failures: string[] = [];
-  for (const file of [...files].sort((a, b) => byName(a.name, b.name))) {
+  const drawings: string[] = [];
+  for (const file of files.filter((f) => isDrawingFile(f.name))) {
+    try {
+      takeDrawing(file.name, new Uint8Array(await file.arrayBuffer()));
+      drawings.push(file.name);
+    } catch (err) {
+      failures.push(`${file.name}: ${messageOf(err)}`);
+    }
+  }
+  for (const file of files.filter((f) => !isDrawingFile(f.name)).sort((a, b) => byName(a.name, b.name))) {
     try {
       pages.push(createPage(new Score(new Uint8Array(await file.arrayBuffer())), file.name));
     } catch (err) {
@@ -929,8 +1163,29 @@ async function openFiles(files: File[], add = false) {
     }
   }
   openPages(pages, add);
+  for (const page of pages) page.score.drawingFiles().filter((name) => drawingFile(name)).forEach((name) => downloaded.add(name));
   if (pages.length > 1) message(`Opened ${pages.length} pages`);
+  if (pages.length === 0) drawingsTaken(drawings);
+  reportMissing();
   cannotOpen(failures);
+}
+
+/** The desktop app: the .DRW files that `score`, read from `path`, names and nobody has given, from the same folder. */
+async function readDrawings(score: Score, path: string) {
+  const folder = folderOf(path);
+  if (!desktop || folder === null) return;
+  for (const name of missingDrawings([score])) {
+    for (const spelling of [name, name.toLowerCase()]) {
+      const bytes = await desktop.read(`${folder}/${spelling}`).catch(() => null);
+      if (!bytes) continue;
+      try {
+        takeDrawing(name, bytes);
+      } catch {
+        // Not a symbol library: the drawing stays missing, which is said once the page is open.
+      }
+      break;
+    }
+  }
 }
 
 /** The desktop app: the files at `paths` as pages in the order of their names, as `openFiles` puts them; a file open already is shown. How many were opened; a failure is thrown. */
@@ -940,15 +1195,26 @@ async function readPaths(paths: string[], add = false): Promise<number> {
   const wanted = [...new Set(paths)].sort((a, b) => byName(baseName(a), baseName(b)));
   const pages: Page[] = [];
   const failures: string[] = [];
+  const drawings: string[] = [];
   for (const path of wanted.filter((p) => !open.has(p))) {
     try {
-      pages.push(createPage(new Score(await desktop.read(path)), baseName(path), path));
+      const bytes = await desktop.read(path);
+      if (isDrawingFile(path)) {
+        takeDrawing(baseName(path), bytes);
+        drawings.push(baseName(path));
+        continue;
+      }
+      const score = new Score(bytes);
+      await readDrawings(score, path);
+      pages.push(createPage(score, baseName(path), path));
     } catch (err) {
       failures.push(`${baseName(path)}: ${messageOf(err)}`);
     }
   }
   if (pages.length > 0) openPages(pages, add);
   else if (open.has(wanted[0]!)) goToPage(state.pages.indexOf(open.get(wanted[0]!)!));
+  else drawingsTaken(drawings);
+  reportMissing();
   if (failures.length > 0) throw new Error(failures.join('; '));
   return pages.length;
 }
@@ -963,13 +1229,39 @@ async function openPaths(paths: string[], add = false) {
   }
 }
 
+/** The desktop app: puts the drawings of `page` beside its file at `path`. A file of that name there stays as it is: a drawing's name says what is in it. */
+async function writeDrawings(page: Page, path: string) {
+  const folder = folderOf(path);
+  if (!desktop || folder === null) return;
+  for (const name of page.score.drawingFiles()) {
+    const bytes = drawingFile(name);
+    const there = await desktop.read(`${folder}/${name}`).then(() => true, () => false);
+    if (bytes && !there) await desktop.write(`${folder}/${name}`, bytes);
+  }
+}
+
+/** The drawings the person has as files: downloaded since the app was loaded, or there with a score that was opened. */
+const downloaded = new Set<string>();
+
+/** A browser: downloads the drawings of `page` that were not yet, after the page itself; their names. */
+async function downloadDrawings(page: Page): Promise<string[]> {
+  const names = page.score.drawingFiles().filter((name) => !downloaded.has(name) && drawingFile(name));
+  for (const name of names) {
+    await new Promise((done) => setTimeout(done, DOWNLOAD_GAP_MS));
+    download(drawingFile(name) as Uint8Array<ArrayBuffer>, name, 'application/octet-stream');
+    downloaded.add(name);
+  }
+  return names;
+}
+
 /** The desktop app: writes `page` to `path`, which becomes its file. What is edited while it is written stays unsaved. */
 async function writePage(page: Page, path: string) {
   if (!desktop) throw new Error('No file to save to');
-  textEditor.end(true);
+  endEditing();
   if (!state.pages.includes(page)) throw new Error(`${page.fileName} was closed before it was saved`);
   const { bytes, saved } = page.file();
   await desktop.write(path, bytes);
+  await writeDrawings(page, path);
   saved();
   page.path = path;
   page.fileName = baseName(path);
@@ -983,12 +1275,14 @@ function folderFor(page: Page): string | null {
 
 /** Saves `page`: in a browser as a download, in the desktop app to its file (`as`, or without one: where the save panel says). The path written (a name in a browser), or null. */
 async function savePage(page: Page, as = false): Promise<string | null> {
-  textEditor.end(true);
+  endEditing();
   if (!desktop) {
     const { bytes, saved } = page.file();
     download(bytes, page.fileName || 'score.mus', 'application/octet-stream');
     saved();
     refreshStatus();
+    const drawings = await downloadDrawings(page);
+    if (drawings.length > 0) message(`Downloaded with ${drawings.join(', ')}: keep the files together`);
     return page.fileName;
   }
   const path = !as && page.path ? page.path : await desktop.pickSave(page.fileName || UNTITLED, 'mus', 'SCORE file', folderFor(page));
@@ -1014,7 +1308,7 @@ const DOWNLOAD_GAP_MS = 300;
 
 /** Save all: every page with unsaved changes, each to its file (a page without one where the save panel says; Cancel stops), or as downloads. */
 async function saveAll() {
-  textEditor.end(true);
+  endEditing();
   const unsaved = state.pages.filter((page) => page.modified);
   if (unsaved.length === 0) {
     message(state.pages.length > 1 ? 'Every page is saved' : 'The score is saved');
@@ -1041,7 +1335,7 @@ async function saveAll() {
 async function exportSvg() {
   const { page } = state;
   if (!page) return;
-  textEditor.end(true);
+  endEditing();
   const name = withExtension(page.fileName || 'score', 'svg');
   try {
     const svg = await embedFonts(page.score.exportSvg());
@@ -1062,7 +1356,7 @@ async function exportSvg() {
 /** Prints every page, in their order, on paper of the page shown's size. */
 async function print() {
   if (!state.score) return;
-  textEditor.end(true);
+  endEditing();
   try {
     await printPages(
       state.pages.map((page) => page.score.exportSvg()),
@@ -1273,14 +1567,16 @@ let interaction: { busy(): boolean } | null = null;
 
 const toolbar = createToolbar(ui.palette, ui.toolOptions, tools, {
   ready: () => state.score !== null,
-  busy: () => interaction?.busy() ?? false,
+  busy: () => drawing.active || (interaction?.busy() ?? false),
   changed(tool) {
+    drawing.end(true);
     ui.viewport.classList.toggle('inserting', tool !== null);
     ui.viewport.dataset.tool = tool?.id ?? '';
     ui.viewport.style.cursor = '';
     state.hover = null;
     showPreview(pointer, null);
     redraw();
+    if (tool?.shape === 'draw') beginDrawing();
   },
   optionChanged: () => showPreview(pointer, null),
   async choose() {
@@ -1293,7 +1589,7 @@ const toolbar = createToolbar(ui.palette, ui.toolOptions, tools, {
 /** The preview of the mode in force for the pointer at client point `at` (none: away), pressed at `from`. */
 function showPreview(at: Client | null, from: Client | null) {
   const tool = toolbar.tool;
-  if (textEditor.active) {
+  if (textEditor.active || tool?.shape === 'draw') {
     preview.show(null);
     return;
   }
@@ -1392,6 +1688,7 @@ function bindPointer() {
     moveTo,
     moveEnd: () => (state.drag = null),
     hover,
+    drawing: () => (drawing.active ? drawing : null),
     inserting: () => toolbar.tool !== null && state.score !== null,
     insertPreview: showPreview,
     insert,
@@ -1441,9 +1738,9 @@ function bindDrop() {
     e.preventDefault();
     hint(false);
     // Files dropped on an open score are pages added to it; without one, they are opened.
-    const files = [...(e.dataTransfer?.files ?? [])].filter((file) => /\.mus$/i.test(file.name));
+    const files = [...(e.dataTransfer?.files ?? [])].filter((file) => /\.(mus|drw)$/i.test(file.name));
     if (files.length > 0) void openFiles(files, state.page !== null);
-    else if ((e.dataTransfer?.files.length ?? 0) > 0) message('Only .mus files can be opened', true);
+    else if ((e.dataTransfer?.files.length ?? 0) > 0) message('Only .mus and .DRW files can be opened', true);
   });
 }
 
@@ -1458,10 +1755,10 @@ function zoomBy(step: 1 | -1) {
   view.setZoom(stepZoom(view.zoom, step));
 }
 
-/** Undoes a step of the page shown. */
-const undo = () => edit((editor) => editor.undo());
+/** Undoes a step of the page shown, or of the drawing being made. */
+const undo = () => (drawing.active ? (drawing.undo(), null) : edit((editor) => editor.undo()));
 /** Redoes the step undone last. */
-const redo = () => edit((editor) => editor.redo());
+const redo = () => (drawing.active ? (drawing.redo(), null) : edit((editor) => editor.redo()));
 
 /** The editor's commands, as menus of entries: the `?` dialog lists them. */
 const menus = memoLast((): Menu[] =>
@@ -1472,6 +1769,9 @@ const menus = memoLast((): Menu[] =>
     runArea,
     supported: commandSupported,
     openDialog: (kind) => void openDialog(kind),
+    transpose,
+    copyToStaves,
+    selectKinds,
     newScore: () => void newScore(),
     open: () => void chooseFiles(),
     samples: () => samples.map((s) => ({ title: s.title, open: () => void openSample(s) })),
@@ -1632,22 +1932,7 @@ const mcpHost: McpHost = {
     if (page) removePage(page);
   },
   busy,
-  batch(label, action) {
-    const { score, editor } = state;
-    if (!score || !editor) throw new Error('No score is open');
-    const mark = score.mark();
-    try {
-      action(editor, score);
-    } catch (err) {
-      score.rollback(mark);
-      edited(null, false);
-      throw err;
-    }
-    const step = score.combine(mark, label) ? label : null;
-    edited(step ? { label: step, message: null } : null, false);
-    revealSelection();
-    return step;
-  },
+  batch: asOneStep,
   select: (indices) => select(indices, true),
   undo: () => undo()?.label || null,
   redo: () => redo()?.label || null,
@@ -1747,7 +2032,11 @@ function bindDesktop(app: NonNullable<typeof desktop>) {
     undo: () => (textEditor.active ? textEditor.undo() : textFocused() ? document.execCommand('undo') : undo()),
     redo: () => (textEditor.active ? textEditor.redo() : textFocused() ? document.execCommand('redo') : redo()),
     duplicate: () => !textFocused() && duplicate(),
-    delete: () => !textFocused() && selection().length > 0 && edit((editor) => editor.deleteSelection()),
+    delete: () => {
+      if (textFocused()) return;
+      if (drawing.active) drawing.remove();
+      else if (selection().length > 0) edit((editor) => editor.deleteSelection());
+    },
     'zoom-in': () => state.score && zoomBy(1),
     'zoom-out': () => state.score && zoomBy(-1),
     'actual-size': () => state.score && view.setZoom(100),
@@ -1784,6 +2073,7 @@ async function main() {
     fatal('The WebAssembly module could not be loaded, so scores cannot be opened. The browser or the hosting page may block WebAssembly.', err);
     return;
   }
+  restoreDrawings();
   showZoom(view.zoom);
   samples = await loadSamples();
   setPanel(state.panel);

@@ -61,11 +61,15 @@ fn staves_at(file: &MusFile, x: f64) -> Vec<Staff> {
 /// and P4 the point has on it, P3 to 0.01 and P4 to whole scale steps;
 /// `None` without a staff on that side of the page.
 pub fn place_at(file: &MusFile, x: f64, y: f64) -> Option<Place> {
-    let staff = nearest(staves_at(file, x), y, mid_y)?;
+    nearest(staves_at(file, x), y, mid_y).map(|staff| place_on(&staff, x, y))
+}
+
+/// The P3 and P4 that page point (`x`, `y`) has on `staff`, rounded as [`place_at`] does.
+pub(crate) fn place_on(staff: &Staff, x: f64, y: f64) -> Place {
     let internal_y = y - f64::from(page_offset(staff.number).y);
     let p4 = ((internal_y - f64::from(staff.level0)) / staff.scale_step()).round() as f32;
     let p3 = (p3_at(staff.number, x) * 100.0).round() / 100.0;
-    Some(Place { staff: staff.number, p3, p4 })
+    Place { staff: staff.number, p3, p4 }
 }
 
 /// Number and P4 of a new staff whose middle line lies nearest page height

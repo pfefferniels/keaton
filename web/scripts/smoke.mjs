@@ -2,6 +2,7 @@
 // new score and put a staff and notes on it with the insertion modes; open a
 // sample, click a staff line, edit a parameter, insert notes, slurs and clefs
 // with the mouse, drag handles and guides, answer group commands, save.
+// Set stems, transpose and copy staves from the panel; draw a symbol, change it, save it and open it elsewhere.
 // Open several files as the pages of one score, change between them, copy
 // from one to another and save them all. Then the same app on a phone: its layout, touch gestures and the list of
 // commands.
@@ -688,6 +689,115 @@ try {
   assert.notEqual(await page.inputValue('#p4'), '-5');
   await page.click('#undo');
 
+  // Stems and beams: with a passage selected the panel has buttons for its stems, one undo step each. With
+  // nothing selected it has the page's own actions, whose dialogs say where and what.
+  await page.goto('http://localhost:4178/?sample=mozart.mus');
+  await page.waitForSelector('#app[data-ready="true"]');
+  await drawBox();
+  await page.click('.stem-actions [data-command="FLU"]');
+  assert.match(await page.textContent('#item h2'), /^\d+ items/, 'the selection stays');
+  await page.click('#undo');
+  assert.ok(await page.isDisabled('#undo'));
+  await page.focus('#viewport');
+  await page.keyboard.press('Escape');
+  await page.click('#item [data-action="select-kinds"]');
+  await page.click('#passage-dialog .chips button:has-text("Slur")');
+  await page.click('#passage-dialog .primary');
+  await page.waitForFunction(() => /^\d+ items · Slur/.test(document.querySelector('#item h2').textContent));
+  await page.focus('#viewport');
+  await page.keyboard.press('Escape');
+  await page.click('#item [data-action="transpose"]');
+  await page.click('#passage-dialog [data-value="down"]');
+  await page.click('#passage-dialog .primary');
+  await page.waitForFunction(() => !document.getElementById('undo').disabled);
+  await page.click('#undo');
+  await page.click('#item [data-action="copy-to-staves"]');
+  await page.click('#passage-dialog .chips button:has-text("(new)")');
+  await page.click('#passage-dialog .primary');
+  await page.waitForFunction(() => Number(document.getElementById('app').dataset.items) > 344);
+  await page.click('#undo');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '344');
+  // Where SCORE's own words ask for an area, the whole page is one button.
+  await menu('edit', 'DG');
+  await page.click('.question-all');
+  assert.ok(await page.isHidden('.question'));
+  assert.ok(Number(await page.getAttribute('#app', 'data-items')) < 344);
+  await page.click('#undo');
+
+  // Drawing: P, then shapes on the page; Done makes one item of them, whose .DRW file is saved with the
+  // score. A double click edits it again; undo and Delete are the drawing's own until it is done.
+  await page.focus('#viewport');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('p');
+  assert.equal(await page.getAttribute('#viewport', 'data-tool'), 'draw');
+  const stroke = async (points) => {
+    await page.mouse.move(...points[0]);
+    await page.mouse.down();
+    for (const point of points.slice(1)) await page.mouse.move(...point);
+    await page.mouse.up();
+  };
+  await stroke(Array.from({ length: 40 }, (_, i) => [300 + 4 * i, 300 + 25 * Math.sin(i / 6)]));
+  await page.click('[data-draw="circle"]');
+  await page.click('[data-draw="fill"]');
+  await stroke([[500, 260], [540, 300], [580, 340]]);
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => !document.getElementById('redo').disabled);
+  await page.keyboard.press('Control+Shift+z');
+  await page.click('[data-draw="hole"]');
+  await stroke([[520, 280], [540, 300], [560, 320]]);
+  await page.keyboard.press('3');
+  await page.click('[data-draw="line"]');
+  for (const corner of [[620, 330], [650, 270], [680, 330]]) await page.mouse.click(...corner);
+  await page.keyboard.press('Enter');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '344', 'nothing is on the page before it is done');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('app').dataset.items === '345');
+  assert.equal(await page.getAttribute('#viewport', 'data-tool'), '');
+  assert.match(await page.textContent('#message'), /^Draw · /);
+  const drawingName = await page.inputValue('#item .setting-control input');
+  assert.match(drawingName, /^D[0-9A-Z]{7}\.DRW$/);
+  await page.keyboard.press('Escape');
+  await page.mouse.dblclick(505, 300);
+  assert.equal(await page.getAttribute('#viewport', 'data-tool'), 'draw');
+  await page.mouse.click(505, 300);
+  await page.keyboard.press('Delete');
+  await page.click('.draw-done');
+  assert.match(await page.textContent('#message'), /^Edit drawing · /);
+  assert.notEqual(await page.inputValue('#item .setting-control input'), drawingName, 'a changed drawing is a file of its own');
+  await page.click('#undo');
+  assert.equal(await page.inputValue('#item .setting-control input'), drawingName);
+  await page.click('[data-action="edit-drawing"]');
+  await page.click('.draw-cancel');
+  assert.equal(await page.inputValue('#item .setting-control input'), drawingName);
+  const saves = [];
+  const keep = (download) => saves.push(download);
+  page.on('download', keep);
+  await page.keyboard.press('Control+s');
+  await page.waitForFunction((name) => document.getElementById('message').textContent.includes(name), drawingName);
+  page.off('download', keep);
+  assert.deepEqual(saves.map((d) => d.suggestedFilename()), ['mozart.mus', drawingName]);
+  const [drawnScore, drawnFile] = await Promise.all(saves.map(async (d) => ({ name: d.suggestedFilename(), mimeType: 'application/octet-stream', buffer: fs.readFileSync(await d.path()) })));
+  // Another browser, which never saw the drawing, says it is missing until its file is opened too.
+  const elsewhere = await browser.newContext();
+  const other = await elsewhere.newPage();
+  other.on('pageerror', (err) => errors.push(err.message));
+  await other.goto('http://localhost:4178/');
+  await other.waitForSelector('#app[data-ready="true"]');
+  await other.setInputFiles('#file', [drawnScore]);
+  await other.waitForFunction(() => document.querySelector('#message.error')?.textContent.includes('missing'));
+  await other.setInputFiles('#file', [drawnFile]);
+  await other.waitForFunction((name) => document.getElementById('message').textContent === `Opened ${name}`, drawingName);
+  await other.evaluate(() => window.keaton.select([344]));
+  assert.ok(await other.isVisible('[data-action="edit-drawing"]'));
+  // From then on this browser knows it.
+  await other.reload();
+  await other.waitForSelector('#app[data-ready="true"]');
+  await other.setInputFiles('#file', [drawnScore]);
+  await other.waitForFunction(() => document.getElementById('app').dataset.items === '345');
+  assert.equal(await other.locator('#message.error').count(), 0);
+  await elsewhere.close();
+  assert.deepEqual(errors, []);
+
   // MCP, as the desktop app answers assistants (the same server, through the page's test hook): read the
   // score, change a note by its settings, write notes by pitch, insert by SCORE's words, look at the page.
   await page.goto('http://localhost:4178/?sample=mozart.mus');
@@ -922,6 +1032,21 @@ try {
   });
   await swipe([sheet[0], sheet[1]], [sheet[2], sheet[3]], 600);
   assert.match(await mobile.textContent('#item h2'), /^\d+ items/);
+
+  // In the drawing mode a finger draws, two still pinch, and what the first began is given up.
+  await mobile.locator('[data-tool="draw"]').tap();
+  await swipe([middle[0] - 60, middle[1]], [middle[0] + 60, middle[1] + 40]);
+  await mobile.waitForFunction(() => !document.getElementById('undo').disabled);
+  await mobile.locator('#undo').tap();
+  await mobile.waitForFunction(() => document.getElementById('undo').disabled);
+  await touch('touchStart', [[middle[0] - 80, middle[1]]]);
+  await touch('touchStart', [[middle[0] - 80, middle[1]], [middle[0] + 80, middle[1]]]);
+  await touch('touchMove', [[middle[0] - 120, middle[1]], [middle[0] + 120, middle[1]]]);
+  await touch('touchEnd', []);
+  await mobile.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.ok(await mobile.isDisabled('#undo'), 'a pinch draws nothing');
+  await mobile.locator('.draw-cancel').tap();
+  assert.equal(await mobile.getAttribute('#app', 'data-items'), '344');
 
   // `?` lists the commands across the screen, and a tap runs one.
   await mobile.locator('#help').tap();

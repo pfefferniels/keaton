@@ -12,7 +12,7 @@ import { SELECT, type Group, type Tool } from './tools';
 export interface ToolbarHooks {
   /** Whether a score is open, so a mode can be chosen. */
   ready(): boolean;
-  /** Whether a gesture on the page is in progress, which keeps its keys (Escape cancels it). */
+  /** Whether a gesture on the page is in progress, or a symbol being drawn, which keeps its keys (Escape cancels it). */
   busy(): boolean;
   /** The mode changed; null is selecting. */
   changed(tool: Tool | null): void;
@@ -67,6 +67,7 @@ const HINTS: Record<Tool['shape'], string> = {
   reach: 'Click a staff, or drag across the staves it joins',
   text: 'Click and type',
   staff: 'Click at its height',
+  draw: 'Draw on the page',
   point: 'Click on a staff',
 };
 

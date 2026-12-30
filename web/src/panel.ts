@@ -7,6 +7,7 @@ import { splitFont } from './commands';
 import { element } from './dom';
 import { choose, formatParam, isSet, reader, sameValue, sharedSections } from './item-fields';
 import type { Summary } from './items';
+import { BETWEEN, BREAK, DIRECTION, FIT, INNER, type StemRow } from './stems';
 import { fillFontMenu } from './text-dialog';
 import type { Change, ChoiceSetting, ColourSetting, Context, NumberSetting, P, PairSetting, Section, Setting } from './item-fields';
 
@@ -22,6 +23,8 @@ export interface ItemDetails extends Summary {
   text: string | null;
   /** Whether the Rust renderer drew anything for this item; asked only when it is selected alone. */
   drawn?: boolean;
+  /** Whether the drawing a user symbol shows is there; asked as `drawn` is. */
+  drawing?: 'here' | 'missing';
 }
 
 /** The changes to one item, by index. */
@@ -41,6 +44,16 @@ export interface PanelHandlers {
   setText(index: number, text: string): void;
   /** Gives text items one of WinScore's fonts (`_NN`). */
   setFont(items: number[], code: number): void;
+  /** Runs a group command on what the selection spans; without a selection it asks for the area. */
+  runArea(command: string): void;
+  /** Transposes the selection or the page, as a dialog asks. */
+  transpose(): void;
+  /** Copies the selection, or staves, to other staves, as a dialog asks. */
+  copyToStaves(): void;
+  /** Selects all items of some kinds, as a dialog asks. */
+  selectKinds(): void;
+  /** Edits the drawing of a user symbol on the page. */
+  editDrawing(index: number): void;
 }
 
 /** A selected item with its parameters as the settings read them. */
@@ -388,6 +401,89 @@ function actions(handlers: PanelHandlers): HTMLElement {
   ]);
 }
 
+/** P1 of notes and beams. */
+const NOTE = 1;
+const BEAM = 6;
+/** Whether the beam buttons count notes whose stems go against the beam too; kept while the app is open. */
+let bothSides = false;
+
+/** A row of command buttons after its name; `run` sends a command. */
+function stemRow(row: StemRow, run: (command: string) => void): HTMLElement[] {
+  const buttons = row.commands.map(({ label, title, command, both }) => {
+    const button = element('button', { type: 'button', textContent: label });
+    const sent = () => (bothSides && both ? both.command : command);
+    button.title = `${title} (${sent()})`;
+    button.dataset.command = sent();
+    button.addEventListener('click', () => run(sent()));
+    return button;
+  });
+  const group = element('div', { className: 'segmented' }, buttons);
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', row.label);
+  return [element('span', { className: 'setting-label' }, [row.label]), element('div', { className: 'setting-control' }, [group])];
+}
+
+/** The commands for the beams and the stems of the selection; nothing where there are neither. */
+function stemActions(members: Member[], handlers: PanelHandlers): HTMLElement[] {
+  const count = (code: number) => members.filter(({ item }) => item.code === code).length;
+  const [notes, beams] = [count(NOTE), count(BEAM)];
+  if (notes + beams === 0) return [];
+  const grid = element('div', { className: 'settings-grid' });
+  const draw = () => {
+    const box = element('input', { type: 'checkbox', id: 'both-sides', checked: bothSides });
+    box.addEventListener('change', () => {
+      bothSides = box.checked;
+      draw();
+      grid.querySelector<HTMLElement>('#both-sides')?.focus();
+    });
+    const help = 'The beam has notes above and below it: the stems that go against it count too';
+    grid.replaceChildren(
+      ...(notes > 1 ? stemRow(DIRECTION, handlers.runArea) : []),
+      ...stemRow(FIT, handlers.run),
+      ...(beams > 0 ? [...stemRow(INNER, handlers.run), ...stemRow(BREAK, handlers.run)] : []),
+      element('label', { className: 'setting-label', htmlFor: 'both-sides', title: help }, ['Notes on both sides']),
+      element('div', { className: 'setting-control toggle', title: help }, [box]),
+      ...(beams > 0 && bothSides ? stemRow(BETWEEN, handlers.run) : []),
+    );
+  };
+  draw();
+  return [element('section', { className: 'settings stem-actions' }, [element('h3', {}, [beams > 0 ? 'Stems and beams' : 'Stems']), grid])];
+}
+
+/** A button that calls `run`. */
+function plainButton(label: string, title: string, id: string, run: () => void): HTMLButtonElement {
+  const button = element('button', { type: 'button', textContent: label, title });
+  button.dataset.action = id;
+  button.addEventListener('click', run);
+  return button;
+}
+
+/** What can be done with a passage: the selection, or without one what the dialog asks for. */
+function passageActions(codes: number[], handlers: PanelHandlers): HTMLElement {
+  const none = codes.length === 0;
+  return element('div', { className: 'item-actions' }, [
+    ...(none || (codes.length > 1 && codes.includes(NOTE)) ? [plainButton('Transpose…', 'Notes, keys and chord names up or down by an interval', 'transpose', handlers.transpose)] : []),
+    plainButton('Copy to staves…', none ? 'Copies of one or more staves on others' : 'Copies of the selection at the same place on other staves', 'copy-to-staves', handlers.copyToStaves),
+    ...(none ? [plainButton('Change all of a kind…', 'Select all notes, slurs, texts … of the page or some staves, to change them together', 'select-kinds', handlers.selectKinds)] : []),
+  ]);
+}
+
+/** What can be done to the page while nothing is selected. */
+function pageActions(handlers: PanelHandlers): HTMLElement[] {
+  const fit = commandButton('Fit all to beams', 'ADJ', 'Every stem of the page ends at its beam', handlers);
+  return [
+    element('section', { className: 'settings page-actions' }, [
+      element('h3', {}, ['Page']),
+      passageActions([], handlers),
+      element('div', { className: 'settings-grid' }, [
+        ...stemRow({ ...DIRECTION, label: 'Stems' }, handlers.runArea),
+        element('span', { className: 'setting-label' }),
+        element('div', { className: 'setting-control' }, [fit]),
+      ]),
+    ]),
+  ];
+}
+
 const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>';
 
 /** What the panel says when there is nothing to show. */
@@ -437,13 +533,16 @@ export function renderSelection(section: HTMLElement, items: ItemDetails[], hand
           ? 'Tap an item on the page. A long press adds to the selection; a long press and a drag select what is inside a box.'
           : 'Click an item on the page. Shift-click adds to the selection; dragging over empty paper selects what is inside.',
       ),
+      ...pageActions(handlers),
     );
     return;
   }
   const notes: HTMLElement[] = item
     ? [
         ...(item.text !== null ? [textEditor(item, item.text, handlers)] : []),
-        ...(item.drawn === false ? [element('p', { className: 'muted' }, ['The Rust renderer does not draw this item yet.'])] : []),
+        ...(item.drawing === 'here' ? [element('div', { className: 'item-actions' }, [plainButton('Edit drawing', 'Change its lines and shapes on the page; also a double click on it', 'edit-drawing', () => handlers.editDrawing(item.index))])] : []),
+        ...(item.drawing === 'missing' ? [element('p', { className: 'muted' }, ['The .DRW file it is drawn from is missing: open that too, or drop it on the window.'])] : []),
+        ...(item.drawn === false && !item.drawing ? [element('p', { className: 'muted' }, ['The Rust renderer does not draw this item yet.'])] : []),
       ]
     : [
         element('p', { className: 'muted hint batch-hint' }, ['A setting changed here changes in all of them; ↑/↓ step each from its own value.']),
@@ -460,7 +559,8 @@ export function renderSelection(section: HTMLElement, items: ItemDetails[], hand
   const head = item
     ? [element('header', { className: 'item-head' }, [element('h2', {}, [`Item ${item.index} · ${item.name}`]), step])]
     : selectionHead(members, step, handlers);
-  section.replaceChildren(...head, actions(handlers), ...notes, ...sections(members, handlers));
+  const codes = members.map((m) => m.item.code);
+  section.replaceChildren(...head, actions(handlers), passageActions(codes, handlers), ...notes, ...stemActions(members, handlers), ...sections(members, handlers));
 }
 
 /**

@@ -23,7 +23,9 @@
 //! continues, 0x82 at the end). The first record holds 11 i16 offsets in
 //! i16 words (from the second on converted to points as offset/3 + 1) and
 //! 10 names of 5 characters; the rest is i16 triples x, y, pen in library
-//! units.
+//! units. Behind n points the offset is 3n + 1; the slots after the last one
+//! that is used have 1, so that the tenth, where it is unused, reads as all
+//! the points of the file. [`DrwLibrary::to_compact_bytes`] writes it so too.
 
 const SYMBOLS: usize = 10;
 const NAME_LEN: usize = 24;
@@ -36,6 +38,8 @@ const COMPACT_HEADER_LEN: usize = OFFSETS_LEN + SYMBOLS * COMPACT_NAME_LEN;
 const SUBRECORD_CONTINUES: u8 = 0x81;
 const FULL_SUBRECORD: usize = 128;
 const END_OF_FILE: u8 = 0x82;
+/// The most points a compact library holds: its offsets, three words to a point, are i16.
+pub const MAX_COMPACT_POINTS: usize = (i16::MAX as usize - 1) / 3;
 
 /// Engine units per library unit at size factor 1.
 pub const ENGINE_UNITS_PER_DRW_UNIT: f32 = 25.0;
@@ -173,6 +177,67 @@ impl DrwLibrary {
             Symbol { name, records: range.map(record).collect() }
         };
         Ok(Self { symbols: (0..SYMBOLS).map(symbol).collect() })
+    }
+
+    /// A library with one symbol, called `name`, in its first slot.
+    pub fn of_one(name: &str, records: Vec<DrwRecord>) -> Self {
+        let empty = Symbol { name: String::new(), records: Vec::new() };
+        let mut symbols = vec![empty; SYMBOLS];
+        symbols[0] = Symbol { name: name.to_owned(), records };
+        Self { symbols }
+    }
+
+    /// The library as a file of the compact variant, the one SCORE reads user
+    /// symbols (code 11) from; coordinates are rounded to whole library units
+    /// and names cut to five ASCII characters. `None` with more than
+    /// [`MAX_COMPACT_POINTS`] points or without exactly ten slots.
+    pub fn to_compact_bytes(&self) -> Option<Vec<u8>> {
+        if self.symbols.len() != SYMBOLS {
+            return None;
+        }
+        // An unused tenth slot read from such a file holds the points of all the others.
+        let (last, others) = self.symbols.split_last()?;
+        let echo = last.name.is_empty() && last.records.iter().eq(others.iter().flat_map(|s| &s.records));
+        let slots = if echo { others } else { &self.symbols[..] };
+        let points_before = |k: usize| -> usize { slots.iter().take(k).map(|s| s.records.len()).sum() };
+        if points_before(SYMBOLS) > MAX_COMPACT_POINTS {
+            return None;
+        }
+        let used = slots.iter().rposition(|s| !s.records.is_empty()).map_or(0, |last| last + 1);
+        let offset = |k: usize| if k == SYMBOLS || k <= used { 3 * points_before(k) as i16 + 1 } else { 1 };
+        let name = |symbol: &Symbol| -> [u8; COMPACT_NAME_LEN] {
+            let mut field = [b' '; COMPACT_NAME_LEN];
+            let letters = symbol.name.bytes().filter(|b| (b' '..=b'~').contains(b));
+            field.iter_mut().zip(letters).for_each(|(to, from)| *to = from);
+            field
+        };
+        let header: Vec<u8> = (0..=SYMBOLS)
+            .flat_map(|k| offset(k).to_le_bytes())
+            .chain(self.symbols.iter().flat_map(name))
+            .collect();
+        let points: Vec<u8> = slots
+            .iter()
+            .flat_map(|s| &s.records)
+            .flat_map(|r| [r.x.round() as i16, r.y.round() as i16, r.pen])
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let mut bytes = vec![COMPACT_MAGIC[0]];
+        push_record(&mut bytes, &header);
+        push_record(&mut bytes, &points);
+        bytes.push(END_OF_FILE);
+        Some(bytes)
+    }
+}
+
+/// Adds `record` to an MS Fortran unformatted sequential file, in sub-records
+/// framed by their lengths; an empty one is left out.
+fn push_record(bytes: &mut Vec<u8>, record: &[u8]) {
+    let mut chunks = record.chunks(FULL_SUBRECORD).peekable();
+    while let Some(chunk) = chunks.next() {
+        let length = if chunks.peek().is_some() { SUBRECORD_CONTINUES } else { chunk.len() as u8 };
+        bytes.push(length);
+        bytes.extend_from_slice(chunk);
+        bytes.push(length);
     }
 }
 

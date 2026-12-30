@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use score_format::drw::ENGINE_UNITS_PER_DRW_UNIT;
-use score_format::{DrwError, DrwLibrary, DrwRecord};
+use score_format::drw::{ENGINE_UNITS_PER_DRW_UNIT, MAX_COMPACT_POINTS};
+use score_format::{DrwError, DrwLibrary, DrwRecord, Symbol};
 
 fn scorlib() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/scorlib")
@@ -66,4 +66,42 @@ fn damaged_libraries_are_errors() {
     let mut misplaced = float;
     misplaced[2..4].copy_from_slice(&i16::MAX.to_le_bytes());
     assert_eq!(DrwLibrary::parse(&misplaced), Err(DrwError::BadOffsets));
+}
+
+/// The files WinScore came with, written again, are the same to the last byte.
+#[test]
+fn compact_libraries_are_written_as_winscore_wrote_them() {
+    for name in ["KBRHY.DRW", "FAULT.DRW"] {
+        let bytes = std::fs::read(scorlib().join(name)).unwrap();
+        assert!(DrwLibrary::parse(&bytes).unwrap().to_compact_bytes().unwrap() == bytes, "{name}");
+    }
+}
+
+#[test]
+fn a_library_of_any_size_reads_back() {
+    // 21, 22 and 43 points end just below, just above and on a multiple of the 128 bytes of a sub-record.
+    for count in [0, 1, 2, 21, 22, 43, 64, 128, MAX_COMPACT_POINTS] {
+        let records: Vec<DrwRecord> =
+            (0..count).map(|i| DrwRecord { x: i as f32 - 40.0, y: -(i as f32), pen: i16::from(i == 0) }).collect();
+        let library = DrwLibrary::of_one("mine", records);
+        let bytes = library.to_compact_bytes().unwrap();
+        let read = DrwLibrary::parse(&bytes).unwrap();
+        assert!(read.symbols[..9] == library.symbols[..9], "{count} points");
+        assert!(read.to_compact_bytes().unwrap() == bytes, "{count} points written again");
+    }
+    let mut gap = DrwLibrary::of_one("a", vec![DrwRecord { x: 1.0, y: 2.0, pen: 1 }; 3]);
+    gap.symbols.swap(0, 2);
+    gap.symbols[7] = gap.symbols[2].clone();
+    assert_eq!(DrwLibrary::parse(&gap.to_compact_bytes().unwrap()).unwrap().symbols[..9], gap.symbols[..9]);
+    gap.symbols[9] = Symbol { name: "last".into(), records: vec![DrwRecord { x: 5.0, y: 5.0, pen: 2 }] };
+    assert_eq!(DrwLibrary::parse(&gap.to_compact_bytes().unwrap()).unwrap(), gap);
+}
+
+#[test]
+fn a_library_that_does_not_fit_the_format_is_not_written() {
+    let point = DrwRecord { x: 0.0, y: 0.0, pen: 0 };
+    assert!(DrwLibrary::of_one("big", vec![point; MAX_COMPACT_POINTS + 1]).to_compact_bytes().is_none());
+    let mut short = DrwLibrary::of_one("few", vec![point]);
+    short.symbols.pop();
+    assert!(short.to_compact_bytes().is_none());
 }

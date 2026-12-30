@@ -47,6 +47,10 @@ export interface Editor {
   typeText(text: string, place: Place): Change | null;
   /** A code-9 item showing a library symbol, selected. */
   insertSymbol(symbol: number, place: Place): Change | null;
+  /** A drawing of one's own as a user symbol (code 11), selected; `points` are x, y and pen of each point, `pixels` how much wider its lines are. */
+  insertDrawing(points: number[], pixels: number): Change | null;
+  /** Shows that drawing in user symbol `item` in place of its own. */
+  setDrawing(item: number, points: number[], pixels: number): Change | null;
   /** The selected items in file order as a `.mus` file of their own, for the clipboard; empty without a selection. */
   copySelection(): Uint8Array;
   /** Deletes the selection; take it for the clipboard with `copySelection` first. */
@@ -124,6 +128,8 @@ export function scoreEditor(score: Score): Editor {
     setText: (item, text) => change(score.setText(item, text)),
     typeText: (text, place) => change(score.typeText(text, place.staff, place.p3, place.p4)),
     insertSymbol: (symbol, place) => change(score.insertSymbol(symbol, place.staff, place.p3, place.p4)),
+    insertDrawing: (points, pixels) => change(score.insertDrawing(Float32Array.from(points), pixels)),
+    setDrawing: (item, points, pixels) => change(score.setDrawing(item, Float32Array.from(points), pixels)),
     copySelection: () => score.copySelection(),
     cutSelection: () => change(score.cutSelection()),
     pasteInPlace: (items) => change(score.pasteInPlace(items)),

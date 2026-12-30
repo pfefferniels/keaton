@@ -6,6 +6,7 @@
 // toolbar, with their keys.
 import { commandById } from './commands';
 import { MOD, type Action, type Entry, type Menu } from './menu';
+import { BETWEEN, BREAK, DIRECTION, FIT, INNER, type StemRow } from './stems';
 
 /** The dialogs that make an item. */
 export type DialogKind = 'symbol' | 'text';
@@ -23,6 +24,10 @@ export interface MenuHooks {
   /** Whether score-edit handles `command`. */
   supported(command: string): boolean;
   openDialog(kind: DialogKind): void;
+  /** The dialogs for a passage (passage-dialogs.ts). */
+  transpose(): void;
+  copyToStaves(): void;
+  selectKinds(): void;
   newScore(): void;
   open(): void;
   samples(): { title: string; open(): void }[];
@@ -112,6 +117,14 @@ export function appMenus(hooks: MenuHooks): Menu[] {
     enabled: scored,
   });
 
+  /** Stem and beam commands as a row of buttons after its name; `both` in the form that counts stems against the beam too. */
+  const stems = (row: StemRow, send: Send, both = false): Entry => {
+    const actions = row.commands.map((c) => (both && !c.both ? null : scoreCommand(hooks, both ? c.both!.id : c.id, c.label, send)));
+    return { row: both ? `${row.label}, both sides` : row.label, actions: actions.filter((a): a is Action => a !== null) };
+  };
+  /** A dialog for a passage. */
+  const passage = (label: string, title: string, id: string, run: () => void): Action => ({ label, title, id, run, enabled: scored });
+
   const file: Menu = {
     id: 'file',
     label: 'File',
@@ -186,8 +199,10 @@ export function appMenus(hooks: MenuHooks): Menu[] {
         cmd(33094, 'Move area…', 'area'),
         cmd(33096, 'Copy area…', 'area'),
         cmd(33098, 'Delete area…', 'area'),
-        cmd(34237, 'Alter area…', 'area'),
-        cmd(34125, 'Copy to staves…', 'area'),
+        'separator',
+        { heading: 'Selection, staves or page' },
+        passage('Change all of a kind…', 'Select all items of some kinds; the side panel then changes them together', 'select-kinds', hooks.selectKinds),
+        passage('Copy to staves…', 'Copies at the same place on other staves', 'copy-to-staves', hooks.copyToStaves),
       ]),
   };
 
@@ -234,7 +249,25 @@ export function appMenus(hooks: MenuHooks): Menu[] {
         cmd(33319, 'Line up and justify…', 'area'),
         cmd(34126, 'Line up and justify all', 'area'),
         'separator',
-        cmd(33762, 'Transpose…', 'area'),
+        passage('Transpose…', 'Notes, keys and chord names up or down by an interval', 'transpose', hooks.transpose),
+      ]),
+  };
+
+  const stemsMenu: Menu = {
+    id: 'stems',
+    label: 'Stems and beams',
+    entries: () =>
+      tidy([
+        { heading: 'Selected beams or notes' },
+        stems(FIT, 'selection'),
+        stems(FIT, 'selection', true),
+        { heading: 'Selected beams' },
+        stems(INNER, 'selection'),
+        stems(INNER, 'selection', true),
+        stems(BREAK, 'selection'),
+        stems(BETWEEN, 'selection'),
+        { heading: 'Area (draw a box or type)' },
+        stems(DIRECTION, 'area'),
       ]),
   };
 
@@ -283,5 +316,5 @@ export function appMenus(hooks: MenuHooks): Menu[] {
     ],
   };
 
-  return [file, pages, edit, insert, layout, view];
+  return [file, pages, edit, insert, stemsMenu, layout, view];
 }

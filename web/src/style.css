@@ -765,6 +765,62 @@ button.icon[aria-pressed='true'] {
   margin: 0;
 }
 
+/* The dialogs for a passage (passage-dialogs.ts). */
+.text-fields .field-label {
+  align-self: start;
+  padding-top: 5px;
+  color: var(--muted);
+}
+
+.where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.where .segmented button {
+  height: 28px;
+  padding: 0 10px;
+}
+
+.staff-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.checks {
+  display: grid;
+  gap: 6px;
+}
+
+.check {
+  cursor: pointer;
+}
+
+.check input {
+  margin-left: 0;
+}
+
+.item-kinds.chips {
+  max-height: 40vh;
+  margin: 0;
+  overflow: auto;
+}
+
+.item-kinds.chips button {
+  height: 28px;
+  border-radius: 14px;
+}
+
+.item-kinds.chips button[aria-pressed='true'],
+.item-kinds.chips button[aria-pressed='true'] .count {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
 button.primary:not(:disabled) {
   background: var(--accent);
   border-color: var(--accent);
@@ -1593,6 +1649,18 @@ details.settings summary h3.changed::after {
   border-radius: 6px;
 }
 
+/* Cancel and Done of a drawing stay in reach where the bar scrolls. */
+.draw-end {
+  position: sticky;
+  right: -12px;
+  z-index: 1;
+  display: inline-flex;
+  gap: 8px;
+  margin-right: -12px;
+  padding: 0 12px 0 8px;
+  background: var(--chrome);
+}
+
 /* In an insertion mode the pointer aims; the preview shows what goes there. */
 .viewport.inserting {
   cursor: crosshair;
@@ -1641,9 +1709,11 @@ canvas.preview {
   font-weight: 400;
 }
 
+.question-all,
 .question-cancel {
   flex: none;
   border-color: transparent;
+  color: var(--text);
   font-weight: 500;
 }
 

@@ -5,23 +5,17 @@
 //! pixel thickness, P13 = 99 hides it; the file name is stored as characters
 //! from P14 on (128 of them). The engine reads the file in the compact `KH`
 //! format, from the current directory or `scorlib`; without a file system the
-//! files are looked up by name among the compact libraries shipped with
-//! WinScore (`KBRHY.DRW`, `FAULT.DRW`). Symbols are drawn at full library size, like
+//! files are looked up by name among those handed over and the two shipped with
+//! WinScore ([`user`]). Symbols are drawn at full library size, like
 //! code 9's below 50, and P15 does not move them. Where the file or the
 //! symbol is not there, the screen shows a placeholder
 //! ([`draw_missing_symbol`]); the engine draws nothing.
 
-use std::sync::OnceLock;
-
-use score_format::DrwLibrary;
-
 use crate::canvas::Canvas;
 use crate::document::{Document, ItemRef};
 use crate::symbols::library::{library_unit, shows_missing};
-use crate::symbols::{draw_missing_symbol, draw_scaled_symbol, ItemContext, SymbolCall};
+use crate::symbols::{draw_missing_symbol, draw_scaled_symbol, user, ItemContext, SymbolCall};
 
-const NAME_FROM: usize = 14;
-const NAME_LENGTH: usize = 128;
 const SYMBOLS_PER_FILE: i32 = 10;
 /// P13 = 99 suppresses the drawing.
 const SUPPRESSED: i32 = 99;
@@ -39,11 +33,11 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
         thickness: item.ip(8),
         rotation: f64::from(item.p(9)),
     };
-    let name = file_name(item);
-    let symbol = name
+    let name = user::file_name(item.item);
+    let file = name.as_deref().and_then(user::find);
+    let symbol = file
         .as_deref()
-        .and_then(user_library)
-        .and_then(|library| library.symbols.get(usize::try_from(number).ok()?))
+        .and_then(|file| file.library.symbols.get(usize::try_from(number).ok()?))
         .filter(|s| (0..SYMBOLS_PER_FILE).contains(&number) && !s.records.is_empty());
     let (at, step) = (doc.position(item), doc.staff_of(item).step);
     match symbol {
@@ -56,42 +50,6 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
         None => {}
     }
 }
-
-/// The file name the item stores from P14 on, without path and trailing
-/// blanks, upper case, with `.DRW` added when it has no extension, or `None`
-/// if it stores none.
-fn file_name(item: ItemRef<'_>) -> Option<String> {
-    let params = item.item.params();
-    let bytes: Vec<u8> = params.get(NAME_FROM - 1..)?.iter().flat_map(|w| w.to_le_bytes()).take(NAME_LENGTH).collect();
-    let text = String::from_utf8_lossy(&bytes);
-    let name = text.split('\0').next()?.trim_end();
-    let name = name.rsplit(['\\', '/']).next()?.trim().to_ascii_uppercase();
-    match name.as_str() {
-        "" => None,
-        n if n.contains('.') => Some(name),
-        _ => Some(format!("{name}.DRW")),
-    }
-}
-
-/// The compact library `name` of those shipped in `scorlib`, or `None`.
-fn user_library(name: &str) -> Option<&'static DrwLibrary> {
-    static LIBRARIES: OnceLock<Vec<(&'static str, DrwLibrary)>> = OnceLock::new();
-    let libraries = LIBRARIES.get_or_init(|| {
-        SHIPPED
-            .iter()
-            .filter_map(|&(name, bytes)| Some((name, DrwLibrary::parse(bytes).ok()?)))
-            .collect()
-    });
-    libraries.iter().find(|(n, _)| *n == name).map(|(_, library)| library)
-}
-
-macro_rules! scorlib {
-    ($($file:literal),*) => {
-        &[$(($file, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/scorlib/", $file)))),*]
-    };
-}
-
-const SHIPPED: &[(&str, &[u8])] = scorlib!("KBRHY.DRW", "FAULT.DRW");
 
 #[cfg(test)]
 mod tests {

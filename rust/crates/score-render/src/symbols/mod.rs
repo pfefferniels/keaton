@@ -18,6 +18,7 @@ pub mod clef;
 pub mod library;
 pub mod smooth;
 pub mod text_symbol;
+pub mod user;
 
 pub use clef::draw_clef;
 pub use library::{draw_library_symbol, draw_missing_symbol, draw_scaled_symbol, ItemContext, SymbolCall};

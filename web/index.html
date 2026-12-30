@@ -50,7 +50,7 @@
         <button id="help" class="icon" type="button" title="Commands, keys and gestures (F1)" aria-label="Commands, keys and gestures">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M9.2 9.2a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.6-2.8 2.6M12 17h.01" /></svg>
         </button>
-        <input id="file" type="file" accept=".mus,.MUS" multiple hidden />
+        <input id="file" type="file" accept=".mus,.MUS,.drw,.DRW" multiple hidden />
       </header>
       <div class="tool-options" id="tool-options" hidden></div>
       <main class="main">
@@ -116,6 +116,7 @@
           </div>
         </form>
       </dialog>
+      <dialog id="passage-dialog" class="text-dialog"></dialog>
       <dialog id="mcp-dialog" class="mcp-dialog">
         <form method="dialog">
           <h2>AI assistants (MCP)</h2>
@@ -155,7 +156,7 @@
                 <dt>Pinch</dt><dd>Zoom</dd>
                 <dt>Long press</dt><dd>Add or remove an item</dd>
                 <dt>Long press, drag</dt><dd>Select the items in a box</dd>
-                <dt>Double tap</dt><dd>Edit a text where it stands</dd>
+                <dt>Double tap</dt><dd>Edit a text or a drawing where it stands</dd>
                 <dt>Copy, paste</dt><dd>Edit above; a paste goes where you tapped last</dd>
                 <dt>Group commands</dt><dd>One finger draws the box, two scroll</dd>
               </dl>
@@ -169,7 +170,7 @@
                 <dt><kbd class="mod">⌘</kbd><kbd>A</kbd></dt><dd>Select all items</dd>
                 <dt><kbd>↵</kbd> / <kbd>⇧</kbd><kbd>↵</kbd></dt><dd>Next / previous item</dd>
                 <dt><kbd>Esc</kbd></dt><dd>Select nothing</dd>
-                <dt>Double click</dt><dd>Edit a text where it stands</dd>
+                <dt>Double click</dt><dd>Edit a text or a drawing where it stands</dd>
               </dl>
             </section>
             <section>
@@ -196,6 +197,7 @@
                 <dt><kbd>1</kbd> … <kbd>8</kbd></dt><dd>Notes and rests: 64th … breve; in other modes the first row of options</dd>
                 <dt><kbd>.</kbd></dt><dd>A dot, or none</dd>
                 <dt>Drag</dt><dd>Slurs, ties, endings, lines, hairpins, beams, trills, ottavas: from start to end; barlines, braces and brackets: across the staves they join</dd>
+                <dt><kbd>P</kbd></dt><dd>Draw a symbol of your own: <kbd>1</kbd> … <kbd>5</kbd> pointer, pen, lines, box, circle; <kbd>↵</kbd> puts it on the page</dd>
               </dl>
             </section>
             <section>

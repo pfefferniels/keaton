@@ -51,9 +51,10 @@ export interface Facts {
  * How a tool takes a press on the page: at a point (where the button comes
  * up), along a span (from where it went down to where it came up, on the
  * staff it went down on), reaching from staff to staff, as text typed
- * where it was clicked, or as a new staff at that height.
+ * where it was clicked, as a new staff at that height, or as strokes of a
+ * drawing (drawing.ts).
  */
-export type Shape = 'point' | 'span' | 'reach' | 'text' | 'staff';
+export type Shape = 'point' | 'span' | 'reach' | 'text' | 'staff' | 'draw';
 
 /** What the preview draws under the pointer. */
 export type Look = 'head' | 'mark' | 'arc-up' | 'arc-down' | 'bracket' | 'line' | 'dashed' | 'wedge-open' | 'wedge-close' | 'beam-up' | 'beam-down' | 'barline' | 'text' | 'staff';
@@ -179,6 +180,7 @@ function valueIcon(head: number, tails: number): string {
 
 /** The toolbar's icons. */
 const ICONS = {
+  draw: svg('<path d="m4 20 1.2-4.8L16.5 3.9a1.8 1.8 0 0 1 2.6 0l1 1a1.8 1.8 0 0 1 0 2.6L8.8 18.8z" /><path d="m14.5 6 3.5 3.5" />'),
   select: svg('<path d="M6 3.5v15l4-4 2.6 6 2.4-1-2.6-6H18z" fill="currentColor" stroke="none" />'),
   note: svg('<ellipse cx="9.5" cy="17.5" rx="4" ry="2.8" transform="rotate(-20 9.5 17.5)" fill="currentColor" /><path d="M13.3 16.5V3.5" />'),
   rest: svg('<path d="M9.5 3.5 14 8.5l-3.5 3.5 4 4.5c-3-1-5-.3-4 3.3-2.6-2.3-1.6-6 1.8-4.6L8.5 10.6l3-3.3z" fill="currentColor" stroke-width="1" />'),
@@ -869,6 +871,25 @@ function textTool(): Tool {
   };
 }
 
+/** Symbols of one's own, drawn on the page. */
+function drawTool(): Tool {
+  return {
+    id: 'draw',
+    key: 'p',
+    label: 'Draw',
+    title: 'Draw a symbol of your own: lines, curves and filled shapes, kept in a .DRW file beside the score',
+    icon: ICONS.draw,
+    code: 11,
+    shape: 'draw',
+    level: 'none',
+    groups: [],
+    noun: () => 'drawing',
+    make: () => null,
+    describe: () => 'Drawing',
+    look: () => 'mark',
+  };
+}
+
 /** New staves. */
 function staffTool(): Tool {
   // P7: 0 the five lines, 301 one line from the third, the middle one, which is where the click puts a staff.
@@ -912,6 +933,7 @@ export function createTools(): Tool[] {
     numberTool(),
     boxTool(),
     textTool(),
+    drawTool(),
     staffTool(),
   ];
 }

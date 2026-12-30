@@ -114,11 +114,11 @@ fn panel(app: &AppHandle, folder: Option<String>) -> FileDialogBuilder<Wry> {
 }
 
 /// The open panel for `.mus` files, several of which may be chosen (the
-/// pages of a score), starting in `folder`; the paths chosen, none after
+/// pages of a score), and the `.DRW` files of their drawings, starting in `folder`; the paths chosen, none after
 /// Cancel.
 #[tauri::command]
 async fn pick_open(app: AppHandle, folder: Option<String>) -> Vec<String> {
-    let dialog = panel(&app, folder).add_filter("SCORE files", &["mus", "MUS"]);
+    let dialog = panel(&app, folder).add_filter("SCORE files", &["mus", "MUS", "drw", "DRW"]);
     let files = dialog.blocking_pick_files().unwrap_or_default();
     files.into_iter().filter_map(|file| file.into_path().ok()).map(path_string).collect()
 }
@@ -208,11 +208,11 @@ fn close_window(app: AppHandle) {
     app.exit(0);
 }
 
-/// Keeps `paths` (the `.mus` files among them) for the page and tells it.
+/// Keeps `paths` (the `.mus` and `.DRW` files among them) for the page and tells it.
 fn open_paths<R: Runtime>(app: &AppHandle<R>, paths: impl IntoIterator<Item = std::path::PathBuf>) {
     let scores: Vec<String> = paths
         .into_iter()
-        .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mus")))
+        .filter(|path| path.extension().is_some_and(|ext| ["mus", "drw"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))))
         .map(path_string)
         .collect();
     if scores.is_empty() {

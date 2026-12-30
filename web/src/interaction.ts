@@ -13,12 +13,16 @@
 // to there, with a preview following the pointer; Escape cancels it. A tap
 // does the same on a touch screen, where a drag still pans.
 //
+// While a symbol is drawn (drawing.ts) the pointer, or one finger, is its
+// pen; panning and zooming stay as they are.
+//
 // Touch: a tap selects, a finger dragged pans (and glides on), except from
 // an item already selected, which it moves, or from one of its handles; two
 // fingers pinch to zoom; a long press adds or removes an item, and dragging
 // on from it draws a box; a double tap opens an item. While a group command
 // waits for its area, one finger draws the box and a tap answers it.
 import { dialogOpen, isField } from './dom';
+import type { DrawPointer } from './drawing';
 import type { Change, Editor } from './editor';
 import { distance, glideSpeed, picked, toggled, type Client, type Sample } from './gestures';
 import { pageCommand, withCommand } from './keys';
@@ -70,6 +74,8 @@ export interface Hooks {
   moveEnd(): void;
   /** The mouse or pen moved over the page with no gesture in progress. */
   hover(clientX: number, clientY: number): void;
+  /** The drawing on the page, which takes what the pointer does; null when nothing is being drawn. */
+  drawing(): DrawPointer | null;
   /** Whether an insertion mode is on: a press puts a new item on the page. */
   inserting(): boolean;
   /** Where the pointer is in an insertion mode (client), and where the press began while it is down; `at` null takes the preview away. */
@@ -100,6 +106,8 @@ type Gesture =
   | { kind: 'press'; x: number; y: number; onItem: boolean }
   /** A press in an insertion mode, from where it went down. */
   | { kind: 'insert'; x: number; y: number }
+  /** A press on a drawing. */
+  | { kind: 'draw'; x: number; y: number }
   /** The selection moves. */
   | { kind: 'drag' }
   /** One of its handles moves. */
@@ -275,6 +283,13 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       return;
     }
     if (e.button !== 0 || !editor) return;
+    const drawing = hooks.drawing();
+    if (drawing) {
+      gesture = { kind: 'draw', ...clientOf(e) };
+      drawing.down(hooks.pageAt(e.clientX, e.clientY), e.shiftKey, false);
+      viewport.setPointerCapture(e.pointerId);
+      return;
+    }
     if (hooks.inserting() && editor.prompt() === null) {
       gesture = { kind: 'insert', ...clientOf(e) };
       hooks.insertPreview(clientOf(e), clientOf(e));
@@ -305,9 +320,15 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       touchMove(e);
       return;
     }
+    const drawing = hooks.drawing();
     if (!gesture) {
-      if (hooks.inserting()) hooks.insertPreview(clientOf(e), null);
+      if (drawing) drawing.hover(hooks.pageAt(e.clientX, e.clientY), e.shiftKey);
+      else if (hooks.inserting()) hooks.insertPreview(clientOf(e), null);
       else hooks.hover(e.clientX, e.clientY);
+      return;
+    }
+    if (gesture.kind === 'draw') {
+      drawing?.move(hooks.pageAt(e.clientX, e.clientY), e.shiftKey);
       return;
     }
     if (gesture.kind === 'insert') {
@@ -339,6 +360,11 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       touchUp(e);
       return;
     }
+    if (gesture?.kind === 'draw') {
+      gesture = null;
+      hooks.drawing()?.up(hooks.pageAt(e.clientX, e.clientY), e.shiftKey);
+      return;
+    }
     if (gesture?.kind === 'insert') {
       const from = { x: gesture.x, y: gesture.y };
       gesture = null;
@@ -359,13 +385,17 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     if (gesture?.kind === 'touch') clearTimeout(gesture.timer);
     if (gesture?.kind === 'box') showBand(band, gesture, null);
     if (gesture?.kind === 'insert') hooks.insertPreview(null, null);
+    if (gesture?.kind === 'draw') hooks.drawing()?.cancel();
     endDrag(false);
     endHandle(false);
     gesture = null;
   });
   viewport.addEventListener('dblclick', (e) => {
     // A double tap is told apart from two taps by the touch code itself.
-    if (lastPointer !== 'touch' && !hooks.inserting()) hooks.open(hooks.itemAt(e.clientX, e.clientY), e.clientX, e.clientY);
+    if (lastPointer === 'touch') return;
+    const drawing = hooks.drawing();
+    if (drawing) drawing.double(hooks.pageAt(e.clientX, e.clientY));
+    else if (!hooks.inserting()) hooks.open(hooks.itemAt(e.clientX, e.clientY), e.clientX, e.clientY);
   });
   // A long press is a gesture of its own, not the browser's context menu or text selection.
   viewport.addEventListener('contextmenu', (e) => {
@@ -429,6 +459,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
   /** Ends what one finger started, without its effect, when a second finger turns it into a pinch. */
   const abandon = () => {
     if (gesture?.kind === 'touch') clearTimeout(gesture.timer);
+    if (gesture?.kind === 'draw') hooks.drawing()?.cancel();
     if (gesture?.kind === 'box') showBand(band, gesture, null);
   };
 
@@ -447,6 +478,12 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     if (touches.size > 1) return;
     finger = e.pointerId;
     const editor = hooks.editor();
+    const drawing = hooks.drawing();
+    if (drawing) {
+      gesture = { kind: 'draw', ...clientOf(e) };
+      drawing.down(hooks.pageAt(e.clientX, e.clientY), false, true);
+      return;
+    }
     if (editor?.prompt() != null) {
       gesture = { kind: 'box', ...clientOf(e), drawn: false };
       return;
@@ -482,12 +519,21 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       else if (gesture.onSelected) beginDrag(gesture.x, gesture.y);
       else gesture = panFrom(e.pointerId, { x: gesture.x, y: gesture.y }, e.timeStamp);
     }
-    if (gesture.kind === 'handle') handleTo(e.clientX, e.clientY, false, false);
+    if (gesture.kind === 'draw') hooks.drawing()?.move(hooks.pageAt(e.clientX, e.clientY), false);
+    else if (gesture.kind === 'handle') handleTo(e.clientX, e.clientY, false, false);
     else if (gesture.kind === 'pan') {
       panTo(gesture, at);
       gesture.samples = [...(gesture.samples ?? []), { ...at, t: e.timeStamp }].slice(-PAN_SAMPLES);
     } else if (gesture.kind === 'box') boxTo(gesture, at, TOUCH_SLOP_PX);
     else if (gesture.kind === 'drag') dragTo(e.clientX, e.clientY, false, false);
+  };
+
+  /** Whether the tap of `e` follows on another at its place soon enough to be a double one; a third would begin anew. */
+  const doubled = (e: PointerEvent): boolean => {
+    const previous = lastTap;
+    const double = previous !== null && e.timeStamp - previous.t < DOUBLE_TAP_MS && distance(previous, clientOf(e)) < DOUBLE_TAP_PX;
+    lastTap = double ? null : { ...clientOf(e), t: e.timeStamp };
+    return double;
   };
 
   /** A finger that came down and up in place: selects, puts a new item there, or opens what a second tap follows on. */
@@ -501,17 +547,13 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     }
     // A tap on a handle keeps the selection it belongs to.
     if (touch.handle !== null) return;
-    const previous = lastTap;
-    lastTap = { ...clientOf(e), t: e.timeStamp };
+    const double = doubled(e);
     hooks.clicked(hooks.pageAt(e.clientX, e.clientY));
     if (touch.hit === null) {
       deselect(editor);
       hooks.clickedPaper(hooks.pageAt(e.clientX, e.clientY));
     } else pick(editor, touch.hit);
-    if (previous && e.timeStamp - previous.t < DOUBLE_TAP_MS && distance(previous, clientOf(e)) < DOUBLE_TAP_PX) {
-      lastTap = null;
-      hooks.open(touch.hit, e.clientX, e.clientY);
-    }
+    if (double) hooks.open(touch.hit, e.clientX, e.clientY);
   };
 
   /** A finger lifted: its gesture takes its effect; the one left of a pinch pans on. */
@@ -527,7 +569,12 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       return;
     }
     if (e.pointerId !== finger) return;
-    if (gesture.kind === 'touch') {
+    if (gesture.kind === 'draw') {
+      const tapped = distance(gesture, clientOf(e)) < TOUCH_SLOP_PX;
+      const at = hooks.pageAt(e.clientX, e.clientY);
+      hooks.drawing()?.up(at, false);
+      if (tapped && doubled(e)) hooks.drawing()?.double(at);
+    } else if (gesture.kind === 'touch') {
       clearTimeout(gesture.timer);
       if (!gesture.held) tap(gesture, e);
     } else if (gesture.kind === 'pan' && gesture.samples) startGlide(gesture.samples, e.timeStamp);

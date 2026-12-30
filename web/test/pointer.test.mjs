@@ -85,7 +85,8 @@ function made(id, options, from, to = null) {
 
 test('every tool has a key of its own and makes what it says', () => {
   assert.equal(new Set(tools.map((t) => t.key)).size, tools.length);
-  for (const t of tools) {
+  // Drawings are made on the page, not by a press.
+  for (const t of tools.filter((t) => t.id !== 'draw')) {
     const params = t.make({ staff: 2, p3: 50, p4: 4 }, null, { ...facts, creation: () => [t.code, 0, 100, 5, 0, 120] });
     if (t.id === 'symbol') assert.equal(params, null, 'no symbol is chosen yet');
     else assert.deepEqual(params.slice(0, 2), [t.code, 2], t.id);
