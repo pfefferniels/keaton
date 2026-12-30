@@ -140,10 +140,12 @@ function numberNote(s: NumberSetting, members: Member[]): string | null {
   return common(members.map(({ item, p }) => s.note?.(s.get(p), p, item.context) ?? null));
 }
 
+/** `text` as a note under a control; nothing for none. */
 function note(text: string | null | undefined): HTMLElement[] {
   return text ? [element('span', { className: 'setting-note' }, [text])] : [];
 }
 
+/** A list or buttons; items that differ show none of the options. */
 function choiceControl(s: ChoiceSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
   const current = common(members.map(({ p }) => s.get(p)), sameNumber);
   const chosen = current === null ? -1 : s.options.findIndex((o) => sameValue(o.value, current));
@@ -239,6 +241,7 @@ function control(s: Exclude<Setting, PairSetting>, members: Member[], handlers: 
   }
 }
 
+/** The browser's colour field. */
 function colourControl(s: ColourSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
   const shown = common(members.map(({ p }) => s.get(p)));
   const input = element('input', { type: 'color', id: s.id, value: shown ?? '#000000' });
@@ -246,12 +249,14 @@ function colourControl(s: ColourSetting, members: Member[], handlers: PanelHandl
   return element('div', { className: 'setting-control' }, [showsColours(input), ...note(shown === null ? 'Mixed' : null)]);
 }
 
+/** The button that picks the value of `s` in the symbol dialog. */
 function chooseButton(s: NumberSetting, members: Member[], handlers: PanelHandlers): HTMLButtonElement {
   const button = element('button', { type: 'button', textContent: 'Choose…', title: 'Pick the symbol from the libraries' });
   button.addEventListener('click', () => handlers.pickSymbol((symbol) => apply(s.label, members, (p) => s.set(symbol, p), handlers)));
   return button;
 }
 
+/** Two number fields on one row. */
 function pairControl(s: PairSetting, members: Member[], handlers: PanelHandlers): HTMLElement {
   const halves = s.fields.map((f) =>
     element('div', { className: 'pair-half' }, [

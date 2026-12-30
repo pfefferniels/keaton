@@ -113,7 +113,9 @@ type Gesture =
   /** Two fingers, from their distance and the zoom then; `at` the page point between them. */
   | { kind: 'pinch'; distance: number; zoom: number; at: Point };
 
+/** Fingers on the page. */
 type Touch = Extract<Gesture, { kind: 'touch' }>;
+/** A box being drawn. */
 type BoxGesture = Extract<Gesture, { kind: 'box' }>;
 
 /** A slider or a colour picker: a field with no typing of its own to undo. */

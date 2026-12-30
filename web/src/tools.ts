@@ -10,8 +10,11 @@
 // ends on. The new item is selected, so the side panel shows every parameter
 // it has, to be changed there.
 import type { Place } from './editor';
-import { DOT_FACTOR, noteName, VALUES } from './item-fields';
+import { DOT_FACTOR, keyNames, noteName, VALUES } from './item-fields';
+import { LINE_START } from './items';
+import { BOTTOM_LINE, TOP_LINE } from './staves';
 
+/** One choice of a group. */
 export interface Option {
   value: string;
   label: string;
@@ -55,6 +58,7 @@ export type Shape = 'point' | 'span' | 'reach' | 'text' | 'staff';
 /** What the preview draws under the pointer. */
 export type Look = 'head' | 'mark' | 'arc-up' | 'arc-down' | 'bracket' | 'line' | 'dashed' | 'wedge-open' | 'wedge-close' | 'beam-up' | 'beam-down' | 'barline' | 'text' | 'staff';
 
+/** An insertion mode: what it is called and shows, the options it has and the items it makes. */
 export interface Tool {
   id: string;
   /** The key that chooses it (lower case, or a sign). */
@@ -89,8 +93,6 @@ export interface Tool {
 const MIN_SPAN = 1;
 /** A normal stem's length in scale steps: a beam lies that far beyond the notes its P4 and P5 name. */
 const STEM = 7;
-/** The levels of the bottom and top lines of a five-line staff, which barlines run between. */
-const FIVE_LINES = [3, 11];
 /** The barline type of a bracket, which reaches two steps beyond the staves. */
 const BRACKET = 9;
 /** Symbols below this number are the music font's, kept at four times the size they have in music. */
@@ -102,13 +104,13 @@ const MUSIC_FONT_SYMBOLS = 50;
  * unit whatever the staff's size.
  */
 export const headWidthOf = (step: number) => ((17 / 7) * step) / 150;
-/** Clefs before this position stand at the start of the line (P3 2), others are small clef changes. */
-const LINE_START = 6;
 
+/** A group of `options`, `value` or else the first of them in force. */
 function group(id: string, label: string, options: [value: string, label: string, title?: string][], value?: string, kind: Group['kind'] = 'buttons'): Group {
   return { id, label, kind, options: options.map(([v, l, title]) => ({ value: v, label: l, title })), value: value ?? options[0]?.[0] ?? '' };
 }
 
+/** `params` with zeros up to P`length`. */
 function padded(params: number[], length: number): number[] {
   const p = [...params];
   while (p.length < length) p.push(0);
@@ -146,7 +148,9 @@ function spanned(facts: Facts, word: string, from: Place, to: Place | null, leve
   return p;
 }
 
+/** The label of the option of `g` in force. */
 const optionLabel = (g: Group) => g.options.find((o) => o.value === g.value)?.label ?? g.value;
+/** Its longer name, where it has one. */
 const optionTitle = (g: Group) => {
   const o = g.options.find((o) => o.value === g.value);
   return o?.title ?? o?.label ?? g.value;
@@ -158,6 +162,7 @@ const small = (lvl: number) => lvl + (lvl < 0 ? -100 : 100);
 // ---------------------------------------------------------------------------
 // Icons
 
+/** An icon of `body`, in a 24 × 24 box; one of a short text. */
 const svg = (body: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 const glyph = (text: string, size = 13, style = '') => svg(`<text x="12" y="16.5" text-anchor="middle" font-size="${size}" ${style} fill="currentColor" stroke="none">${text}</text>`);
 
@@ -172,6 +177,7 @@ function valueIcon(head: number, tails: number): string {
   return svg(`<ellipse cx="9" cy="17.5" rx="3.6" ry="2.5" transform="rotate(-20 9 17.5)"${fill} /><path d="M12.4 16.6V3" />${flags}`);
 }
 
+/** The toolbar's icons. */
 const ICONS = {
   select: svg('<path d="M6 3.5v15l4-4 2.6 6 2.4-1-2.6-6H18z" fill="currentColor" stroke="none" />'),
   note: svg('<ellipse cx="9.5" cy="17.5" rx="4" ry="2.8" transform="rotate(-20 9.5 17.5)" fill="currentColor" /><path d="M13.3 16.5V3.5" />'),
@@ -200,6 +206,7 @@ const ICONS = {
 /** Note and rest values from the shortest, so the keys 1 … 8 go from 64th notes to breves. */
 const VALUE_ORDER = [7, 6, 5, 4, 3, 2, 1, 0];
 
+/** The note values, each with its picture, a quarter in force. */
 function valueGroup(): Group {
   const g = group(
     'value',
@@ -211,6 +218,7 @@ function valueGroup(): Group {
   return g;
 }
 
+/** The value of `g` in force in words. */
 const valueName = (g: Group) => VALUES[Number(g.value)]!.name.toLowerCase();
 
 /** A note's look and length: its value (an index of `VALUES`), dots, accidental (P5's units), stem and size. */
@@ -255,8 +263,8 @@ export function restParams(facts: Facts, place: Place, value: number, dots: numb
   return p;
 }
 
-export function createTools(): Tool[] {
-  // Note and rest share their value and dots, as the keys 1 … 8 and . set them.
+/** Notes and rests, which share their value and dots: the keys 1 … 8 and . set them for both. */
+function rhythmTools(): [note: Tool, rest: Tool] {
   const value = valueGroup();
   const dots = group('dots', 'Dots', [
     ['0', '–', 'No dot (. toggles)'],
@@ -327,6 +335,11 @@ export function createTools(): Tool[] {
     look: () => 'mark',
   };
 
+  return [note, rest];
+}
+
+/** Clefs: full size at the start of a line, small elsewhere. */
+function clefTool(): Tool {
   const clefKind = group('clef', 'Clef', [
     ['0', 'Treble'],
     ['1', 'Bass'],
@@ -340,7 +353,7 @@ export function createTools(): Tool[] {
     ['normal', 'Normal'],
     ['small', 'Small'],
   ]);
-  const clef: Tool = {
+  return {
     id: 'clef',
     key: 'c',
     label: 'Clef',
@@ -364,21 +377,23 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionLabel(clefKind)} clef · staff ${place.staff}`,
     look: () => 'mark',
   };
+}
 
-  const MAJOR = ['C♭', 'G♭', 'D♭', 'A♭', 'E♭', 'B♭', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯', 'C♯'];
-  const MINOR = ['a♭', 'e♭', 'b♭', 'f', 'c', 'g', 'd', 'a', 'e', 'b', 'f♯', 'c♯', 'g♯', 'd♯', 'a♯'];
+/** Key signatures of up to seven sharps or flats. */
+function keyTool(): Tool {
   const keyCount = group(
     'key',
     'Key',
     Array.from({ length: 15 }, (_, i): [string, string] => {
       const n = i - 7;
       const signs = n === 0 ? 'no sharps or flats' : `${Math.abs(n)}${n > 0 ? '♯' : '♭'}`;
-      return [String(n), `${signs} · ${MAJOR[i]} major / ${MINOR[i]} minor`];
+      const { major, minor } = keyNames(n);
+      return [String(n), `${signs} · ${major} major / ${minor.toLowerCase()} minor`];
     }),
     '1',
     'select',
   );
-  const key: Tool = {
+  return {
     id: 'key',
     key: 'k',
     label: 'Key signature',
@@ -401,7 +416,10 @@ export function createTools(): Tool[] {
     describe: (place) => `Key signature ${optionLabel(keyCount).split(' · ')[0]} · staff ${place.staff}`,
     look: () => 'mark',
   };
+}
 
+/** Meters. */
+function meterTool(): Tool {
   const meterKind = group('meter', 'Meter', [
     ['4/4', '4/4'],
     ['3/4', '3/4'],
@@ -415,7 +433,7 @@ export function createTools(): Tool[] {
     ['C', 'C', 'Common time'],
     ['¢', '¢', 'Cut time'],
   ]);
-  const meter: Tool = {
+  return {
     id: 'meter',
     key: 'm',
     label: 'Meter',
@@ -441,7 +459,10 @@ export function createTools(): Tool[] {
     describe: (place) => `Meter ${optionLabel(meterKind)} · staff ${place.staff}`,
     look: () => 'mark',
   };
+}
 
+/** Barlines, braces and brackets, from the lowest staff they join to the highest. */
+function barlineTool(): Tool {
   const barKind = group('barline', 'Type', [
     ['0', 'Single'],
     ['1', 'Double'],
@@ -453,7 +474,7 @@ export function createTools(): Tool[] {
     ['8', 'Brace'],
     ['9', 'Bracket'],
   ]);
-  const barline: Tool = {
+  return {
     id: 'barline',
     key: 'b',
     label: 'Barline',
@@ -476,7 +497,7 @@ export function createTools(): Tool[] {
       // Where they have others, P10 and P11 put its ends on those: but a staff of one line
       // alone keeps SCORE's barline through it.
       const [bottom, top] = [facts.lines(low)[0], facts.lines(high)[1]];
-      if ((bottom !== FIVE_LINES[0] || top !== FIVE_LINES[1]) && (high > low || top > bottom)) {
+      if ((bottom !== BOTTOM_LINE || top !== TOP_LINE) && (high > low || top > bottom)) {
         const beyond = Number(barKind.value) === BRACKET ? 2 : 0;
         const ends = padded(p, 11);
         ends[9] = bottom - beyond;
@@ -488,7 +509,10 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionLabel(barKind)} ${Number(barKind.value) >= 8 ? '' : 'barline '}· staff ${place.staff}`.replace('  ', ' '),
     look: () => 'barline',
   };
+}
 
+/** Slurs, ties and endings. */
+function slurTool(): Tool {
   const slurKind = group('slur', 'Kind', [
     ['SLUR', 'Slur ⌒', 'Slur, curving up'],
     ['SLURD', 'Slur ⌣', 'Slur, curving down'],
@@ -497,7 +521,7 @@ export function createTools(): Tool[] {
     ['END1', '1st ending'],
     ['END2', '2nd ending'],
   ]);
-  const slur: Tool = {
+  return {
     id: 'slur',
     key: 's',
     label: 'Slur, tie, ending',
@@ -512,7 +536,10 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionTitle(slurKind)} · staff ${place.staff}`,
     look: () => (slurKind.value.startsWith('END') ? 'bracket' : slurKind.value.endsWith('D') ? 'arc-down' : 'arc-up'),
   };
+}
 
+/** Beams, whose dragged line is the edge the stems end at. */
+function beamTool(): Tool {
   const beams = group('beams', 'Beams', [
     ['1', '1', 'One beam: eighths'],
     ['2', '2', 'Two beams: 16ths'],
@@ -526,7 +553,7 @@ export function createTools(): Tool[] {
   ]);
   /** Stems up for a beam dragged from the middle line up, unless the option says. */
   const beamUp = (from: Place, facts: Facts) => beamStems.value === 'up' || (beamStems.value === 'auto' && from.p4 >= facts.middle(from.staff));
-  const beam: Tool = {
+  return {
     id: 'beam',
     key: 'g',
     label: 'Beam',
@@ -558,15 +585,20 @@ export function createTools(): Tool[] {
     describe: (place) => `Beam (${beams.value}) · staff ${place.staff}`,
     look: (from, facts) => (from && facts && !beamUp(from, facts) ? 'beam-down' : 'beam-up'),
   };
+}
 
-  const LINE_STYLE: Record<string, [word: string, p7: number | null]> = {
-    line: ['LINE', null],
-    dashed: ['DASH', null],
-    dotted: ['LINE', -4],
-    wavy: ['LINE', -1],
-    thin: ['LINE', -2],
-    saw: ['LINE', -3],
-  };
+/** How each style of line is made: a creation word and, where it is not that word's, P7. */
+const LINE_STYLE: Record<string, [word: string, p7: number | null]> = {
+  line: ['LINE', null],
+  dashed: ['DASH', null],
+  dotted: ['LINE', -4],
+  wavy: ['LINE', -1],
+  thin: ['LINE', -2],
+  saw: ['LINE', -3],
+};
+
+/** Lines in SCORE's styles; one dragged straight up or down is vertical. */
+function lineTool(): Tool {
   const lineStyle = group('style', 'Style', [
     ['line', 'Line'],
     ['dashed', 'Dashed'],
@@ -575,7 +607,7 @@ export function createTools(): Tool[] {
     ['thin', 'Wavy, thin'],
     ['saw', 'Sawtooth'],
   ]);
-  const line: Tool = {
+  return {
     id: 'line',
     key: 'l',
     label: 'Line',
@@ -604,12 +636,15 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionLabel(lineStyle)} · staff ${place.staff}`,
     look: () => (lineStyle.value === 'line' ? 'line' : 'dashed'),
   };
+}
 
+/** Crescendo and decrescendo hairpins. */
+function hairpinTool(): Tool {
   const hairpinKind = group('hairpin', 'Kind', [
     ['CRH', 'Crescendo', 'Crescendo hairpin, opening'],
     ['DCH', 'Decrescendo', 'Decrescendo hairpin, closing'],
   ]);
-  const hairpin: Tool = {
+  return {
     id: 'hairpin',
     key: 'h',
     label: 'Hairpin',
@@ -624,7 +659,10 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionLabel(hairpinKind)} · staff ${place.staff}`,
     look: () => (hairpinKind.value === 'CRH' ? 'wedge-open' : 'wedge-close'),
   };
+}
 
+/** Trills, ottavas and pedal lines. */
+function ottavaTool(): Tool {
   const lineKind = group('kind', 'Kind', [
     ['TRILL', 'Trill', 'Trill with a wavy line'],
     ['OVA', '8va', 'An octave higher'],
@@ -632,7 +670,7 @@ export function createTools(): Tool[] {
     ['OMA', '15ma', 'Two octaves higher'],
     ['PEDA', 'Pedal', 'Pedal line'],
   ]);
-  const ottava: Tool = {
+  return {
     id: 'ottava',
     key: 'o',
     label: 'Trill, ottava, pedal',
@@ -647,28 +685,31 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionTitle(lineKind)} · staff ${place.staff}`,
     look: () => 'dashed',
   };
+}
 
-  /** A tool that puts one of SCORE's named library symbols at the point clicked. */
-  function symbolWords(id: string, keyName: string, label: string, title: string, icon: string, words: [string, string, string?][]): Tool {
-    const which = group('symbol', label, words);
-    return {
-      id,
-      key: keyName,
-      label,
-      title,
-      icon,
-      code: 9,
-      shape: 'point',
-      level: 'start',
-      groups: [which],
-      noun: () => optionTitle(which).toLowerCase(),
-      make: (from, _to, facts) => at(facts, which.value, from, true),
-      describe: (place) => `${optionTitle(which)} · staff ${place.staff}`,
-      look: () => 'mark',
-    };
-  }
+/** A tool that puts one of SCORE's named library symbols at the point clicked. */
+function symbolWords(id: string, keyName: string, label: string, title: string, icon: string, words: [string, string, string?][]): Tool {
+  const which = group('symbol', label, words);
+  return {
+    id,
+    key: keyName,
+    label,
+    title,
+    icon,
+    code: 9,
+    shape: 'point',
+    level: 'start',
+    groups: [which],
+    noun: () => optionTitle(which).toLowerCase(),
+    make: (from, _to, facts) => at(facts, which.value, from, true),
+    describe: (place) => `${optionTitle(which)} · staff ${place.staff}`,
+    look: () => 'mark',
+  };
+}
 
-  const dynamic = symbolWords('dynamic', 'd', 'Dynamics', 'Dynamics and expressions: click where it goes', ICONS.dynamic, [
+/** Dynamics and expressions. */
+const dynamicTool = () =>
+  symbolWords('dynamic', 'd', 'Dynamics', 'Dynamics and expressions: click where it goes', ICONS.dynamic, [
     ['PP', 'pp'],
     ['P', 'p'],
     ['MP', 'mp'],
@@ -690,7 +731,9 @@ export function createTools(): Tool[] {
     ['GLI', 'gliss.'],
   ]);
 
-  const articulation = symbolWords('articulation', 'a', 'Articulations', 'Articulations and ornaments: click above or below the note', ICONS.articulation, [
+/** Articulations and ornaments. */
+const articulationTool = () =>
+  symbolWords('articulation', 'a', 'Articulations', 'Articulations and ornaments: click above or below the note', ICONS.articulation, [
     ['STAC', '·', 'Staccato'],
     ['ACN', '>', 'Accent'],
     ['TENU', '–', 'Tenuto'],
@@ -709,8 +752,10 @@ export function createTools(): Tool[] {
     ['AST', '✱', 'Pedal up'],
   ]);
 
+/** Any symbol of the libraries, chosen in the symbol dialog. */
+function symbolTool(): Tool {
   const libraryChoice: Group = { id: 'symbol', label: 'Symbol', kind: 'choose', options: [], value: '' };
-  const symbol: Tool = {
+  return {
     id: 'symbol',
     key: 'y',
     label: 'Symbol',
@@ -731,7 +776,10 @@ export function createTools(): Tool[] {
     describe: (place) => `${libraryChoice.options[0]?.label ?? 'Symbol'} · staff ${place.staff}`,
     look: () => 'mark',
   };
+}
 
+/** Numbers and rehearsal letters, which count on. */
+function numberTool(): Tool {
   const numberKind = group('kind', 'Shows', [
     ['number', '1 2 3', 'A number'],
     ['letter', 'A B C', 'A rehearsal letter'],
@@ -742,11 +790,10 @@ export function createTools(): Tool[] {
     ['1', 'Circle'],
     ['2', 'Box'],
   ]);
-  const shown = () => {
-    const n = Math.max(1, Math.round(Number(numberValue.value) || 1));
-    return numberKind.value === 'letter' ? String.fromCharCode(64 + Math.min(n, 26)) : String(n);
-  };
-  const number: Tool = {
+  /** The number that comes next, a whole one from 1; as a letter no more than Z's 26. */
+  const next = () => Math.max(1, Math.round(Number(numberValue.value) || 1));
+  const letter = () => Math.min(next(), 26);
+  return {
     id: 'number',
     key: '#',
     label: 'Number, rehearsal letter',
@@ -760,25 +807,27 @@ export function createTools(): Tool[] {
     make(from, _to, facts) {
       const p = at(facts, 'NUMB', from, true, 8);
       if (!p) return null;
-      const n = Math.max(1, Math.round(Number(numberValue.value) || 1));
-      p[4] = numberKind.value === 'letter' ? 1000 + Math.min(n, 26) : n;
+      p[4] = numberKind.value === 'letter' ? 1000 + letter() : next();
       p[7] = Number(enclosure.value);
       return p;
     },
-    describe: (place) => `${numberKind.value === 'letter' ? 'Letter' : 'Number'} ${shown()} · staff ${place.staff}`,
+    describe: (place) => `${numberKind.value === 'letter' ? `Letter ${String.fromCharCode(64 + letter())}` : `Number ${next()}`} · staff ${place.staff}`,
     look: () => 'mark',
     placed() {
-      numberValue.value = String(Math.max(1, Math.round(Number(numberValue.value) || 1)) + 1);
+      numberValue.value = String(next() + 1);
     },
   };
+}
 
+/** Boxes, circles and guitar grids. */
+function boxTool(): Tool {
   const shapeKind = group('shape', 'Shape', [
     ['BOX', 'Box'],
     ['CIRCLE', 'Circle'],
     ['DASHED', 'Dashed box'],
     ['GUIT', 'Guitar grid'],
   ]);
-  const box: Tool = {
+  return {
     id: 'box',
     key: 'x',
     label: 'Box, circle, grid',
@@ -798,9 +847,12 @@ export function createTools(): Tool[] {
     describe: (place) => `${optionLabel(shapeKind)} · staff ${place.staff}`,
     look: () => 'mark',
   };
+}
 
+/** Texts, typed on the page; an empty font means the usual one. */
+function textTool(): Tool {
   const font: Group = { id: 'font', label: 'Font', kind: 'select', options: [], value: '-1' };
-  const text: Tool = {
+  return {
     id: 'text',
     key: 't',
     label: 'Text',
@@ -815,13 +867,16 @@ export function createTools(): Tool[] {
     describe: (place) => `Text · staff ${place.staff}`,
     look: () => 'text',
   };
+}
 
+/** New staves. */
+function staffTool(): Tool {
   // P7: 0 the five lines, 301 one line from the third, the middle one, which is where the click puts a staff.
   const staffLines = group('lines', 'Lines', [
     ['0', '5 lines', 'A staff of five lines'],
     ['301', '1 line', 'A staff of one line, the middle one of five'],
   ]);
-  const staff: Tool = {
+  return {
     id: 'staff',
     key: 'f',
     label: 'Staff',
@@ -836,8 +891,29 @@ export function createTools(): Tool[] {
     describe: (place) => `New staff ${place.staff}${staffLines.value === '0' ? '' : ` · ${optionLabel(staffLines)}`}`,
     look: () => 'staff',
   };
+}
 
-  return [note, rest, clef, key, meter, barline, slur, beam, line, hairpin, ottava, dynamic, articulation, symbol, number, box, text, staff];
+/** The insertion modes in the toolbar's order, each with its first options chosen; the options in force are the tools' own from then on. */
+export function createTools(): Tool[] {
+  return [
+    ...rhythmTools(),
+    clefTool(),
+    keyTool(),
+    meterTool(),
+    barlineTool(),
+    slurTool(),
+    beamTool(),
+    lineTool(),
+    hairpinTool(),
+    ottavaTool(),
+    dynamicTool(),
+    articulationTool(),
+    symbolTool(),
+    numberTool(),
+    boxTool(),
+    textTool(),
+    staffTool(),
+  ];
 }
 
 /** The select tool's button: no insertion mode. */

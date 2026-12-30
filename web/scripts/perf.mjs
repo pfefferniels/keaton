@@ -51,6 +51,7 @@ async function highlightCentre(page) {
   });
 }
 
+/** Times the actions on `file` and prints them under `label`. */
 async function measure(label, file) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   await open(page, file);

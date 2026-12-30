@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { runnerImport } = await import(require.resolve('vite').replace(/index\.cjs$/, 'dist/node/index.js'));
+/** The path of a file beside this script. */
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const { module: fields } = await runnerImport(path('../src/item-fields.ts'));
 
@@ -55,22 +56,25 @@ const TEXTS = {
   'f-irregular': ['Bb4 F#5', 'eb', 'F# C# G# D# A# E# B#', ''],
 };
 
-// A small generator of its own, so that a failure comes back (mulberry32).
 let seed = 1;
+/** The next random number from 0 to 1, from a small generator of its own, so that a failure comes back (mulberry32). */
 function random() {
   seed = (seed + 0x6d2b79f5) | 0;
   let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
+/** One of `list`. */
 const any = (list) => list[Math.floor(random() * list.length)];
 
 /** What failed, the first example of each. */
 const failures = new Map();
 const fail = (what, example = '') => failures.has(what) || failures.set(what, example);
 
+/** The settings that `s` is made of. */
 const simple = (s) => (s.kind === 'pair' ? s.fields : [s]);
 
+/** The changes that some value of setting `s` makes to the item `p`. */
 function randomChanges(s, p, ctx) {
   switch (s.kind) {
     case 'number':
@@ -99,6 +103,7 @@ function sameChanges(s, p, ctx) {
   return s.parse(shown, p, ctx) ?? (shown === '' ? [] : null);
 }
 
+/** Sets an item of `code` at random STEPS times, checking what the settings read at each, and returns the parameters that were set. */
 function walk(code) {
   const set = new Set();
   let params = new Float32Array(45);

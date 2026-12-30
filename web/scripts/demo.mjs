@@ -22,6 +22,7 @@ import { open } from './demo/kit.mjs';
 const PIECES = ['palms', 'exercise'];
 
 const args = process.argv.slice(2);
+/** The value of the argument `name=…`, if it is given. */
 const option = (name) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
 const piece = args.find((a) => PIECES.includes(a)) ?? PIECES[0];
 const { default: typeset } = await import(`./demo/${piece}.mjs`);

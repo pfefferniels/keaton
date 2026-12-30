@@ -13,6 +13,7 @@ const publicDir = path.join(web, 'public');
 
 const sources = ['000.mus', 'carmen.mus', 'mozart.mus', 'sonlcs.mus', 'NEWLINE.MUS', 'NEWLIB.MUS'].map((f) => path.join('assets', 'samples', f));
 
+/** The name a score is linked by: "sample-mozart" for mozart.mus. */
 const caseName = (file) => `sample-${path.parse(file).name.toLowerCase()}`;
 
 fs.rmSync(path.join(publicDir, 'samples'), { recursive: true, force: true });

@@ -1458,8 +1458,9 @@ function zoomBy(step: 1 | -1) {
   view.setZoom(stepZoom(view.zoom, step));
 }
 
-/** Undoes or redoes a step of the page shown. */
+/** Undoes a step of the page shown. */
 const undo = () => edit((editor) => editor.undo());
+/** Redoes the step undone last. */
 const redo = () => edit((editor) => editor.redo());
 
 /** The editor's commands, as menus of entries: the `?` dialog lists them. */

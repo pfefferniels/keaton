@@ -100,8 +100,9 @@ function anchorOf(f: ScoreFacts, i: number): Anchor {
   return { code, staff, x, y, level, centre };
 }
 
-/** Page y of a staff's bottom and top lines, as exactly as score-web gives them. */
+/** Page y of a staff's bottom line, as exactly as score-web gives it. */
 const bottomOf = (s: Staff) => levelY(s, s.lowest);
+/** Page y of its top line. */
 const topOf = (s: Staff) => levelY(s, s.lowest + 2 * (s.lines - 1));
 
 /** Kinds of item that line up with each other. */

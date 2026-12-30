@@ -13,6 +13,7 @@ import path from 'node:path';
 
 const [outDir = 'zoom-shots', ...args] = process.argv.slice(2);
 const option = Object.fromEntries(args.map((a) => a.split(/=(.*)/s).slice(0, 2)));
+/** The numbers in "1,2,3". */
 const numbers = (text) => text.split(',').map(Number);
 const sample = option.sample ?? 'mozart.mus';
 const [atX, atY] = numbers(option.at ?? '3000,40000');
