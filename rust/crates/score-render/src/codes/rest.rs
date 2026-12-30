@@ -6,14 +6,17 @@
 //! symbols, -11 … -19 composite rests of 1–9 bars; -44 a two-bar repeat;
 //! +100 puts the rest in parentheses. P4 moves it from its default level,
 //! P6 adds dots (or, from 5, a centring line on the screen; -1 makes it
-//! invisible, grey on the screen), P8 a fermata (-1, -2) or a number above,
-//! P9 the drawn position of whole and longer rests, P10 a shift, P15 a size
-//! factor, P17 moves it to the staff above (1) or below (2).
+//! invisible, grey on the screen; on composite rests the spacing), P8 a
+//! fermata (-1, -2), "G.P." (-3) or a number above, P9 the drawn position of
+//! whole and longer rests (-1: the middle of the bar), P10 a shift, P15 a
+//! size factor, P17 moves it to the staff above (1) or below (2), P30 < 0
+//! leaves out the ledger line. The number or fermata is moved by P16 and P11,
+//! sized by P12 and set in the font P14.
 
 use crate::canvas::Canvas;
 use crate::codes::note::glyph;
-use crate::codes::number::{draw_number, number_text, number_text_call, NumberCall};
-use crate::text::{font_loaded as text_font_loaded, Font};
+use crate::codes::number::{draw_number, number_font_loaded, NumberCall};
+use crate::text::Font;
 use crate::symbols::text_symbol::{draw_text_symbol, text_symbol_font_loaded, TextSymbolCall};
 use crate::colour;
 use crate::document::{Document, ItemRef};
@@ -91,7 +94,7 @@ struct Rest {
 }
 
 impl Rest {
-    /// None for the types the engine does not draw.
+    /// `None` for the types the engine does not draw.
     fn new(doc: &Document<'_>, item: ItemRef<'_>, x_pos: f64) -> Option<Self> {
         let p5 = item.ip(5);
         let parenthesised = p5.abs() >= 100;
@@ -150,6 +153,7 @@ impl Rest {
     }
 }
 
+/// Draws the rest of a code-2 item with its dots, number or fermata.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     draw(doc, item, page::x(item.p(3)), canvas);
 }
@@ -181,9 +185,9 @@ pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, x_pos: f64, canvas: &mut Canv
 
 /// The P9 a redraw writes into a centred rest (CW, P9 = -1): the middle
 /// between the barlines around it, in P3 units, for whole rests and longer
-/// (P5 <= -2). None when the rest is not centred,
-/// no barline follows it, or for the bar rest P5 = -5, which is spread
-/// between the barlines on every draw and keeps P9 = -1.
+/// (P5 <= -2). `None` when the rest is not centred, no barline follows it, or
+/// for the bar rest P5 = -5, which is spread between the barlines on every
+/// draw and keeps P9 = -1.
 pub fn centre(doc: &Document<'_>, item: ItemRef<'_>) -> Option<f32> {
     let cw = Centring::of(doc, item)?;
     (cw.t != T_H_BAR).then(|| cw.bars.centre(cw.rest.unit, cw.t) as f32)
@@ -193,7 +197,8 @@ pub fn centre(doc: &Document<'_>, item: ItemRef<'_>) -> Option<f32> {
 /// edited, which leaving edit mode stores: the centre as [`centre`], or
 /// for the bar rest P5 = -5 its right end. In edit mode the engine looks
 /// for barlines only among the items up to the edited one (ITEM_I); this
-/// scans the whole document.
+/// scans the whole document. `None` for a rest that is not centred or has no
+/// barline after it.
 pub fn edit_p9(doc: &Document<'_>, item: ItemRef<'_>) -> Option<f32> {
     let cw = Centring::of(doc, item)?;
     Some(match cw.t {
@@ -204,7 +209,8 @@ pub fn edit_p9(doc: &Document<'_>, item: ItemRef<'_>) -> Option<f32> {
 
 /// The spacing P6 a draw writes into the edit buffer for a centred
 /// composite rest P5 = -13 or -15 … -19: the bar's width × 1.04167 / STEP.
-/// draw_rest's test (t < -4, t != -6) leaves out -11, -12 and -14.
+/// draw_rest's test (t < -4, t != -6) leaves out -11, -12 and -14. `None` for
+/// these and for every rest that is not centred.
 pub fn edit_spacing(doc: &Document<'_>, item: ItemRef<'_>) -> Option<f32> {
     let cw = Centring::of(doc, item)?;
     let spaced = cw.t < -4 && cw.t != -6;
@@ -216,7 +222,7 @@ pub fn edit_spacing(doc: &Document<'_>, item: ItemRef<'_>) -> Option<f32> {
 }
 
 /// A rest CW centres (P9 = -1, whole rest or longer) and the barlines
-/// around it; None without a barline to its right.
+/// around it.
 struct Centring {
     rest: Rest,
     t: i32,
@@ -226,6 +232,8 @@ struct Centring {
 }
 
 impl Centring {
+    /// `None` for a rest P9 does not centre, one the engine does not draw, or one
+    /// without a barline to its right.
     fn of(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Self> {
         let rest = Rest::new(doc, item, page::x(item.p(3)))?;
         let t = rest.kind + 8;
@@ -266,8 +274,12 @@ struct Bars {
 /// Inner edges of barline types 1–6 for the bar rest, in units.
 const BAR_LEFT_EDGE: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 3.6, 3.4, 4.0];
 const BAR_RIGHT_EDGE: [f32; 7] = [0.0, 1.2, 2.2, 4.4, 1.0, 4.4, 3.0];
+/// The P3 distance of a barline not found yet.
 const NO_BAR: f32 = 9999.0;
 
+/// The [`Bars`] nearest to P3 = `p3`, or `None` without one to the right. A
+/// left one that is missing or far away is set close to the rest. `unit` is
+/// the rest's step unit.
 fn neighbouring_bars(doc: &Document<'_>, item: ItemRef<'_>, p3: f64, unit: f64) -> Option<Bars> {
     let staff = item.staff();
     let composite = item.p(5) < -4.0;
@@ -406,8 +418,8 @@ fn number_call(doc: &Document<'_>, item: ItemRef<'_>, rest: &Rest, number: i32, 
     }
 }
 
-/// The font a rest leaves loaded for the next item:
-/// that of its number. The number's position does not matter for it.
+/// The font a rest leaves loaded for the next item: that of its number or of
+/// its "G.P.", or `None` without either.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     let rest = Rest::new(doc, item, page::x(item.p(3)))?;
     if rest.dots < 0 || rest.kind == H_BAR {
@@ -415,11 +427,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     }
     match rest.number {
         GENERAL_PAUSE => text_symbol_font_loaded(doc, &general_pause_call(doc, item, &rest, rest.size)),
-        n if n > 0 => {
-            let call = number_call(doc, item, &rest, n, rest.size);
-            let text = number_text(call.value, call.p5, call.p17, call.p18);
-            text_font_loaded(doc, &number_text_call(&call, Pos::default(), &text, Font::TIMES))
-        }
+        n if n > 0 => number_font_loaded(doc, Pos::default(), &number_call(doc, item, &rest, n, rest.size)),
         _ => None,
     }
 }
@@ -588,6 +596,8 @@ impl Drawing<'_, '_, '_> {
         self.canvas.colour = own;
     }
 
+    /// The fermata P8 = -1, or -2 for one turned over below the rest; P8 = -3
+    /// writes "G.P." instead.
     fn fermata(&mut self, x: f64, number: i32, size: f64) {
         let rest = *self.rest;
         let item = self.item;
@@ -762,5 +772,19 @@ mod tests {
         let with: Vec<i32> = (11..=19).filter(|&n| spaced(-(n as f32))).collect();
         assert_eq!(with, vec![13, 15, 16, 17, 18, 19]);
         assert!(!spaced(-2.0));
+    }
+
+    #[test]
+    fn whole_and_longer_rests_are_centred_in_the_bar() {
+        let whole = file(&[2.0, 1.0, 65.0, 0.0, -2.0, 0.0, 0.0, 0.0, -1.0]);
+        let doc = Document::new(&whole);
+        let middle = centre(&doc, rest(&doc)).expect("a centred rest");
+        assert!((middle - 90.0).abs() < 2.0, "{middle}");
+        let quarter = file(&[2.0, 1.0, 65.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]);
+        let doc = Document::new(&quarter);
+        assert_eq!(centre(&doc, rest(&doc)), None);
+        let last = file(&[2.0, 1.0, 130.0, 0.0, -2.0, 0.0, 0.0, 0.0, -1.0]);
+        let doc = Document::new(&last);
+        assert_eq!(centre(&doc, rest(&doc)), None, "no barline follows");
     }
 }

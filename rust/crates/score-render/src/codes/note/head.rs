@@ -4,13 +4,15 @@
 //! (P20 widens them), 8 and 9 the library symbols 95 and 139, 7 nothing;
 //! any other P6 is a library symbol drawn by draw_symbol at 0.833. P6 + 10
 //! adds parentheses (symbol 208), moved out for an accidental and for dots.
+//! 20–25 are AlphaNotes, heads with a letter in them: P21 its font, P22/P23
+//! its displacement, P24 its size.
 
 use super::glyph;
 use super::Note;
 use crate::canvas::Canvas;
-use crate::codes::number::{draw_number, number_text, number_text_call, NumberCall};
+use crate::codes::number::{draw_number, number_font_loaded, NumberCall};
 use crate::display::Colour;
-use crate::text::{font_loaded as text_font_loaded, Font};
+use crate::text::Font;
 use score_format::Item;
 use crate::page::P3_UNIT;
 use crate::document::{Document, ItemRef};
@@ -48,6 +50,7 @@ const HOLLOW_ALPHA_HEAD: i32 = 88;
 /// The head width the routine leaves for the stem and tails, in units.
 pub const ALPHA_WIDTH: f32 = 17.1;
 
+/// Whether P6 = `p6` is an AlphaNote.
 pub fn is_alpha(p6: i32) -> bool {
     ALPHA_NOTES.contains(&unparenthesised(p6).abs())
 }
@@ -66,6 +69,7 @@ pub fn drawn(note: &Note) -> bool {
     note.head >= 0 || note.head <= -20
 }
 
+/// Draws the head P6 names, with its parentheses or letter.
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
     let p6 = item.ip(6);
     if note.alpha {
@@ -92,10 +96,9 @@ pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Can
     }
 }
 
-/// An AlphaNote head: for a hollow head on a line first a white box that
-/// hides the staff line, then symbol 89 (88 hollow) through the
-/// code-9 path, which places it from P3/P4 on the staff's own step. The
-/// letter needs draw_number and is not drawn yet.
+/// An AlphaNote: symbol 89 (88 hollow) through the code-9 path, which places
+/// it from P3/P4 on the staff's own step, and on the screen its letter. A
+/// hollow head on a line first hides the staff line.
 fn alpha_head(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
     let staff = doc.staff_of(item);
     let hollow = item.ip(6) < 0;
@@ -127,16 +130,14 @@ fn alpha_letter(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, size: f64, c
     canvas.colour = own;
 }
 
-/// The font an AlphaNote's letter leaves loaded.
+/// The font an AlphaNote's letter leaves loaded, or `None` where no letter is
+/// drawn.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>, note: &Note) -> Option<Font> {
     if !note.alpha || !doc.screen() {
         return None;
     }
     let changed = letter_item(item, note, alpha_size(item))?;
-    let letter_item = item.changed(&changed);
-    let call = NumberCall::of(letter_item);
-    let text = number_text(call.value, call.p5, call.p17, call.p18);
-    text_font_loaded(doc, &number_text_call(&call, Pos::default(), &text, Font::TIMES))
+    number_font_loaded(doc, Pos::default(), &NumberCall::of(item.changed(&changed)))
 }
 
 /// P15 as the AlphaNote routines use it (0 read as 1).
@@ -147,7 +148,7 @@ fn alpha_size(item: ItemRef<'_>) -> f64 {
     }
 }
 
-/// The code-10 item the engine draws as the letter; None from P6 ±24 on.
+/// The code-10 item the engine draws as the letter, or `None` from P6 ±24 on.
 fn letter_item(item: ItemRef<'_>, note: &Note, size: f64) -> Option<Item> {
     let kind = unparenthesised(item.ip(6)).abs();
     let clef_shift = match kind {
@@ -208,6 +209,7 @@ pub(super) fn white_box(canvas: &mut Canvas<'_>, centre: Pos, step: f64, size: (
 
 const MASK_COLOUR: Colour = Colour { r: 255, g: 255, b: 255 };
 
+/// Symbol 208 on either side of the head, clear of its accidental and dots.
 fn parentheses(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
     let left = match item.ip(5) % 10 {
         0 => constant(LEFT_PARENTHESIS),
@@ -230,6 +232,7 @@ fn parentheses(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut 
 
 #[cfg(test)]
 mod tests {
+    use super::{is_alpha, unparenthesised};
     use crate::testing::{file, shapes};
     use crate::display::Colour;
 
@@ -241,5 +244,12 @@ mod tests {
         params[19] = 1.0;
         let file = file(&[&params]);
         assert_eq!(shapes(&file, 1)[0].colour, Colour { r: 255, g: 255, b: 255 });
+    }
+
+    #[test]
+    fn alpha_notes_are_heads_20_to_25_of_either_sign() {
+        assert!([20, 25, -20, -25].into_iter().all(is_alpha));
+        assert!(![0, 10, 19, 26, -19].into_iter().any(is_alpha));
+        assert_eq!([0, 9, 10, 19, 20].map(unparenthesised), [0, 9, 0, 9, 20]);
     }
 }

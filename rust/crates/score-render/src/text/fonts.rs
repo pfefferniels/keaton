@@ -93,6 +93,7 @@ impl Font {
         self.0 % 100
     }
 
+    /// Whether the letters are outlined: fonts from 100 on (`__nn`).
     pub fn outline(self) -> bool {
         self.0 >= 100
     }

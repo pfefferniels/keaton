@@ -12,12 +12,12 @@ use crate::codes;
 use crate::display::{print_pen, Colour, Point, PEN};
 use crate::document::{Document, ItemRef};
 use crate::geometry::{outline_only, rotate_points};
-use crate::page::{is_recto, RECTO_SHIFT};
+use crate::page;
 use score_format::Symbol;
 use crate::staff::STEP_UNIT;
 use crate::symbols::smooth::Outline;
 use crate::symbols::Scale;
-use crate::units::{amod, nint, real, trunc, Pos};
+use crate::units::{nint, real, size_factor, trunc, Pos};
 
 /// What draw_symbol is called with besides the position. Sizes are REAL*4
 /// values.
@@ -64,6 +64,8 @@ pub struct ItemContext {
 }
 
 impl ItemContext {
+    /// The parameters of `item`; its pixel thickness is P16 for numbers and
+    /// meters and P10 for every other code.
     pub fn of(item: ItemRef<'_>) -> Self {
         let ip = |n: usize| item.ip(n);
         let pixels = match item.code() {
@@ -81,13 +83,11 @@ const SMALL_SYMBOL_SIZE: f32 = 0.3;
 const FIRST_THIN_SYMBOL: i32 = 45;
 /// Symbols drawn at the size of a size-1 staff whatever their staff.
 const STAFF_INDEPENDENT_SYMBOLS: std::ops::RangeInclusive<i32> = 1300..=1304;
-/// draw_symbol's size factors drop their hundreds (part-extractor flags).
-const SIZE_FLAGS: f64 = 100.0;
 
 /// draw_symbol for a symbol drawn from the library, at `at` on a
-/// staff whose step unit is `step` (the engine's STEP). Text symbols and the
-/// code-9 term library (3000-3099) are not drawn here; neither is the
-/// rotation centre code 16 uses.
+/// staff whose step unit is `step` (the engine's STEP). Draws nothing for a
+/// symbol no library has, for text symbols and terms (3000-3099), and for
+/// symbols 1300-1304 where they are hidden.
 pub fn draw_library_symbol(
     doc: &Document<'_>,
     context: &ItemContext,
@@ -169,13 +169,10 @@ pub fn draw_scaled_symbol(
 }
 
 /// Engine units per library unit for `call` on a staff with step unit
-/// `step`: the size factors (AMOD 100, 0 read as 1, the vertical size 0
-/// read as the horizontal) times `normal_size` and STEP, as REAL*4.
+/// `step`: the size factors ([`size_factor`], the vertical size 0 read as
+/// the horizontal) times `normal_size` and STEP, as REAL*4.
 pub fn library_unit(step: f64, call: &SymbolCall, normal_size: f64) -> Scale {
-    let size_x = match real(amod(call.size_x, SIZE_FLAGS)) {
-        0.0 => 1.0,
-        s => s,
-    };
+    let size_x = size_factor(call.size_x);
     let size_y = if call.size_y == 0.0 { size_x } else { call.size_y };
     let (size_x, size_y) =
         if normal_size == 1.0 { (size_x, size_y) } else { (real(size_x * normal_size), real(size_y * normal_size)) };
@@ -253,8 +250,7 @@ pub fn draw_missing_symbol(canvas: &mut Canvas<'_>, staff: i32, at: Pos, unit: S
     let characters = label.chars().count().max(1) as f64;
     let size = (height * LABEL_HEIGHT).min(LABEL_WIDTH * width / (characters * LABEL_ADVANCE));
     // Text positions get the recto shift from their module, not from the canvas.
-    let recto = if is_recto(staff) { RECTO_SHIFT } else { 0 };
-    let x = recto + nint(left + (width - characters * LABEL_ADVANCE * size) / 2.0);
+    let x = page::recto_shift(staff) + nint(left + (width - characters * LABEL_ADVANCE * size) / 2.0);
     let baseline = nint(at.y - LABEL_DROP * size);
     let style = TextStyle {
         font: "Helvetica".to_string(),
@@ -296,13 +292,14 @@ const TEXT_SYMBOLS: [(i32, &str); 21] = [
     (276, "G.P."),
 ];
 
-/// Whether draw_symbol writes symbol `number` as text: its text path is not
-/// ported yet, so nothing is drawn for these.
+/// Whether draw_symbol writes symbol `number` as text. [`draw_library_symbol`]
+/// draws nothing for these, [`super::draw_text_symbol`] draws them.
 pub fn is_text_symbol(number: i32) -> bool {
-    TEXT_SYMBOLS.iter().any(|&(n, _)| n == number)
+    symbol_text(number).is_some()
 }
 
-/// The text draw_symbol writes for symbol `number`, in SCORE's text coding.
+/// The text draw_symbol writes for symbol `number`, in SCORE's text coding, or
+/// `None` for symbols drawn as outlines.
 pub fn symbol_text(number: i32) -> Option<&'static str> {
     TEXT_SYMBOLS.iter().find(|&&(n, _)| n == number).map(|&(_, text)| text)
 }

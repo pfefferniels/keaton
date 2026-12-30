@@ -5,8 +5,10 @@
 //! ```
 //!
 //! and draws only its own item; the canvas tags every shape and text run with
-//! the item's id. A module is owned by one implementer, and adding a code
-//! touches no file but its own: the table below already names every module.
+//! the item's id. The module's text says what it draws and which parameters
+//! it reads. Not repeated there are those that mean the same for every code:
+//! P2 the staff, P3 and P4 the position ([`Document::position`]), P25 the
+//! opacity ([`ItemRef::opacity`]) and P26 the colour of the item.
 
 use crate::canvas::Canvas;
 use crate::document::{Document, ItemRef};
@@ -47,9 +49,12 @@ pub const TEXT: i32 = 16;
 pub const KEY: i32 = 17;
 pub const METER: i32 = 18;
 
+/// Draws one item on its canvas; what it draws is read from the item, the
+/// document and the canvas's colour and opacity.
 pub type RenderFn = fn(&Document<'_>, ItemRef<'_>, &mut Canvas<'_>);
 
-/// The module that draws items with code `code`; code 13 does not exist.
+/// What draws items with code `code`, or `None` for codes that draw nothing;
+/// code 13 does not exist.
 pub fn renderer(code: i32) -> Option<RenderFn> {
     let f: RenderFn = match code {
         NOTE => note::render,

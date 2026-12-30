@@ -38,6 +38,7 @@ struct Run {
 }
 
 impl Run {
+    /// How many lines the run has; 0 or less draws none.
     fn count(&self) -> i32 {
         (self.last - self.first + self.step) / self.step
     }
@@ -50,6 +51,8 @@ pub fn wanted(note: &Note, item: ItemRef<'_>) -> bool {
     p30 != 0 || (!suppressed && (note.level <= BELOW_STAFF || note.level >= ABOVE_STAFF || note.ledger_start != 0))
 }
 
+/// Draws the ledger lines and flushes the canvas, in the staff's colour unless
+/// P27 is set. P30 < 0 draws none.
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
     let Some(run) = run(note, item.ip(30)) else { return };
     let overhang = real(note.unit * constant(OVERHANG));
@@ -87,7 +90,7 @@ fn print_width(doc: &Document<'_>, item: ItemRef<'_>, note: &Note) -> i32 {
     }
 }
 
-/// The lines for P30 = `p30` (0: by the note's level), or None for P30 < 0.
+/// The lines for P30 = `p30` (0: by the note's level), or `None` for P30 < 0.
 fn run(note: &Note, p30: i32) -> Option<Run> {
     if p30 < 0 {
         return None;
@@ -142,4 +145,41 @@ fn flush_in_staff_colour(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Can
     (canvas.colour, canvas.opacity) = (colour::of(staff_p26, doc.options.medium), staff_opacity);
     canvas.flush();
     (canvas.colour, canvas.opacity) = own;
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::{file, shapes};
+
+    /// The heights of the ledger lines of a stemless note at level `p4` with
+    /// P30 = `p30`, in scale steps above P4 = 0, bottom up.
+    fn levels(p4: f32, p30: f32) -> Vec<i32> {
+        let mut params = [0.0_f32; 30];
+        (params[0], params[1], params[2], params[3], params[29]) = (1.0, 1.0, 20.0, p4, p30);
+        let level = |y: i32| (y - crate::page::page_offset(1).y + 24525 + 87).div_euclid(175);
+        let mut levels: Vec<i32> = shapes(&file(&[&params]), 1)
+            .iter()
+            .filter(|s| s.kind == crate::ShapeKind::Stroke)
+            .flat_map(|s| s.paths.iter().map(|path| level(path[0].y)))
+            .collect();
+        levels.sort_unstable();
+        levels
+    }
+
+    #[test]
+    fn notes_off_the_staff_get_a_line_every_other_step() {
+        assert_eq!(levels(7.0, 0.0), []);
+        assert_eq!(levels(12.0, 0.0), []);
+        assert_eq!(levels(13.0, 0.0), [13]);
+        assert_eq!(levels(16.0, 0.0), [13, 15]);
+        assert_eq!(levels(1.0, 0.0), [1]);
+        assert_eq!(levels(-2.0, 0.0), [-1, 1]);
+    }
+
+    #[test]
+    fn p30_counts_and_places_the_lines() {
+        assert_eq!(levels(15.0, -1.0), []);
+        assert_eq!(levels(7.0, 12.0), [7, 9], "2 from the head upward");
+        assert_eq!(levels(7.0, 42.0), [5, 7], "2 from the head downward");
+    }
 }

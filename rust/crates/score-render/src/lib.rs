@@ -1,15 +1,6 @@
 //! Rendering of SCORE items into display lists: placed as WinScore's engine
 //! places them, drawn as SCORE prints them.
 //!
-//! ```no_run
-//! # let bytes = std::fs::read("in.mus").unwrap();
-//! let file = score_format::MusFile::parse(&bytes).unwrap();
-//! let doc = score_render::Document::new(&file);
-//! let list = score_render::render(&doc);
-//! use score_render::svg::{to_svg, SvgOptions, Viewport};
-//! let svg = to_svg(&list, &SvgOptions::new(Viewport::paper(doc.page.paper)));
-//! ```
-//!
 //! # Coordinates
 //!
 //! The display list is in page coordinates: engine units of 1/4000 inch, y
@@ -31,6 +22,25 @@
 //!   it emits carries `source: Some(ItemId(index))`.
 //! * [`display`]: the output types, mirroring the engine's vector and text streams.
 //! * [`svg`]: an SVG writer for display lists.
+//!
+//! # Examples
+//!
+//! ```
+//! use score_format::{Item, MusFile};
+//! use score_render::svg::{to_svg, SvgOptions, Viewport};
+//! use score_render::{render, Document, ItemId};
+//!
+//! // One staff, number 1, from P3 = 0.
+//! let staff = Item::from_values(&[8.0, 1.0, 0.0]);
+//! let file = MusFile { items: vec![staff], ..MusFile::empty() };
+//! let doc = Document::new(&file);
+//! let list = render(&doc);
+//! assert_eq!(list.shapes.len(), 5);
+//! assert_eq!(list.shapes[0].source, Some(ItemId(0)));
+//!
+//! let svg = to_svg(&list, &SvgOptions::new(Viewport::paper(doc.page.paper)));
+//! assert!(svg.starts_with("<svg"));
+//! ```
 
 pub mod canvas;
 pub mod codes;
@@ -54,20 +64,23 @@ pub use document::{Document, ItemRef, Medium, Options};
 
 use canvas::{Canvas, Stream};
 
-/// Draws every item of the document, in file order.
+/// Draws every item of the document, in file order. Items of unknown codes
+/// draw nothing.
 pub fn render(doc: &Document<'_>) -> DisplayList {
     let mut stream = Stream::default();
     doc.items().for_each(|item| draw(doc, item, &mut stream));
     stream.list
 }
 
-/// Draws one item and appends it to `list`.
+/// Appends what `item` draws to `list`. The item need not be one of the
+/// document's own, but is placed on the document's staves.
 pub fn render_item(doc: &Document<'_>, item: ItemRef<'_>, list: &mut DisplayList) {
     let mut stream = Stream::new(std::mem::take(list));
     draw(doc, item, &mut stream);
     *list = stream.list;
 }
 
+/// Adds what `item` draws to `stream`; items of unknown codes draw nothing.
 fn draw(doc: &Document<'_>, item: ItemRef<'_>, stream: &mut Stream) {
     if let Some(render) = codes::renderer(item.code()) {
         let mut canvas = Canvas::new(stream, item.id, item.staff(), item.colour(doc.options.medium));

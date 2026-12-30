@@ -5,8 +5,9 @@
 //! cuts the stream into objects. A canvas reproduces this chain for one item:
 //! modules add points in internal coordinates (see [`crate::units`]), and on
 //! flush the canvas moves them onto the page and appends them to the display
-//! list as the shell would decode them. Everything is tagged with the item's id and
-//! drawn in the canvas colour and opacity current at flush time.
+//! list as the shell would decode them. Everything is tagged with the item's
+//! id; shapes take the canvas colour and opacity current at flush time, text
+//! those current when it is added.
 
 use crate::display::{Colour, DisplayList, ItemId, PlacedText, Point, Shape, ShapeKind, TextRun};
 use crate::page::{page_offset, PAPER_ORIGIN};
@@ -20,7 +21,7 @@ pub const TEXT_BASELINE: i32 = 96;
 pub enum Pen {
     /// 0: continues the current path.
     Continue,
-    /// 1: starts a polyline drawn with a one-unit pen.
+    /// 1: starts a polyline.
     Stroke,
     /// 2: starts a filled object (even-odd rule).
     Fill,
@@ -44,6 +45,8 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Appends to `list`. A lone path start at the end of what it already holds
+    /// is not replaced by the next start.
     pub fn new(list: DisplayList) -> Self {
         Self { list, last_pen: None }
     }
@@ -110,6 +113,9 @@ pub fn text_origin(at: Point) -> Point {
     at.shifted(-PAPER_ORIGIN.x, TEXT_BASELINE - PAPER_ORIGIN.y)
 }
 
+/// The drawing surface of one item. Points gather in internal coordinates and
+/// reach the display list on [`Canvas::flush`], text at once; points that are
+/// never flushed are lost.
 pub struct Canvas<'a> {
     stream: &'a mut Stream,
     source: ItemId,
@@ -117,8 +123,10 @@ pub struct Canvas<'a> {
     buffer: Vec<BufferPoint>,
     /// Pen widths set with [`Canvas::set_width`]: (buffer index, width).
     widths: Vec<(usize, f32)>,
+    /// Of the text added next and of every shape in the buffer when it is
+    /// flushed.
     pub colour: Colour,
-    /// From 0 to 1; a new canvas is opaque.
+    /// From 0 to 1, applied as `colour` is; a new canvas is opaque.
     pub opacity: f32,
 }
 
@@ -130,7 +138,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// The pen width, in engine units, of the shapes started from here on
-    /// (0, the default, is the output's pen, [`crate::display::PEN`]).
+    /// until the next flush (0, the default, is the output's pen,
+    /// [`crate::display::PEN`]).
     pub fn set_width(&mut self, width: f32) {
         let at = self.buffer.len();
         self.widths.retain(|&(i, _)| i < at);
@@ -143,6 +152,7 @@ impl<'a> Canvas<'a> {
         self.widths.last().map_or(0.0, |&(_, width)| width)
     }
 
+    /// The item every shape and text run is tagged with.
     pub fn source(&self) -> ItemId {
         self.source
     }
@@ -159,7 +169,7 @@ impl<'a> Canvas<'a> {
         self.point(to, Pen::Continue);
     }
 
-    /// An open polyline drawn with a one-unit pen.
+    /// An open polyline.
     pub fn stroke<P: Into<Pos>>(&mut self, points: impl IntoIterator<Item = P>) {
         self.path(Pen::Stroke, points);
     }
@@ -172,6 +182,8 @@ impl<'a> Canvas<'a> {
             .for_each(|(i, path)| self.path(if i == 0 { Pen::Fill } else { Pen::SubPath }, path));
     }
 
+    /// Adds `points` as one path begun with the pen `start`; without points
+    /// adds nothing.
     fn path<P: Into<Pos>>(&mut self, start: Pen, points: impl IntoIterator<Item = P>) {
         points
             .into_iter()
@@ -184,7 +196,8 @@ impl<'a> Canvas<'a> {
         &mut self.buffer
     }
 
-    /// Writes the buffered points to the stream, as the engine does after each item.
+    /// Writes the buffered points to the stream, as the engine does after each
+    /// item, and empties the buffer. The pen width is the default one again.
     pub fn flush(&mut self) {
         let (offset, paint, source) = (self.offset, (self.colour, self.opacity), self.source);
         let mut widths = self.widths.drain(..).peekable();

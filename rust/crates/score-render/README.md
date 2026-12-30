@@ -38,8 +38,8 @@ Use these instead of writing local copies.
 
 | Where | What |
 |---|---|
-| `units` | `real` (REAL*4 store), `constant` (REAL*4 constant), `trunc`, `nint`, `amod`, `Pos` |
-| `geometry` | `rotate_points` (degrees clockwise), `rotate_points_radians` (radians counter-clockwise), `turned`, `outline_only` (filled parts as outlines, as P8 < 0 asks), `spline_through`; `print_width`, `PRINT_PIXEL`, `HAIRLINE` |
+| `units` | `real` (REAL*4 store), `constant` (REAL*4 constant), `trunc`, `nint`, `amod`, `size_factor` (P6 and P7 without their hundreds, 0 as 1), `Pos` |
+| `geometry` | `rotate_points` (degrees clockwise), `rotate_points_radians` (radians counter-clockwise), `turned`, `outline_only` (filled parts as outlines, as P8 < 0 asks), `spline_through`; `PRINT_PIXEL`, `HAIRLINE` |
 | `trig` | `CIRCLE`: the engine's table of 100·sin/100·cos per degree |
 | `symbols` | `SymbolLibrary` (`doc.symbols()`), `draw_library_symbol`, `draw_scaled_symbol`, `draw_clef`, `draw_missing_symbol`, `ItemContext` (the item globals these read); outlines are smoothed once per symbol (`symbols::smooth`) |
 | `codes::boxes` | `draw_box` with a `BoxCall`, with print widths |
@@ -53,7 +53,7 @@ Use these instead of writing local copies.
 
 Positions are the engine's; the drawing is not its screen's. Where something needs to know how it should look on paper, it follows SCORE's PostScript print output, which the engine writes when printing (OUTPUT_MODE == -1).
 
-- Widths: outputs draw every polyline and every filled shape's outline with a pen, by default `PEN` (1/150 inch, the prologue's `wdl lw`). `canvas.set_width(w)` gives the shapes started after it a pen `w` engine units wide (0 is the default pen); set it back to 0 after the item's thick part, or restore the caller's (`canvas.width()`). SCORE's print routines set widths with a print-width marker `w` and reset them afterwards; `print_pen(w)` is the pen after such a marker, `geometry::print_width(w)` the same as a `set_width` argument. Use the `w` the print path passes, on every medium, where the engine's screen draws copies 14 units apart or rings. Widths in print pixels (barlines) count `geometry::PRINT_PIXEL`.
+- Widths: outputs draw every polyline and every filled shape's outline with a pen, by default `PEN` (1/150 inch, the prologue's `wdl lw`). `canvas.set_width(w)` gives the shapes started after it a pen `w` engine units wide (0 is the default pen); set it back to 0 after the item's thick part, or restore the caller's (`canvas.width()`). SCORE's print routines set widths with a print-width marker `w` and reset them afterwards; `display::print_pen(w)` is the pen after such a marker. Use the `w` the print path passes, on every medium, where the engine's screen draws copies 14 units apart or rings. Widths in print pixels (barlines) count `geometry::PRINT_PIXEL`.
 - Curves: library symbols are drawn as smoothed outlines of their stored polygons (`symbols::smooth`), slurs and ties along their curve sampled finely with the thickness along the normal, dots and repeat dots round.
 - Engine bugs that only spoil the picture are not reproduced; each module says where it departs from the engine.
 - `doc.screen()` keeps the editing aids of the screen: grey invisible items, white shown light grey, staff numbers, placeholders for missing symbols.

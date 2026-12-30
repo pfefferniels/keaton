@@ -11,7 +11,8 @@
 //! [`symbols::draw_text_symbol`], and the terms 3000-3099 from the term
 //! library (`scorlib/CODE9.DAT`) through draw_text. A symbol or term that
 //! is not there shows a placeholder on the screen
-//! ([`symbols::draw_missing_symbol`]); the engine draws nothing.
+//! ([`symbols::draw_missing_symbol`]); the engine draws nothing. What else a
+//! term reads is said at `draw_term`.
 
 use std::sync::OnceLock;
 
@@ -21,8 +22,9 @@ use crate::document::{Document, ItemRef};
 use crate::symbols::library::{is_missing, is_text_symbol, library_unit, normal_size, shows_missing};
 use crate::symbols::{self, ItemContext, SymbolCall, TextSymbolCall};
 use crate::text::{self, draw_text, Font, TextCall};
-use crate::units::{amod, constant, integer, real};
+use crate::units::{constant, integer, real, size_factor};
 
+/// Draws the library symbol, text symbol or term P5 of a code-9 item.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let ip = |n: usize| item.ip(n);
     let number = ip(5).max(0);
@@ -76,6 +78,7 @@ const TEXT_COLUMN: usize = 5;
 const LINE_LENGTH: usize = 160;
 
 impl TermLibrary {
+    /// The terms of a `CODE9.DAT` file, up to the engine's limits.
     pub fn parse(bytes: &[u8]) -> Self {
         let lines = bytes
             .split(|&b| b == b'\n')
@@ -93,13 +96,15 @@ impl TermLibrary {
         Self { terms }
     }
 
-    /// WinScore's own `scorlib/CODE9.DAT`, embedded at build time.
+    /// WinScore's own `scorlib/CODE9.DAT`, embedded at build time; no terms
+    /// without the `bundled-symbols` feature.
     pub fn bundled() -> &'static TermLibrary {
         static BUNDLED: OnceLock<TermLibrary> = OnceLock::new();
         BUNDLED.get_or_init(|| TermLibrary::parse(BUNDLED_TERMS))
     }
 
-    /// The text of term `number` (3000-3099), in SCORE's text coding.
+    /// The text of term `number` (3000-3099) in SCORE's text coding, or `None`
+    /// past the library's last term.
     pub fn term(&self, number: i32) -> Option<&[u8]> {
         let index = usize::try_from(number - TERMS.start()).ok()?;
         self.terms.get(index).map(Vec::as_slice)
@@ -132,10 +137,7 @@ fn draw_term(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, num
 /// The draw_text call for term `text` of `item`, given the font current before it.
 fn term_call<'t>(doc: &Document<'_>, item: ItemRef<'_>, text: &'t [u8], current_font: Font) -> TextCall<'t> {
     let p = |n: usize| item.p(n);
-    let size_x = match real(amod(f64::from(p(6)), 100.0)) {
-        0.0 => 1.0,
-        s => s,
-    };
+    let size_x = size_factor(f64::from(p(6)));
     let size_y = if p(7) == 0.0 { size_x } else { f64::from(p(7)) };
     let scaled = |s: f64| real(s * constant(TERM_SCALE)) as f32;
     let colour = match (p(26), p(14)) {
@@ -162,8 +164,9 @@ fn term_call<'t>(doc: &Document<'_>, item: ItemRef<'_>, text: &'t [u8], current_
     }
 }
 
-/// The font a code-9 item leaves loaded (draw_item makes it the
-/// current font): that of the last text record a term or text symbol draws.
+/// The font a code-9 item leaves loaded (draw_item makes it the current
+/// font): that of the last text record a term or text symbol draws, or `None`
+/// for a symbol drawn as an outline.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     let number = item.ip(5).max(0);
     if TERMS.contains(&number) {

@@ -4,14 +4,22 @@
 //! levels, P7 curvature in scale steps, P8 where the ends sit on the notes
 //! (1–9: brackets and endings instead), P9 flattening (99: triangle), P10
 //! centre of the curve, P11 dashes or dots, P12 half slurs (1, 2) or a
-//! change of direction (-1), P13 thickness, P14/P15 the visible part, P16 = 1
-//! end offsets P17/P18, P19 where the thickness is reached, P20 note width,
-//! P27–P29 a slash. The slur is built level from its left end and then
-//! turned through the angle of P4–P5. A slur reads no other item.
+//! change of direction (-1), P13 thickness, P14/P15 the visible part, P16 a
+//! number in the slur, moved by P17/P18, or 1 for end offsets P17/P18, P19
+//! where the thickness is reached, P20 note width, P27–P29 a slash. The slur
+//! is built level from its left end and then turned through the angle of
+//! P4–P5.
+//!
+//! P8 = 3 is a tuplet bracket, any other from 1 to 9 an ending, both P7 scale
+//! steps high: P9 the number (below 0: open or without it), P10 its place in
+//! a tuplet bracket, P11 the gap for it, P12 length of the right hook or size
+//! of the ending's full stop, P13 leaves out hooks, P14 font, P16–P18 as for
+//! slurs (P17 also a letter after an ending's number), P19 rotation, P21 size
+//! of the number, P23 width of the gap. A code-5 item reads no other item.
 //!
 //! The curve is sampled as the engine samples it, at two points per 200
 //! units, and followed between the samples, thickened along its normal
-//! ([`Smooth`]); the engine draws only the samples, which leaves short slurs
+//! (`Smooth`); the engine draws only the samples, which leaves short slurs
 //! and ties with visible corners and a flat top, and thickens them upright,
 //! which leaves steep ends thin.
 
@@ -45,6 +53,7 @@ const DOT: [f32; 11] = [-1.6, -1.6, -0.6, 0.6, 1.6, 1.6, 0.6, -0.6, -1.6, -1.6, 
 /// P9 that turns the slur into a triangle.
 const TRIANGLE: i32 = 99;
 
+/// Draws the slur, tuplet bracket or ending of a code-5 item.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let params = Params::new(doc, item);
     match params.p8_int {
@@ -65,6 +74,7 @@ pub struct Shape {
     pub peak: Pos,
 }
 
+/// The [`Shape`] of a code-5 item.
 pub fn shape(doc: &Document<'_>, item: ItemRef<'_>) -> Shape {
     let params = Params::new(doc, item);
     if (1..=9).contains(&params.p8_int) {
@@ -118,6 +128,7 @@ pub(super) struct BracketNumber {
 }
 
 impl BracketNumber {
+    /// IP7 for draw_number: `font_p14` as 1000 + n if set, else `font`.
     fn font(&self) -> i32 {
         match self.font_p14.abs() {
             0 => self.font,
@@ -187,7 +198,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 }
 
 /// The number of a tuplet bracket: P9 when positive, else P8, in
-/// Times-Italic or the font P14; P9 <= -2 or P11 = 3 leave it out.
+/// Times-Italic or the font P14; `None` for P9 <= -2 or P11 = 3.
 fn tuplet_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
     let (ip9, ip11) = (item.ip(9), item.ip(11));
     (ip9 >= -1 && ip11 != NO_NUMBER).then(|| BracketNumber {
@@ -201,8 +212,7 @@ fn tuplet_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
 }
 
 /// The number of an ending in Times-Roman (or P14), with the letter IP17
-/// unless P16 = 1 has made P17 an end offset; P9 < 0 or P12 < 0
-/// leave it out.
+/// unless P16 = 1 has made P17 an end offset; `None` for P9 < 0 or P12 < 0.
 fn ending_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
     let letter = if item.p(16) == 1.0 { 0 } else { item.ip(17) };
     (item.ip(9) >= 0 && item.ip(12) >= 0).then(|| BracketNumber {
@@ -215,6 +225,7 @@ fn ending_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
     })
 }
 
+/// The number of a bracket or ending: P9 if positive, else P8.
 fn bracket_value(item: ItemRef<'_>, params: &Params) -> i32 {
     match item.ip(9) {
         ip9 if ip9 > 0 => ip9,
@@ -244,8 +255,8 @@ fn slur_number(item: ItemRef<'_>, params: &Params, sloped: bool) -> Option<Brack
     })
 }
 
-/// Moves a number by P17 (6 steps) and P18 (a scale step), as the
-/// brackets and slurs do; P16 = 1 has used them as end offsets.
+/// Moves a number by P17 (6 steps) and P18 (a scale step), as the brackets
+/// and slurs do; P16 = 1 has used them as end offsets.
 fn moved_by_p17_p18(item: ItemRef<'_>, at: Pos, step: f64) -> Pos {
     let p = |n| f64::from(item.p(n));
     if item.p(16) == 1.0 {
@@ -257,8 +268,7 @@ fn moved_by_p17_p18(item: ItemRef<'_>, at: Pos, step: f64) -> Pos {
 /// The ending's number is followed by this library symbol, a full stop.
 const ENDING_DOT: i32 = 24;
 
-/// What brackets and endings share: the left
-/// hook and the bracket's corners.
+/// What brackets and endings share: the left hook and the bracket's corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Bracket {
     step: f64,
@@ -488,10 +498,12 @@ struct Sample {
 const EMPTY: Slot = Slot { at: Point { x: 0, y: 0 }, pen: Pen::Continue, sample: None };
 
 impl Slot {
+    /// A point that stands for no sample of the curve.
     fn new(at: Point, pen: Pen) -> Self {
         Self { at, pen, sample: None }
     }
 
+    /// The point as the canvas buffers it.
     fn point(&self) -> BufferPoint {
         BufferPoint { at: self.at, pen: self.pen }
     }
@@ -512,19 +524,23 @@ struct Buffer {
 }
 
 impl Buffer {
+    /// `points`, all of them drawn.
     fn new(points: Vec<Slot>) -> Self {
         let npt = points.len() as isize + 1;
         Self { slots: points, npt, fallback: None }
     }
 
+    /// Leaves the points `fallback` says, none if it is `None`.
     fn fall_back(&mut self) {
         self.npt = self.fallback.unwrap_or(1);
     }
 
+    /// The number of points drawn.
     fn len(&self) -> usize {
         (self.npt - 1).max(0) as usize
     }
 
+    /// The points drawn.
     fn points(&self) -> &[Slot] {
         &self.slots[..self.len()]
     }
@@ -537,6 +553,7 @@ impl Buffer {
         self.slots[k] = Slot { pen: self.slots[k].pen, ..slot };
     }
 
+    /// Writes `slot` with its pen into slot `k`.
     fn set(&mut self, k: usize, slot: Slot) {
         self.set_at(k, slot);
         self.slots[k].pen = slot.pen;
@@ -554,6 +571,7 @@ impl Buffer {
         self.npt += points.len() as isize;
     }
 }
+
 /// The parameters draw_slur works with after its defaults and rewrites.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Params {
@@ -567,6 +585,7 @@ struct Params {
 }
 
 impl Params {
+    /// The parameters of `item` with P6, P7 and the end offsets P17/P18 applied.
     fn new(doc: &Document<'_>, item: ItemRef<'_>) -> Self {
         let p = |n| f64::from(item.p(n));
         let (mut p6, mut p7) = (p(6), p(7));
@@ -654,6 +673,7 @@ struct Slur {
 }
 
 impl Slur {
+    /// The slur of `item`, placed and sized.
     fn new(doc: &Document<'_>, item: ItemRef<'_>, params: &Params) -> Self {
         let p = |n| f64::from(item.p(n));
         let staff = doc.staff_of(item);
@@ -997,6 +1017,7 @@ struct Profile {
 }
 
 impl Profile {
+    /// The thickness P13, P19 and the direction of P7 give `slur`.
     fn of(slur: &Slur, item: ItemRef<'_>) -> Self {
         let thickness = real(slur.thickness_factor(item) * real(slur.step * constant(3.5)));
         let reach = match item.p(19) {
@@ -1049,7 +1070,8 @@ struct Smooth {
 }
 
 impl Smooth {
-    /// The curve of a slur (not a triangle) whose samples run left to right.
+    /// The curve of a slur, or `None` for a triangle and for a curve whose
+    /// samples do not run from left to right.
     fn of(slur: &Slur, item: ItemRef<'_>) -> Option<Self> {
         if item.ip(9) == TRIANGLE {
             return None;
@@ -1128,6 +1150,7 @@ impl Smooth {
         }
     }
 
+    /// The point of the curve at `x`; past an end it keeps that end's level.
     fn point(&self, x: f64) -> Pos {
         let (right, s) = self.parameter(x);
         let drop = self.height * s.powf(self.exponent);
@@ -1170,6 +1193,7 @@ impl Smooth {
         Pos::new(p.x + offset * nx, p.y + offset * ny)
     }
 
+    /// The point at `x` of the curve, or of the way back if `back`.
     fn at(&self, x: f64, back: bool) -> Point {
         if back { self.back(x) } else { self.point(x) }.to_point()
     }

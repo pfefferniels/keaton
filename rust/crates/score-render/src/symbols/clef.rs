@@ -106,3 +106,33 @@ pub fn draw_clef(
     let placement = clef_placement(context, at, step, number, size.0, size.1);
     draw_clef_symbol(doc, context, canvas, &placement, step);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where draw_clef puts clef type or symbol `number` at (0, 0) on a size-1 staff.
+    fn placed(number: i32, ip4: i32, size: (f64, f64)) -> ClefPlacement {
+        let context = ItemContext { code: 3, staff: 1, ip4, pixels: 0, ip11: 0 };
+        clef_placement(&context, Pos::new(0.0, 0.0), 25.0, number, size.0, size.1)
+    }
+
+    #[test]
+    fn clefs_hang_on_the_bottom_line_and_other_symbols_do_not() {
+        assert_eq!(placed(0, 0, (0.0, 0.0)), ClefPlacement { number: 0, at: Pos::new(0.0, 525.0), size_x: 1.0, size_y: 1.0 });
+        assert_eq!(placed(24, 0, (2.0, 0.0)), ClefPlacement { number: 24, at: Pos::new(0.0, 0.0), size_x: 2.0, size_y: 2.0 });
+    }
+
+    #[test]
+    fn the_tenor_clef_is_the_alto_clef_two_steps_up() {
+        let (alto, tenor) = (placed(2, 0, (1.0, 1.0)), placed(3, 0, (1.0, 1.0)));
+        assert_eq!((tenor.number, tenor.at.y - alto.at.y), (2, 350.0));
+    }
+
+    #[test]
+    fn mini_clefs_are_smaller() {
+        let mini = placed(0, 100, (1.0, 3.0));
+        assert_eq!((mini.size_x, mini.size_y), (f64::from(0.8_f32), f64::from(0.8_f32)));
+        assert!(mini.at.y > placed(0, 0, (1.0, 1.0)).at.y);
+    }
+}

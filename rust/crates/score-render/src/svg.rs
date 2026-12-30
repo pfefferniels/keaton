@@ -25,6 +25,7 @@
 use crate::display::{Colour, DisplayList, ItemId, PlacedText, Point, Shape, ShapeKind, TextRun, PEN, UNITS_PER_INCH};
 use crate::page::Paper;
 
+/// What [`to_svg`] shows and how thick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SvgOptions {
     pub view: Viewport,
@@ -34,6 +35,7 @@ pub struct SvgOptions {
 }
 
 impl SvgOptions {
+    /// Shows `view` with the default pen [`PEN`].
     pub fn new(view: Viewport) -> Self {
         Self { view, stroke_width: f64::from(PEN) }
     }
@@ -49,11 +51,14 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// The whole sheet.
     pub fn paper(paper: Paper) -> Self {
         Self { x: 0, y: 0, width: paper.width.round() as i32, height: paper.height.round() as i32 }
     }
 
-    /// The bounding box of all shapes and text origins, grown by `margin`.
+    /// The bounding box of all shapes and text origins, grown by `margin` on
+    /// every side, or `None` for a list that draws nothing. Pen widths and the
+    /// extent of the letters are not counted.
     pub fn around(list: &DisplayList, margin: i32) -> Option<Self> {
         let shape_points = list.shapes.iter().flat_map(|s| s.paths.iter().flatten().copied());
         let text_points = list.texts.iter().flat_map(|t| t.strings.iter().map(|s| s.origin));
@@ -71,6 +76,9 @@ impl Viewport {
     }
 }
 
+/// An SVG document of what `list` draws inside `options.view`, on white. One
+/// unit of its view box is an engine unit, its natural size is that of the
+/// view in inches, and every element carries its item's index as `data-item`.
 pub fn to_svg(list: &DisplayList, options: &SvgOptions) -> String {
     let view = &options.view;
     let inches = |units: i32| f64::from(units) / f64::from(UNITS_PER_INCH);
@@ -137,10 +145,12 @@ fn num(value: f64) -> String {
     fixed(value, 2)
 }
 
+/// The colour as `#rrggbb`.
 fn hex(colour: Colour) -> String {
     format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b)
 }
 
+/// ` data-item="n"` for item n, or nothing without an item.
 fn source_attribute(source: Option<ItemId>) -> String {
     source.map_or_else(String::new, |id| format!(" data-item=\"{}\"", id.0))
 }
@@ -150,6 +160,7 @@ fn flipped(y: i32) -> i64 {
     -i64::from(y)
 }
 
+/// The `d` attribute that draws `paths`, each closed if `close`.
 fn path_data(paths: &[Vec<Point>], close: bool) -> String {
     let path = |points: &Vec<Point>| -> String {
         let moves = points
@@ -187,6 +198,7 @@ fn shape(shape: &Shape) -> String {
     }
 }
 
+/// `text` for use in XML text and quoted attributes.
 fn escape(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -502,5 +514,17 @@ mod tests {
     fn text_escapes_markup() {
         let svg = texts(vec![run("Times", &[(0, 0, "<"), (10, 0, "&")])]);
         assert!(svg.contains(">&lt;&amp;</text>"), "{svg}");
+    }
+
+    #[test]
+    fn a_viewport_surrounds_what_is_drawn() {
+        assert_eq!(Viewport::around(&DisplayList { shapes: vec![], texts: vec![] }, 5), None);
+        let around = Viewport::around(&DisplayList { shapes: vec![stroke(0.0)], texts: vec![] }, 5);
+        assert_eq!(around, Some(Viewport { x: 5, y: 15, width: 30, height: 10 }));
+    }
+
+    #[test]
+    fn numbers_have_no_trailing_zeros() {
+        assert_eq!([1.5, 100.0, 0.004, -0.004, 26.667].map(num), ["1.5", "100", "0", "0", "26.67"]);
     }
 }

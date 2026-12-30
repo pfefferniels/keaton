@@ -8,19 +8,20 @@
 //! (P5 XYZ pedals down, P9 size). P5 size (0 = 1), P6 end of the extension
 //! line, which draw_line draws as a wave, dashes or a line with the item's
 //! P10-P13 and P16-P18 (P18 alone sets P16); P11/P12 brackets and arrows of
-//! pedal lines; P15 left offset (applied by item_position). The 8va, 8ba
-//! and 15ma symbols are text (draw_symbol's text path), the numbers of
-//! 88/-88/155 come from draw_number, the harp pedals from draw_box.
+//! pedal lines; P15 left offset (applied by item_position); P10 pixel
+//! thickness of the pedal symbols, P28 of a trill. The 8va, 8ba and 15ma
+//! symbols are text (draw_symbol's text path), the numbers of 88/-88/155 come
+//! from draw_number, the harp pedals from draw_box.
 
 use crate::canvas::{Canvas, Pen};
 use crate::codes::boxes::{draw_box, BoxCall};
 use crate::codes::line::{self, end_mark, End, Params};
-use crate::codes::number::{draw_number, number_text, number_text_call, NumberCall};
+use crate::codes::number::{draw_number, number_font_loaded, NumberCall};
 use crate::document::{Document, ItemRef};
 use crate::page::P3_UNIT;
 use crate::staff::{Staff, STEP_UNIT, UNITS_PER_SCALE_STEP};
 use crate::symbols::{self, draw_library_symbol, draw_text_symbol, ItemContext, SymbolCall, TextSymbolCall};
-use crate::text::{self, Font};
+use crate::text::Font;
 use crate::units::{constant, integer, real, Pos};
 
 const TRILL: i32 = 0;
@@ -43,6 +44,7 @@ const PIANO_PEDAL_FILLER: i32 = 49;
 /// draw_code7 sets IP7 = 1 (italic Times) for the ottava numbers.
 const OTTAVA_NUMBER_FONT: i32 = 1;
 
+/// Draws the trill, ottava or pedal mark of a code-7 item.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     draw(doc, item, canvas, &Globals::of(doc, item), &Params::of(item));
 }
@@ -109,6 +111,7 @@ struct Mark<'a, 'd> {
 }
 
 impl<'a, 'd> Mark<'a, 'd> {
+    /// Reads the mark from `params`; P18 sets P16 = 1.
     fn new(doc: &'a Document<'d>, item: ItemRef<'a>, globals: &Globals, params: &Params) -> Self {
         let mut params = params.clone();
         if params.p(18) != 0.0 {
@@ -130,18 +133,22 @@ impl<'a, 'd> Mark<'a, 'd> {
         }
     }
 
+    /// Parameter `n`, 1-based.
     fn p(&self, n: usize) -> f32 {
         self.params.p(n)
     }
 
+    /// Parameter `n`, 1-based, as an integer.
     fn ip(&self, n: usize) -> i32 {
         integer(self.p(n))
     }
 
+    /// STEP.
     fn step(&self) -> f64 {
         self.step
     }
 
+    /// One scale step in engine units.
     fn scale_step(&self) -> f64 {
         real(UNITS_PER_SCALE_STEP * self.step())
     }
@@ -177,10 +184,12 @@ impl<'a, 'd> Mark<'a, 'd> {
         ItemContext { pixels, ..self.context }
     }
 
+    /// Library symbol `number` at `at`, `size` both ways.
     fn library_symbol(&self, canvas: &mut Canvas<'_>, context: &ItemContext, at: Pos, number: i32, size: f64) {
         draw_library_symbol(self.doc, context, canvas, at, self.step(), &SymbolCall::sized(number, size, size));
     }
 
+    /// Symbol `number` as clefs and accidentals are drawn, `size` both ways.
     fn clef_symbol(&self, canvas: &mut Canvas<'_>, context: &ItemContext, at: Pos, number: i32, size: f64) {
         symbols::draw_clef(self.doc, context, canvas, at, self.step(), number, (size, size));
     }
@@ -310,16 +319,14 @@ fn ottava_number_call(mark: &Mark<'_, '_>) -> NumberCall {
     }
 }
 
-/// The font a code-7 item leaves loaded (draw_item makes it the
-/// current font): only the ottava texts and numbers draw text.
+/// The font a code-7 item leaves loaded (draw_item makes it the current
+/// font), or `None`: only the ottava texts and numbers draw text.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     let mark = Mark::new(doc, item, &Globals::of(doc, item), &Params::of(item));
     match mark.kind {
         OTTAVA | OTTAVA_BASSA | QUINDICESIMA => symbols::text_symbol_font_loaded(doc, &ottava_text(&mark)),
         OTTAVA_UP | OTTAVA_DOWN | QUINDICESIMA_UP => {
-            let call = ottava_number_call(&mark);
-            let text = number_text(call.value, call.p5, call.p17, call.p18);
-            text::font_loaded(doc, &number_text_call(&call, mark.at, &text, Font::TIMES))
+            number_font_loaded(doc, mark.at, &ottava_number_call(&mark))
         }
         _ => None,
     }

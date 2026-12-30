@@ -22,6 +22,7 @@ pub enum Medium {
     Print,
 }
 
+/// What a document is drawn for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub medium: Medium,
@@ -93,7 +94,8 @@ impl ItemRef<'_> {
 
     /// A copy of the item with parameters `(n, value)` replaced, for a
     /// routine that overwrites the engine's parameter globals before calling
-    /// a shared routine. Borrow it with [`ItemRef::changed`].
+    /// a shared routine. Parameters it did not store before the last one
+    /// changed are 0; `n` = 0 is ignored. Borrow it with [`ItemRef::changed`].
     pub fn with_params(&self, changes: &[(usize, f32)]) -> Item {
         let len = changes.iter().map(|&(n, _)| n).max().unwrap_or(0).max(self.item.params().len());
         let mut params: Vec<Word> = self.item.params().to_vec();
@@ -108,6 +110,8 @@ impl ItemRef<'_> {
     }
 }
 
+/// A file with everything its items need to be drawn: symbols, page and the
+/// staves its code-8 items make.
 #[derive(Debug, Clone)]
 pub struct Document<'a> {
     items: &'a [Item],
@@ -118,10 +122,12 @@ pub struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
+    /// With the default options, for the screen.
     pub fn new(file: &'a MusFile) -> Self {
         Self::with_options(file, Options::default())
     }
 
+    /// With the bundled symbols and the default page.
     pub fn with_options(file: &'a MusFile, options: Options) -> Self {
         let items = file.items.as_slice();
         let metric = file.trailer.measurement() == Some(1.0);
@@ -144,6 +150,7 @@ impl<'a> Document<'a> {
         refs(self.items)
     }
 
+    /// The item `id`, or `None` if the file has fewer.
     pub fn item(&self, id: ItemId) -> Option<ItemRef<'a>> {
         self.items.get(id.0 as usize).map(|item| ItemRef { id, item })
     }
@@ -153,12 +160,15 @@ impl<'a> Document<'a> {
         self.staves.get(item.staff())
     }
 
+    /// Whether the document is drawn for the screen, with what only the screen
+    /// shows.
     pub fn screen(&self) -> bool {
         self.options.medium == Medium::Screen
     }
 
     /// The item's reference point from P3, P4 (and P15), in internal
-    /// coordinates, as the engine's position routine computes it for every code.
+    /// coordinates, as the engine's position routine computes it for every
+    /// code: P15 moves only some codes, and some drop the hundreds of P4.
     pub fn position(&self, item: ItemRef<'_>) -> Pos {
         let code = item.code();
         let x = page::x(item.p(3));
@@ -175,4 +185,36 @@ impl<'a> Document<'a> {
 /// `items` with their ids, in file order.
 fn refs(items: &[Item]) -> impl DoubleEndedIterator<Item = ItemRef<'_>> + ExactSizeIterator {
     items.iter().enumerate().map(|(i, item)| ItemRef { id: ItemId(i as u32), item })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::file;
+
+    #[test]
+    fn p15_and_the_hundreds_of_p4_count_for_some_codes_only() {
+        let with_p15 = |code: f32| {
+            let mut params = [0.0_f32; 15];
+            (params[0], params[1], params[2], params[3], params[14]) = (code, 1.0, 20.0, 103.0, 2.0);
+            params
+        };
+        let (note, clef, number) = (with_p15(1.0), with_p15(3.0), with_p15(10.0));
+        let file = file(&[&note, &clef, &number]);
+        let doc = Document::new(&file);
+        let at = |n: u32| doc.position(doc.item(ItemId(n)).expect("an item"));
+        let line = -24000.0;
+        assert_eq!(at(1), Pos::new(3000.0, line));
+        assert_eq!(at(2), Pos::new(3300.0, line));
+        assert_eq!(at(3), Pos::new(3300.0, line + 17500.0));
+        assert!(doc.item(ItemId(4)).is_none());
+    }
+
+    #[test]
+    fn changed_parameters_grow_the_item_as_needed() {
+        let item = Item::from_values(&[1.0, 1.0, 20.0]);
+        let changed = ItemRef { id: ItemId(0), item: &item }.with_params(&[(2, 3.0), (6, 9.0), (0, 7.0)]);
+        assert_eq!((1..=7).map(|n| changed.param(n)).collect::<Vec<_>>(), [1.0, 3.0, 20.0, 0.0, 0.0, 9.0, 0.0]);
+        assert_eq!(changed.params().len(), 6);
+    }
 }

@@ -5,8 +5,9 @@
 //! are drawn as SCORE's PostScript output sets them when printing:
 //! `P26 setgray` for 0 < P26 ≤ 1, and for larger P26 `r g b setrgbcolor`
 //! with each percentage over 100, from 0.989 on 1, so that 99 is 100 % as
-//! the help says. (The engine's screen takes a grey g as the percentages 100·g and a percentage
-//! p as the channel p · 2.56 truncated, so that 99 gives 253.)
+//! the help says. (The engine's screen takes a grey g as the percentages
+//! 100·g and a percentage p as the channel p · 2.56 truncated, so that 99
+//! gives 253.)
 //!
 //! Opacity is this editor's own: SCORE has none. It is kept in the decimals
 //! of the layer number P25, which SCORE uses as a whole number, so that
@@ -24,7 +25,8 @@ const SCREEN_WHITE: Colour = Colour { r: 235, g: 235, b: 235 };
 pub const SCREEN_INVISIBLE: Colour = Colour { r: 204, g: 204, b: 204 };
 
 /// The colour SCORE prints for P26: true greys, and colour
-/// percentages with 99 read as 100. White stays light grey on the screen.
+/// percentages with 99 read as 100. White stays light grey on the screen;
+/// 0 and negative values are black.
 pub fn of(p26: f32, medium: Medium) -> Colour {
     match p26 {
         1.0 if medium == Medium::Screen => SCREEN_WHITE,

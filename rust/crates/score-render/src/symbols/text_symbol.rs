@@ -1,5 +1,5 @@
 //! The library symbols draw_symbol writes as text on the screen
-//! (8va, cresc., G.P., …: [`library::symbol_text`]). Unlike the outline
+//! (8va, cresc., G.P., …: `library::symbol_text`). Unlike the outline
 //! symbols they are drawn by draw_text from the engine's current-item
 //! globals (X_POS, Y_POS, P3, P6, P7, P9, P26), not from draw_symbol's
 //! position arguments; [`TextSymbolCall`] carries those values.
@@ -11,7 +11,7 @@ use crate::document::{Document, ItemRef};
 use crate::page;
 use crate::symbols::library::symbol_text;
 use crate::text::{self, draw_text, Font, TextCall};
-use crate::units::{amod, real, Pos};
+use crate::units::{real, size_factor, Pos};
 
 /// What the text path of draw_symbol reads: its size arguments and the
 /// current-item globals. [`TextSymbolCall::of`] gives an item's own values.
@@ -80,9 +80,8 @@ const GENERAL_PAUSE: i32 = 276;
 const GP_FONT_BASE: i32 = 1000;
 const GP_REST_LEVEL: f32 = 12.0;
 const GP_INDENT: f32 = 3.15;
-const SIZE_FLAGS: f64 = 100.0;
 
-/// draw_symbol's text path for a symbol in the text table.
+/// draw_symbol's text path; draws nothing for symbols outside the text table.
 pub fn draw_text_symbol(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, call: &TextSymbolCall) {
     if let Some(text_call) = text_symbol_call(doc, call, font_before(doc, item)) {
         draw_text(doc, item, canvas, &text_call);
@@ -98,10 +97,7 @@ pub fn text_symbol_font_loaded(doc: &Document<'_>, call: &TextSymbolCall) -> Opt
 /// `None` for symbols outside the text table.
 pub fn text_symbol_call(doc: &Document<'_>, call: &TextSymbolCall, current_font: Font) -> Option<TextCall<'static>> {
     let text = symbol_text(call.number)?;
-    let size_x = match real(amod(call.size_x, SIZE_FLAGS)) {
-        0.0 => 1.0,
-        s => s,
-    };
+    let size_x = size_factor(call.size_x);
     let size_y = if call.size_y == 0.0 { size_x } else { call.size_y };
     let font = if UPRIGHT_SYMBOLS.contains(&call.number) { UPRIGHT_FONT } else { ITALIC_FONT };
     let spread_size = |s: f64| real(s * f64::from(SPREAD)) as f32;

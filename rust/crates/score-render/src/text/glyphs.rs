@@ -22,6 +22,7 @@ const CHAR_CODES: [i16; 256] = [
     55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16904, 0, 17159, 0, 17159, 0, 16904,
 ];
 
+/// The glyph code of `byte`; bytes without a glyph read as 0, the digit 0.
 pub fn char_code(byte: u8) -> i32 {
     i32::from(CHAR_CODES[usize::from(byte)])
 }
@@ -42,6 +43,7 @@ const QUERY_ESCAPES: [(u8, i32); 29] = [
     (b'|', 158), (b'}', 159), (b'f', 160), (b'm', 161), (b'8', 166),
 ];
 
+/// The glyph `?` names with the character `next`, or `None`.
 pub fn query_escape(next: u8) -> Option<i32> {
     QUERY_ESCAPES.iter().find(|&&(c, _)| c == next).map(|&(_, code)| code)
 }
@@ -49,6 +51,7 @@ pub fn query_escape(next: u8) -> Option<i32> {
 /// `!x`: the k-th character of this list (from 1) names glyph 100 + k.
 const BANG_ESCAPES: &[u8; 31] = b"0123456789ADSZadefghijklmnpqsyz";
 
+/// The glyph `!` names with the character `next`, or `None`.
 pub fn bang_escape(next: u8) -> Option<i32> {
     BANG_ESCAPES.iter().position(|&c| c == next).map(|k| k as i32 + 101)
 }
@@ -87,6 +90,7 @@ const EXTENDED_CHARS: [(i32, u8); 49] = [
     (96, b'L'), (100, b'J'), (136, b'!'),
 ];
 
+/// The cp1252 byte the screen draws glyph `code` with, 0 for codes not listed.
 pub fn extended_char(code: i32) -> u8 {
     EXTENDED_CHARS.iter().find(|&&(c, _)| c == code).map_or(0, |&(_, ch)| ch)
 }
@@ -94,7 +98,8 @@ pub fn extended_char(code: i32) -> u8 {
 /// The characters SCORE prints where the screen shows a stand-in (help:
 /// "Some characters will only appear as an X"): glyphs below 95 print as
 /// the bytes of the 0–94 table in Adobe's standard encoding (` and ' are
-/// curly quotes), the others as SCORE's octal codes in fonts re-encoded with FMFONTINIT.PSC's `acc`, where 365 is onesuperior.
+/// curly quotes), the others as SCORE's octal codes in fonts re-encoded with
+/// FMFONTINIT.PSC's `acc`, where 365 is onesuperior.
 /// Glyph 167 is the screen's code for 126 (`!n`), an en dash. The `""`
 /// glyph 77 prints as the straight quote the screen shows.
 #[rustfmt::skip]
@@ -144,7 +149,7 @@ const CEDILLA: [(u8, u8); 2] = [(b'C', 0xC7), (b'c', 0xE7)];
 const TILDE_LETTERS: [(u8, u8); 6] = [(b'A', 0xC3), (b'a', 0xE3), (b'o', 0xF5), (b'O', 0xD5), (b'n', 0xF1), (b'N', 0xD1)];
 
 /// Widths of the library-symbol glyphs, and of every glyph of the fonts
-/// from 90 up, in the units of the metric tables, by glyph code + 1.
+/// from 90 up, at size 1 (a metric width over 638), by glyph code + 1.
 #[rustfmt::skip]
 const SYMBOL_WIDTHS: [f32; 106] = [
     0.0, 0.8, 0.72, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.08, 1.08, 1.08, 1.08, 1.08,
@@ -156,6 +161,7 @@ const SYMBOL_WIDTHS: [f32; 106] = [
     1.2, 0.9, 0.8, 1.08, 0.9, 0.7, 0.7, 0.9, 0.9, 1.08,
 ];
 
+/// The width at `index`, glyph code + 1; 0 outside the table.
 pub fn symbol_width(index: i32) -> f32 {
     usize::try_from(index).ok().and_then(|i| SYMBOL_WIDTHS.get(i)).copied().unwrap_or(0.0)
 }

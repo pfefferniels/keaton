@@ -1,19 +1,19 @@
 //! Code 8: staves.
 //!
 //! P3/P6 left and right end (P6 = 0 is 200), P4 displacement in scale steps,
-//! P5 size (or P14 = staff height in cm), P7 lines, P8 an extra line P8
-//! inches above the bottom line (undocumented), P10 height above a reference
-//! staff, P11 thickness, P12 = 1 hides the staff number. The lines have the
-//! widths of SCORE's print output on every medium (the engine's screen
-//! ignores P11). Every line is its own segment, drawn bottom to top.
+//! P5 size (or P14 = staff height in cm), P7 lines (negative: invisible), P8
+//! an extra line P8 inches above the bottom line (undocumented), P10 height
+//! above a reference staff, P11 thickness, P12 = 1 hides the staff number.
+//! The lines have the widths of SCORE's print output on every medium (the
+//! engine's screen ignores P11). Every line is its own segment, drawn bottom
+//! to top.
 
 use std::iter::successors;
 
 use crate::canvas::{Canvas, TextString, TextStyle};
 use crate::colour::SCREEN_INVISIBLE;
-use crate::display::{Colour, Point, UNITS_PER_INCH};
+use crate::display::{print_pen, Colour, Point, UNITS_PER_INCH};
 use crate::document::{Document, ItemRef};
-use crate::geometry::print_width;
 use crate::page::{self, RECTO_SHIFT};
 use crate::staff::Staff;
 use crate::units::{nint, real, Pos};
@@ -50,6 +50,8 @@ pub fn drawn_lines(p7: f32) -> (i32, i32) {
 /// Staff 0 exists in the table but is never drawn.
 const FIRST_DRAWN_STAFF: i32 = 1;
 
+/// Draws the lines of a code-8 item, with its number on the screen. A staff
+/// with P7 < 0 is grey on the screen and left out in print.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let Some(staff) = doc.staves.staff_for(item).filter(|s| s.number >= FIRST_DRAWN_STAFF) else {
         return;
@@ -76,7 +78,7 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let first = real(staff.bottom + f64::from(lines.first) * space);
     let pixels = print_pixels(item, &staff);
     if pixels != 0 {
-        canvas.set_width(print_width(pixels as f32));
+        canvas.set_width(print_pen(pixels as f32));
     }
     successors(Some(first), |y| Some(real(y + space)))
         .take(lines.count.max(0) as usize)
@@ -108,6 +110,7 @@ fn print_pixels(item: ItemRef<'_>, staff: &Staff) -> i32 {
     }
 }
 
+/// A level line from `x0` to `x1`.
 fn segment(canvas: &mut Canvas<'_>, x0: f64, x1: f64, y: f64) {
     canvas.segment(Pos::new(x0, y), Pos::new(x1, y));
 }
@@ -143,6 +146,7 @@ fn draw_number(staff: &Staff, left: f64, canvas: &mut Canvas<'_>) {
     (canvas.colour, canvas.opacity) = own;
 }
 
+/// The style of staff numbers.
 fn number_style() -> TextStyle {
     TextStyle {
         font: "Helvetica-Narrow".to_string(),

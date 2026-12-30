@@ -1,8 +1,21 @@
-//! Code 1: notes.
+//! Code 1: notes, and tablature numbers (P6 = -4 and below but for the hollow
+//! AlphaNotes, `tablature`).
+//!
+//! P4 level (± 100 a grace note), P5 = XY stem direction X (1 up, 2 down) and
+//! accidental Y (+100 in parentheses, decimals move it), P6 head, P7 <= -2
+//! suppresses the ledger lines, P8 extra stem length (± 100 a grace-note
+//! slash), P9 = XY dots X and tails Y, P10 offset, P11 mark with P13/P14 its
+//! displacement and P18 its size, P12 = 1, 2 the note on the staff above or
+//! below (hundreds: where the ledger lines start), P15 size, P16 thickness of
+//! the ledger lines, P17 start of the stem (hundreds: its thickness), P19
+//! level of the dots, P20 width, P21-P24 the letter in a head, P27 colour of
+//! the ledger lines, P28 pixel thickness of the symbols, P29 size of the
+//! accidental, P30 number and place of the ledger lines, P31 size of the
+//! dots.
 //!
 //! A note is drawn in the engine's order: ledger lines (flushed on their own,
 //! in the staff's colour), head, tails, accidental, stem, dots, mark. The parts
-//! share what draw_note derives from the parameters first ([`Note`]): the
+//! share what draw_note derives from the parameters first (`Note`): the
 //! step unit (the staff's, times P15, or 0.6 for a grace note), the head
 //! width, and the position after the P10 offset and the P12 staff change.
 
@@ -67,6 +80,7 @@ enum Stem {
 }
 
 impl Stem {
+    /// The stem P5's tens digit `digit` asks for.
     fn from_digit(digit: i32) -> Self {
         match digit {
             0 => Stem::None,
@@ -76,6 +90,7 @@ impl Stem {
         }
     }
 
+    /// Whether the stem goes down.
     fn is_down(self) -> bool {
         self == Stem::Down
     }
@@ -115,8 +130,14 @@ pub(crate) struct Note {
     alpha: bool,
 }
 
+/// The staff that P12 = `p12` (1 above, 2 below) borrows for a note on staff
+/// `own`.
+fn borrowed_from(own: i32, p12: i32) -> i32 {
+    own - 2 * p12 + 3
+}
+
 impl Note {
-    /// None for tablature (P6 = -4 or below, outside -20 … -39).
+    /// `None` for tablature (P6 = -4 or below, outside -20 … -39).
     fn new(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Self> {
         let head = match item.ip(6) {
             -3 => BREVE,
@@ -148,7 +169,7 @@ impl Note {
         let p12 = item.ip(12);
         let (ledger_start, borrowed_staff) =
             if p12.abs() >= HUNDREDS { (p12 / HUNDREDS, (p12 % HUNDREDS).abs()) } else { (0, p12) };
-        let y = match item.staff() - 2 * borrowed_staff + 3 {
+        let y = match borrowed_from(item.staff(), borrowed_staff) {
             other if borrowed_staff > 0 && other > 0 => {
                 real(f64::from(doc.staves.get(other).level0) + position.y - f64::from(staff.level0))
             }
@@ -185,6 +206,14 @@ impl Note {
         }
     }
 
+    /// The staff the note is shown on.
+    fn shown_staff(&self, item: ItemRef<'_>) -> i32 {
+        match self.borrowed_staff {
+            0 => item.staff(),
+            p12 => borrowed_from(item.staff(), p12),
+        }
+    }
+
     /// The stem direction dots and marks assume: a stemless note counts as
     /// stem up below the middle line and stem down from just above it.
     fn implied_stem(&self) -> Stem {
@@ -196,6 +225,8 @@ impl Note {
     }
 }
 
+/// Draws a code-1 item: the parts of a note in the engine's order, or a
+/// tablature number.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let Some(note) = Note::new(doc, item) else {
         tablature::draw(doc, item, canvas);
@@ -228,9 +259,8 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     }
 }
 
-/// The font a note leaves loaded for the next item:
-/// that of its last text, a fingering mark, an AlphaNote letter or a
-/// tablature number.
+/// The font a note leaves loaded for the next item: that of its last text, a
+/// fingering mark, an AlphaNote letter or a tablature number.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     match Note::new(doc, item) {
         None => tablature::font_loaded(doc, item),
@@ -263,8 +293,8 @@ fn level(item: ItemRef<'_>) -> f64 {
     amod(p4, 100.0)
 }
 
-/// Tails: symbol 20 at the stem end, mirrored for stems up
-/// (and for stemless notes), two scale steps apart.
+/// Tails: symbol 20 at the stem end, mirrored for stems up (and for stemless
+/// notes), two scale steps apart.
 fn tails(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
     let down = note.stem.is_down();
     let gap = real(-(note.unit * constant(STEPS)));
@@ -278,8 +308,8 @@ fn tails(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas
     });
 }
 
-/// The accidental, left of the head's original position: P5's
-/// decimals move it left in units of 6 steps (.9x: right), P29 scales it.
+/// The accidental, left of the head's original position: P5's decimals move
+/// it left in units of 6 steps (.9x: right), P29 scales it.
 /// It is outlined with the pen of a print-width marker of trunc(P28), on
 /// every medium (the engine sets the marker only when printing).
 fn accidental(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
@@ -309,8 +339,8 @@ fn accidental(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut C
     }
 }
 
-/// The stem: from 0.3 scale steps beyond the head's centre (P17
-/// moves it) to an octave (+ P8) beyond, at the head's right edge when up.
+/// The stem: from 0.3 scale steps beyond the head's centre (P17 moves it) to
+/// an octave (+ P8) beyond, at the head's right edge when up.
 /// A grace note with P8 ± 100 and a tail gets a slash first. Returns the
 /// signed length (0 for heads without a stem), which marks build on.
 fn stem(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) -> f64 {
@@ -438,11 +468,7 @@ fn slash(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, extension: f64, can
         p15 => f64::from(p15),
     };
     let from = real(level(item) + real(length * size));
-    let staff = match note.borrowed_staff {
-        0 => item.staff(),
-        p12 => item.staff() - 2 * p12 + 3,
-    };
-    let staff = doc.staves.get(staff);
+    let staff = doc.staves.get(note.shown_staff(item));
     let point = |column: f64, step: f64| {
         Pos::new(real(reach * column + note.origin.x), staff.y(real(size * step + from)))
     };
@@ -492,13 +518,12 @@ fn dots(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<
     });
 }
 
-/// Test files for notes, rests and beams.
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::display::{ItemId, Shape, PEN};
     use crate::testing::{centre, file, shapes};
-    use score_format::MusFile;
+    use score_format::{Item, MusFile};
 
     /// A stemless note with a staccato dot on the stem side (P11 = -7).
     fn stemless_staccato(p14: f32) -> MusFile {
@@ -577,5 +602,25 @@ mod tests {
         let dot = shapes_with_p9(10.0) - plain;
         assert_eq!(shapes_with_p9(20.0), plain + 2 * dot);
         assert_eq!(shapes_with_p9(1e30), plain + MAX_DOTS as usize * dot);
+    }
+
+    #[test]
+    fn whole_notes_breves_and_most_library_heads_have_no_stem() {
+        assert!([0, 1, 7, 8, 139, 199, -20].into_iter().all(has_stem));
+        assert!(![2, 3, 100, 198, 900].into_iter().any(has_stem));
+    }
+
+    #[test]
+    fn a_borrowed_note_is_shown_a_staff_away() {
+        assert_eq!((borrowed_from(5, 1), borrowed_from(5, 2)), (6, 4));
+    }
+
+    #[test]
+    fn stem_extensions_drop_the_hundred_of_the_slash() {
+        let extension = |p8: f32| {
+            let item = Item::from_values(&[1.0, 1.0, 20.0, 5.0, 10.0, 0.0, 0.0, p8]);
+            stem_extension(ItemRef { id: ItemId(0), item: &item })
+        };
+        assert_eq!([2.5, 102.5, -101.5].map(extension), [2.5, 2.5, -1.5]);
     }
 }

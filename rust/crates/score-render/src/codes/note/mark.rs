@@ -10,8 +10,8 @@
 use super::glyph;
 use crate::codes::line::Params;
 use crate::codes::beam::{draw_note_tremolo, NoteTremolo};
-use crate::codes::number::{draw_number, number_text, number_text_call, NumberCall};
-use crate::text::{font_loaded as text_font_loaded, Font};
+use crate::codes::number::{draw_number, number_font_loaded, NumberCall};
+use crate::text::Font;
 use crate::codes::trill;
 use crate::symbols::ItemContext;
 use super::{Note, Stem};
@@ -61,6 +61,7 @@ enum Class {
 const CLASSES: [i32; 26] = [0, 1, 1, 1, -1, 0, 0, 0, -1, -1, -1, 1, 1, 1, 1, 1, 1, 1, 1, -1, 1, 1, 1, 1, 1, -1];
 
 impl Class {
+    /// The class of mark `mark`, |P11|.
     fn of(mark: i32) -> Self {
         match CLASSES.get(mark as usize) {
             Some(1) => Class::AboveStaff,
@@ -82,6 +83,8 @@ struct Placed {
     repeats: i32,
 }
 
+/// Draws the mark P11. `stem_length` is what [`super::stem`] returns, 0
+/// without a stem.
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, stem_length: f64, canvas: &mut Canvas<'_>) {
     let p11 = item.ip(11);
     let mark = p11.abs();
@@ -110,8 +113,9 @@ pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, stem_length: f64
     });
 }
 
-/// The position and symbol of a mark drawn as a library symbol; None for
-/// trills, fingerings and tremolo beams, which other item codes draw.
+/// The position, size and symbol of the mark `p11`; for trills and
+/// fingerings, which other item codes draw, `symbol` is the mark itself.
+/// `None` for tremolo beams.
 fn place(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, p11: i32, stem_length: f64) -> Option<Placed> {
     let unit = note.unit;
     let s7 = note.scale_step;
@@ -146,11 +150,7 @@ fn place(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, p11: i32, stem_leng
     let mut dy = real(s7 + s7);
     if class == Class::AboveStaff {
         dy = real(s7 + dy);
-        let staff = match note.borrowed_staff {
-            0 => item.staff(),
-            p12 => item.staff() - 2 * p12 + 3,
-        };
-        let level0 = f64::from(doc.staves.get(staff).level0);
+        let level0 = f64::from(doc.staves.get(note.shown_staff(item)).level0);
         if p11 < 0 {
             dy = real(dy - s7 * 6.0);
             if stem == Stem::Down {
@@ -255,6 +255,8 @@ fn fingering(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, placed: &Placed
     draw_number(doc, item, canvas, at, &fingering_call(item, note, value));
 }
 
+/// What draw_number gets for the fingering `value`: size 0.7 × P18, font 0, no
+/// frame.
 fn fingering_call(item: ItemRef<'_>, note: &Note, value: i32) -> NumberCall {
     let size = match item.p(18) {
         0.0 => constant(0.7),
@@ -272,15 +274,13 @@ fn fingering_call(item: ItemRef<'_>, note: &Note, value: i32) -> NumberCall {
     }
 }
 
-/// The font a fingering mark leaves loaded; its position does not matter.
+/// The font a fingering mark leaves loaded, or `None` for every other mark.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>, note: &Note) -> Option<Font> {
     let mark = item.ip(11).abs();
     if mark < FIRST_FINGERING || TREMOLO.contains(&mark) || mark == HEAVY_LINE {
         return None;
     }
-    let call = fingering_call(item, note, mark - FIRST_FINGERING);
-    let text = number_text(call.value, call.p5, call.p17, call.p18);
-    text_font_loaded(doc, &number_text_call(&call, Pos::default(), &text, Font::TIMES))
+    number_font_loaded(doc, Pos::default(), &fingering_call(item, note, mark - FIRST_FINGERING))
 }
 
 /// Marks 41–44: mark - 40 tremolo beams across the stem, drawn by

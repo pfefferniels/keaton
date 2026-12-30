@@ -1,7 +1,7 @@
 //! The engine's text routine, draw_text: code-16 items, and the strings
 //! that draw_number formats for numbers, meters and staff numbers.
 //!
-//! A string is read into glyphs, font changes and tab stops ([`scan`]), each
+//! A string is read into glyphs, font changes and tab stops (`scan`), each
 //! glyph advancing by its width from the font metric files. The x of a glyph
 //! is NINT of a running REAL*4 x in internal units; every glyph of a string
 //! shares NINT(Y_POS), and the text record stores it 100 units lower. Each
@@ -28,11 +28,11 @@ use crate::colour;
 use crate::display::{Colour, Point};
 use crate::document::{Document, ItemRef};
 use crate::geometry::rotate_points;
-use crate::page::RECTO_SHIFT;
+use crate::page::{self, P3_UNIT, RECTO_SHIFT};
 use crate::symbols::{draw_library_symbol, ItemContext, SymbolCall};
-use crate::units::{amod, nint, real, trunc, Pos};
+use crate::units::{nint, real, size_factor, trunc, Pos};
 use glyphs::SPACE;
-use scan::{scan, Code, Entry, ScanSettings};
+use scan::{scan, Code, Entry, ScanSettings, ADVANCE_SCALE, METRIC_UNITS};
 
 /// What draw_text reads from the item parameters and globals the caller
 /// sets up. Sizes and angles are REAL*4 values as stored. End struct
@@ -79,7 +79,9 @@ pub fn digit(n: i32) -> u8 {
     (i32::from(b'0') + n) as u8
 }
 
-/// draw_text: the string's text records and symbol glyphs.
+/// draw_text: the string's text records, black unless `call` names a colour,
+/// and its symbol glyphs. Leaves the canvas in the colour of `call`, if it
+/// names one. Draws nothing for a P3 below -140.
 pub fn draw_text(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, call: &TextCall<'_>) {
     if call.p3 < HIDDEN_P3 {
         return;
@@ -169,8 +171,6 @@ pub fn right_bearing(doc: &Document<'_>, call: &TextCall<'_>) -> Option<f32> {
 const LEFT_ALONE_FONT: i32 = 99;
 /// Fonts from this number on take their widths from the symbol table.
 const SYMBOL_WIDTH_FONTS: i32 = 90;
-const METRIC_UNITS: f32 = 638.0;
-const ADVANCE_SCALE: f32 = 3.2833;
 
 /// The font whose metrics the string leaves loaded, if it loads
 /// one other than the font current before it. draw_item makes the loaded
@@ -189,6 +189,7 @@ pub fn font_loaded(doc: &Document<'_>, call: &TextCall<'_>) -> Option<Font> {
 /// Stands for the font current before a string while probing it.
 const NO_FONT: Font = Font(-1);
 
+/// Text left of this P3 is not drawn.
 const HIDDEN_P3: f32 = -140.0;
 /// Text items (code 16) drop repeated font changes.
 const TEXT_ITEM: i32 = 16;
@@ -198,10 +199,6 @@ const NUMBER_ITEM: i32 = 10;
 const RECORD_DROP: i32 = 100;
 /// Text above this staff is drawn on the recto page.
 const LAST_VERSO_TEXT_STAFF: i32 = 200;
-/// Library symbols count recto from this staff on.
-const LAST_VERSO_STAFF: i32 = 199;
-/// Internal units per P3 unit (REAL*4 150.0).
-const P3_UNIT: f64 = 150.0;
 /// A tab of n tenths moves x to 15·n.
 const TAB_TENTH: f64 = 15.0;
 /// draw_text quarters P6 and P7 before drawing.
@@ -231,6 +228,7 @@ enum Mark {
     At(Point),
 }
 
+/// A scanned entry and where it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Placed {
     code: Code,
@@ -251,7 +249,7 @@ struct Text<'c> {
     fonts: &'static FontLibrary,
     /// STEP of the staff.
     step: f64,
-    /// P6 after AMOD 100 (P48).
+    /// P6 as a [`size_factor`] (P48).
     width: f32,
     /// P6 and P7 as quartered for drawing.
     width_q: f32,
@@ -261,15 +259,13 @@ struct Text<'c> {
 }
 
 impl<'c> Text<'c> {
+    /// Reads the string of `call` and takes its sizes; places nothing yet.
     fn new(doc: &Document<'_>, call: &'c TextCall<'c>) -> Self {
         let fonts = FontLibrary::bundled();
         let font_override = effective_override(call.font_override);
         let step = call.step.unwrap_or_else(|| doc.staves.get(call.staff).step);
         let spread = if call.spread == 0.0 { 1.0 } else { call.spread };
-        let width = match real(amod(f64::from(call.width), 100.0)) as f32 {
-            0.0 => 1.0,
-            w => w,
-        };
+        let width = size_factor(f64::from(call.width)) as f32;
         let height = if call.height == 0.0 { width } else { call.height };
         let font = if font_override > 98 || font_override == Font::METER.0 {
             Font(font_override % 1000)
@@ -305,6 +301,7 @@ impl<'c> Text<'c> {
         }
     }
 
+    /// Whether P9 turns the text.
     fn rotated(&self) -> bool {
         self.call.rotation != 0.0
     }
@@ -441,6 +438,8 @@ impl<'c> Text<'c> {
         canvas.colour = text_colour.unwrap_or(item_colour);
     }
 
+    /// Whether `glyph` is drawn as a library symbol and not as a character of
+    /// `font`.
     fn is_symbol(&self, glyph: i32, font: Font) -> bool {
         let meter = font == Font::METER;
         font.0 < 100 && (glyph > 79 || meter) && (self.call.item_code != NUMBER_ITEM || meter)
@@ -455,7 +454,7 @@ impl<'c> Text<'c> {
             _ if font == Font::METER => (glyph + 2000, scaled(self.width_q), scaled(self.height_q)),
             _ => (glyph, f64::from(self.width_q), f64::from(self.height_q)),
         };
-        let recto = if self.call.staff > LAST_VERSO_STAFF { RECTO_SHIFT } else { 0 };
+        let recto = page::recto_shift(self.call.staff);
         // The glyph's symbol call sets IP1 = 16; draw_text has cleared IP10.
         let context = ItemContext { code: TEXT_ITEM, pixels: 0, ..ItemContext::of(item) };
         let call = SymbolCall { number, size_x, size_y, thickness: 0, rotation: 0.0 };
@@ -500,6 +499,7 @@ impl<'c> Text<'c> {
 /// REAL*4 57.29578, degrees per radian in the text rotation.
 const DEGREE: f32 = 57.29578;
 
+/// Adds `text` at `at` to the last run; dropped if there is no run yet.
 fn push_string(runs: &mut [(TextStyle, Vec<TextString>)], at: Point, text: String) {
     if let Some((_, strings)) = runs.last_mut() {
         strings.push(TextString { at: at.shifted(0, -RECORD_DROP), text });

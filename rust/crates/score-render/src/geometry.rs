@@ -2,7 +2,7 @@
 //! and the pen widths of SCORE's print output that the refined style draws.
 
 use crate::canvas::{BufferPoint, Pen};
-use crate::display::{print_pen, Point, UNITS_PER_INCH};
+use crate::display::{Point, UNITS_PER_INCH};
 use crate::units::{real, trunc, Pos};
 
 /// One pixel of SCORE's print output in engine units, as the refined style
@@ -12,27 +12,18 @@ use crate::units::{real, trunc, Pos};
 /// The engine's own pixel follows the printer's resolution.
 pub const PRINT_PIXEL: f64 = UNITS_PER_INCH as f64 / 600.0;
 
-/// The thinnest pen, for outlines SCORE's print output leaves out (filled
-/// arcs) or narrows to nothing: the one unit the engine draws everything
-/// with, which outputs widen to a device pixel. (Width 0 is the default pen.)
+/// The pen for outlines SCORE's print output leaves out (filled arcs): the
+/// one unit the engine draws everything with, which outputs widen to a device
+/// pixel. (Width 0 is the default pen.)
 pub const HAIRLINE: f32 = 1.0;
 
-/// [`print_pen`]`(pixels)` as a width for [`crate::canvas::Canvas::set_width`]:
-/// a pen narrowed to nothing is a [`HAIRLINE`], not the default pen.
-pub fn print_width(pixels: f32) -> f32 {
-    match print_pen(pixels) {
-        w if w > 0.0 => w,
-        _ => HAIRLINE,
-    }
-}
-
 /// Degrees per radian as the engine's REAL*4 constant.
-const DEGREES_PER_RADIAN: f32 = 57.295_776;
+pub const DEGREES_PER_RADIAN: f32 = 57.295_776;
 
-/// Turns buffered points clockwise by `degrees`
-/// about `centre`. The angle, its sine and cosine are REAL*4; each point is
-/// truncated again after the turn. Called by draw_symbol, boxes, lines,
-/// slurs, EPS and text with the points added since a given buffer index.
+/// Turns buffered points clockwise by `degrees` about `centre`. The angle, its
+/// sine and cosine are REAL*4; each point is truncated again after the turn.
+/// Called by draw_symbol, boxes, lines, slurs, EPS and text with the points
+/// added since a given buffer index.
 pub fn rotate_points(points: &mut [BufferPoint], centre: Point, degrees: f32) {
     turn(points, centre, real(f64::from(degrees) / f64::from(DEGREES_PER_RADIAN)));
 }

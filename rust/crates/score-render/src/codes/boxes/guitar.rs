@@ -48,6 +48,7 @@ const WITH_NUT: i32 = -1;
 const WITHOUT_NUT: i32 = -2;
 
 impl Chord {
+    /// The chord of `item`, with a dictionary chord (P5 < -3) looked up.
     fn of(item: ItemRef<'_>) -> Self {
         let ip = |n: usize| item.ip(n);
         let chord = Self {
@@ -130,6 +131,8 @@ const NAME_LENGTH: usize = 20;
 const LINE_LENGTH: usize = 160;
 
 impl Dictionary {
+    /// The chords of `data` up to the first line that cannot be read. Lines that
+    /// start with a blank are skipped.
     fn parse(data: &[u8]) -> Self {
         let mut dictionary = Self::default();
         for raw in data.split(|&b| b == b'\n') {
@@ -219,11 +222,14 @@ impl Dictionary {
         Some(())
     }
 
+    /// Fingering `variant` (0 to 4) of a chord, or `None` if it is not listed. Of
+    /// several entries the last counts.
     fn entry(&self, row: i32, chord_type: i32, variant: usize) -> Option<Fingering> {
         let (_, fingerings) = self.fingerings.iter().rev().find(|(key, _)| *key == (row, chord_type))?;
         Some(fingerings[variant])
     }
 
+    /// The chord's name, padded with blanks, or `None` if it is not listed.
     fn name(&self, row: i32, chord_type: i32) -> Option<&[u8]> {
         self.names.iter().rev().find(|(key, _)| *key == (row, chord_type)).map(|(_, name)| name.as_slice())
     }
@@ -239,6 +245,7 @@ fn token(line: &[u8], from: usize) -> Option<(usize, usize)> {
 
 const GUITAR_DAT: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/scorlib/GUITAR.DAT"));
 
+/// The chords of `scorlib/GUITAR.DAT`.
 fn dictionary() -> &'static Dictionary {
     static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
     DICTIONARY.get_or_init(|| Dictionary::parse(GUITAR_DAT))
@@ -280,6 +287,8 @@ struct Grid {
     width_factor: f64,
 }
 
+/// Draws the grid of a code-12 item with P5 < 0, its fingering, barre, finger
+/// numbers and chord name. `at` is the item's position.
 pub(super) fn draw_guitar_grid(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at: Pos, call: &BoxCall) {
     let chord = Chord::of(item);
     let p6 = if item.p(6) == 0.0 { 1.0 } else { f64::from(item.p(6)) };
@@ -419,6 +428,7 @@ struct FingerNumbers {
 }
 
 impl FingerNumbers {
+    /// `p6` is the grid's size, `small` the factor P16 gives its text.
     fn new(item: ItemRef<'_>, staff: &Staff, p6: f64, small: f64) -> Self {
         let factor = real(small * p6);
         Self {
@@ -428,6 +438,8 @@ impl FingerNumbers {
         }
     }
 
+    /// The digit of `finger` under the string at `x`: 8 is 0, 9 the thumb T, and 5
+    /// to 7 draw nothing.
     fn draw(&self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, x: f64, finger: i32) {
         let glyph = match finger {
             5..=7 => return,
@@ -508,6 +520,7 @@ fn draw_fingering(canvas: &mut Canvas<'_>, grid: &Grid, call: &BoxCall, p6: f64,
     });
 }
 
+/// The cross over a muted string, in two filled halves.
 fn draw_cross(canvas: &mut Canvas<'_>, grid: &Grid, x: f64, y: f64) {
     [grid.unit, -grid.unit].into_iter().for_each(|reach| {
         CROSS_X.iter().zip(CROSS_Y).enumerate().for_each(|(k, (&dx, dy))| {

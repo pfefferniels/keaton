@@ -22,6 +22,7 @@ const BOUNDING_BOX_READ: i32 = -9999;
 /// Scale steps of the placeholder when P5 is 0.
 const PLACEHOLDER_SIZE: f64 = 3.0;
 
+/// Draws the box that stands for the picture; nothing in print.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     // The box stands in for the picture on the screen; a printed or
     // exported page would show it where the picture belongs.
@@ -90,7 +91,7 @@ fn placeholder(item: ItemRef<'_>, at: Pos, step: f64, canvas: &mut Canvas<'_>) {
 #[cfg(test)]
 mod tests {
     use crate::document::Medium;
-    use crate::testing::{file, on, shapes_with};
+    use crate::testing::{file, on, points, shapes_with};
 
     #[test]
     fn the_box_shows_on_the_screen_only() {
@@ -98,5 +99,15 @@ mod tests {
         let boxes = |medium: Medium| shapes_with(&picture, 1, on(medium)).len();
         assert_eq!(boxes(Medium::Screen), 1);
         assert_eq!(boxes(Medium::Print), 0);
+    }
+
+    #[test]
+    fn a_bounding_box_that_was_read_gives_the_size() {
+        // 72 × 36 points at twice the size on a size-1 staff.
+        let picture = file(&[&[15.0, 1.0, 20.0, 4.0, 2.0, 0.0, 10.0, 10.0, 82.0, 46.0, -9999.0]]);
+        let list = shapes_with(&picture, 1, on(Medium::Screen));
+        let (xs, ys): (Vec<i32>, Vec<i32>) = points(&list[0]).map(|p| (p.x, p.y)).unzip();
+        let extent = |v: &[i32]| v.iter().max().unwrap() - v.iter().min().unwrap();
+        assert!((extent(&xs) - 8000).abs() <= 1 && (extent(&ys) - 4000).abs() <= 1, "{} {}", extent(&xs), extent(&ys));
     }
 }

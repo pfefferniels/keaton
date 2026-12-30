@@ -8,7 +8,7 @@
 //! the first string, from the top, tuned at or below it (or P8's string
 //! if lower), and writes pitch - string as the fret number, in Helvetica
 //! bold (font 1005, or 1000 + P12) on that string's line. For other s the
-//! string is P8 and the fret P9. P16–P19 retune strings, P12 + 100 puts
+//! string is P8 and the fret P9. P16–P18 retune strings, P12 + 100 puts
 //! the number in parentheses, P20 = 1 clears the line behind it.
 
 use super::head::white_box;
@@ -47,6 +47,8 @@ const SPREAD: f32 = 0.95;
 struct Strings([i32; 8]);
 
 impl Strings {
+    /// `count` open strings of the instrument `tuning`, strings 1 to 6 retuned
+    /// by P16 to P18, and 7 and 8 by P18 again where P19 is 100 or more.
     fn tuned(item: ItemRef<'_>, tuning: i32, count: i32) -> Self {
         let mut strings = Strings::default();
         if item.p(6) == -5.0 {
@@ -99,6 +101,7 @@ struct Fingering {
     count: i32,
 }
 
+/// The string and fret of a tablature note, or `None` if it draws no number.
 fn fingering(item: ItemRef<'_>) -> Option<Fingering> {
     let p6 = item.ip(6);
     let mut tuning = -p6 / 10;
@@ -189,6 +192,7 @@ fn level(item: ItemRef<'_>, fingering: &Fingering, lettered: bool) -> f64 {
     }
 }
 
+/// Draws the fret number of a tablature note on its string's line.
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let Some(fingering) = fingering(item) else { return };
     let (text, lettered) = label(fingering.fret, item.ip(12) >= 100);
@@ -283,4 +287,46 @@ fn clear_behind(item: ItemRef<'_>, staff: &Staff, step: f64, level: f64, fret: i
     let y = staff.y(f64::from(trunc(level + 1.0)));
     let x = real(staff.step / 35.0 * 160.0 + p3 * P3_UNIT);
     white_box(canvas, Pos::new(x, y), step, (width, 1.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use score_format::Item;
+
+    use super::*;
+    use crate::display::ItemId;
+
+    #[test]
+    fn a_string_is_the_first_tuned_at_or_below_the_pitch() {
+        let strings = Strings([60, 55, 50, 45, 0, 0, 0, 0]);
+        assert_eq!([65, 60, 59, 52, 45, 10].map(|pitch| strings.for_pitch(pitch, 4)), [1, 1, 2, 3, 4, 4]);
+    }
+
+    #[test]
+    fn strings_are_retuned_up_down_or_to_a_pitch() {
+        let retuned = |change: i32| {
+            let mut strings = Strings([60; 8]);
+            strings.retune(2, change);
+            strings.0[2]
+        };
+        assert_eq!([0, 2, 20, 21, 32, 40].map(retuned), [60, 62, 80, 59, 48, 40]);
+    }
+
+    #[test]
+    fn labels_are_digits_letters_or_a_tie() {
+        let text = |fret: i32, parenthesised: bool| String::from_utf8(label(fret, parenthesised).0).expect("ASCII");
+        assert_eq!([0, 7, 12, -1, 1001, 2001].map(|fret| text(fret, false)), ["0", "7", "12", "X", "A", "a"]);
+        assert_eq!([7, 12, 99].map(|fret| text(fret, true)), ["(7)", "(12)", "(Tie)"]);
+        assert!(label(1001, false).1 && !label(1, false).1);
+    }
+
+    #[test]
+    fn p8_and_p9_give_the_string_and_fret_of_other_tunings() {
+        let fingering = |p6: f32, p8: f32| {
+            let item = Item::from_values(&[1.0, 1.0, 20.0, 5.0, 0.0, p6, 0.0, p8, 3.0]);
+            fingering(ItemRef { id: ItemId(0), item: &item })
+        };
+        assert_eq!(fingering(-46.0, 2.0), Some(Fingering { string: 2, fret: 3, count: 6 }));
+        assert_eq!(fingering(-46.0, 0.0), None);
+    }
 }

@@ -2,11 +2,11 @@
 //! IP1 = 11).
 //!
 //! P5 symbol 0–9 of the file, P6/P7 size, P8 thickness, P9 rotation, P10
-//! pixel thickness; the file name is stored as characters from P14 on (128
-//! of them). The engine reads the file in the compact `KH` format, from the
-//! current directory or `scorlib`; without a file system the files are
-//! looked up by name among the compact libraries shipped with WinScore
-//! (`KBRHY.DRW`, `FAULT.DRW`). Symbols are drawn at full library size, like
+//! pixel thickness, P13 = 99 hides it; the file name is stored as characters
+//! from P14 on (128 of them). The engine reads the file in the compact `KH`
+//! format, from the current directory or `scorlib`; without a file system the
+//! files are looked up by name among the compact libraries shipped with
+//! WinScore (`KBRHY.DRW`, `FAULT.DRW`). Symbols are drawn at full library size, like
 //! code 9's below 50, and P15 does not move them. Where the file or the
 //! symbol is not there, the screen shows a placeholder
 //! ([`draw_missing_symbol`]); the engine draws nothing.
@@ -26,6 +26,7 @@ const SYMBOLS_PER_FILE: i32 = 10;
 /// P13 = 99 suppresses the drawing.
 const SUPPRESSED: i32 = 99;
 
+/// Draws symbol P5 of the file a code-11 item names; P13 = 99 draws nothing.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let number = item.ip(5);
     if item.ip(13) == SUPPRESSED {
@@ -57,7 +58,8 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
 }
 
 /// The file name the item stores from P14 on, without path and trailing
-/// blanks, upper case, with `.DRW` added when it has no extension.
+/// blanks, upper case, with `.DRW` added when it has no extension, or `None`
+/// if it stores none.
 fn file_name(item: ItemRef<'_>) -> Option<String> {
     let params = item.item.params();
     let bytes: Vec<u8> = params.get(NAME_FROM - 1..)?.iter().flat_map(|w| w.to_le_bytes()).take(NAME_LENGTH).collect();
@@ -71,7 +73,7 @@ fn file_name(item: ItemRef<'_>) -> Option<String> {
     }
 }
 
-/// The compact libraries shipped in `scorlib`, by file name.
+/// The compact library `name` of those shipped in `scorlib`, or `None`.
 fn user_library(name: &str) -> Option<&'static DrwLibrary> {
     static LIBRARIES: OnceLock<Vec<(&'static str, DrwLibrary)>> = OnceLock::new();
     let libraries = LIBRARIES.get_or_init(|| {
@@ -120,5 +122,14 @@ mod tests {
         assert_eq!(draw(3.0, "MYSYMS.DRW", Medium::Print), (0, vec![]));
         let (shapes, texts) = draw(1.0, "KBRHY.DRW", Medium::Screen);
         assert!(shapes > 1 && texts.is_empty());
+    }
+
+    #[test]
+    fn file_names_lose_their_path_and_gain_an_extension() {
+        let missing = |name: &str| draw(3.0, name, Medium::Screen).1;
+        assert_eq!(missing("C:\\music\\mysyms  "), ["MYSYMS 3"]);
+        let (shapes, texts) = draw(1.0, "kbrhy", Medium::Screen);
+        assert!(shapes > 1 && texts.is_empty(), "KBRHY.DRW");
+        assert_eq!(missing(""), ["? 3"]);
     }
 }

@@ -22,6 +22,7 @@ const DOT_SIDES: i32 = 32;
 /// draw_clef draws symbols below 45 at a quarter of their size.
 const QUARTER: f32 = 0.25;
 
+/// The item's symbol context with the pixel thickness 0.
 fn context(item: ItemRef<'_>) -> ItemContext {
     ItemContext { pixels: 0, ..ItemContext::of(item) }
 }

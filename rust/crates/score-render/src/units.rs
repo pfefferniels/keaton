@@ -27,6 +27,15 @@ pub fn amod(x: f64, y: f64) -> f64 {
     real(x - f64::from(trunc(x / y)) * y)
 }
 
+/// A size parameter as a factor: without its hundreds, which are
+/// part-extractor flags, and 0 read as 1.
+pub fn size_factor(size: f64) -> f64 {
+    match real(amod(size, 100.0)) {
+        0.0 => 1.0,
+        s => s,
+    }
+}
+
 /// The engine's float-to-integer conversion for points: truncation toward
 /// zero. Like the x87 FISTP it gives i32::MIN, the "integer indefinite",
 /// for NaN and for values outside the i32 range.
@@ -63,6 +72,7 @@ pub struct Pos {
 }
 
 impl Pos {
+    /// The position `x`, `y`, unrounded.
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
@@ -128,5 +138,11 @@ mod tests {
     fn real_rounds_to_single_precision() {
         assert_eq!(real(0.1), f64::from(0.1_f32));
         assert_eq!(real(150.0 * f64::from(0.25_f32)), 37.5);
+    }
+
+    #[test]
+    fn size_factors_drop_the_hundreds_and_read_0_as_1() {
+        assert_eq!([0.0, 0.5, 100.0, 101.5, 200.0].map(size_factor), [1.0, 0.5, 1.0, 1.5, 1.0]);
+        assert_eq!(size_factor(-2.0), -2.0);
     }
 }

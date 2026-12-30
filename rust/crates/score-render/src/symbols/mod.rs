@@ -3,9 +3,9 @@
 //! Code-9 symbol n is slot n % 10 of `LB{n / 10 * 10:04}.DRW` (`scorlib/symblist.txt`).
 //! Clefs, accidentals, note heads, flags, rests, articulations and the brace
 //! are all library symbols, drawn by draw_symbol (via draw_clef for most
-//! item codes). The engine turns every record of a symbol
-//! into one buffer point; the port draws smoothed outlines through the
-//! records ([`smooth::Outline`]).
+//! item codes). The engine turns every record of a symbol into one buffer
+//! point; the port draws smoothed outlines through the records
+//! ([`smooth::Outline`]).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -27,6 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/bundled_symbols.rs"));
 
 const SYMBOLS_PER_FILE: i32 = 10;
 
+/// The library symbols by number.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SymbolLibrary {
     /// Libraries by the number of their first symbol.
@@ -34,7 +35,8 @@ pub struct SymbolLibrary {
 }
 
 impl SymbolLibrary {
-    /// Libraries from `(first symbol number, file contents)` pairs.
+    /// Libraries from `(first symbol number, file contents)` pairs. The error
+    /// is that of the first file that does not parse.
     pub fn from_files<'b>(files: impl IntoIterator<Item = (i32, &'b [u8])>) -> Result<Self, DrwError> {
         let files = files
             .into_iter()
@@ -68,6 +70,7 @@ pub struct Scale {
 }
 
 impl Scale {
+    /// The same factor both ways.
     pub const fn uniform(factor: f64) -> Self {
         Self { x: factor, y: factor }
     }

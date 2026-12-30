@@ -42,6 +42,7 @@ pub fn default_bottom(number: i32) -> i32 {
     row * STAFF_SPACING - 30300
 }
 
+/// A staff's place and size, in engine units and internal coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Staff {
     /// P2.
@@ -66,6 +67,7 @@ impl Staff {
         Self::at(number, None, 1.0, f64::from(default_bottom(number)))
     }
 
+    /// The staff whose bottom line lies at y = `bottom`.
     fn at(number: i32, source: Option<ItemId>, size: f64, bottom: f64) -> Self {
         let step = real(STEP_UNIT * size);
         let level0 = trunc(bottom - BOTTOM_LINE_STEPS * UNITS_PER_SCALE_STEP * step);
@@ -85,7 +87,7 @@ impl Staff {
     }
 }
 
-/// Staff size from code 8's P5 and P14.
+/// Staff size from code 8's P5 and P14, 1 being the normal size.
 fn size(item: ItemRef<'_>) -> f64 {
     match (item.p(5), item.p(14)) {
         (_, cm) if cm != 0.0 => f64::from(cm / NORMAL_STAFF_CM),
@@ -103,6 +105,8 @@ struct Lift {
 }
 
 impl Lift {
+    /// `None` for P10 = 0, which leaves the staff to P4. Lengths are in
+    /// centimetres when `metric`, else in inches.
     fn from_p10(p10: f32, metric: bool) -> Option<Self> {
         if p10 == 0.0 {
             return None;
@@ -130,6 +134,8 @@ pub struct StaffTable {
 }
 
 impl StaffTable {
+    /// The staves of the code-8 items among `items`. Of several items with one
+    /// number the last counts; items that place no staff are skipped.
     pub fn from_items<'a>(items: impl IntoIterator<Item = ItemRef<'a>>, metric: bool) -> Self {
         let staff_items: Vec<ItemRef<'a>> =
             items.into_iter().filter(|item| item.code() == crate::codes::STAFF).collect();
@@ -168,12 +174,15 @@ impl StaffTable {
         self.staves.values()
     }
 
-    /// The highest staff number defined by a code-8 item.
+    /// The highest staff number defined by a code-8 item, or `None` without
+    /// any.
     pub fn highest(&self) -> Option<i32> {
         self.staves.keys().next_back().copied()
     }
 }
 
+/// The staff P4 scale steps above its number's default place, or `None` for
+/// P4 of [`MAX_P4`] or more.
 fn placed_by_p4(item: ItemRef<'_>) -> Option<Staff> {
     let p4 = item.p(4);
     if p4 >= MAX_P4 {
@@ -187,6 +196,8 @@ fn placed_by_p4(item: ItemRef<'_>) -> Option<Staff> {
 
 #[cfg(test)]
 mod tests {
+    use score_format::Item;
+
     use super::*;
 
     #[test]
@@ -206,5 +217,36 @@ mod tests {
         assert_eq!(Lift::from_p10(101.5, false), Some(Lift { reference: 1, units: 6000.0 }));
         assert_eq!(Lift::from_p10(201.5, false), Some(Lift { reference: 2, units: 6000.0 }));
         assert_eq!(Lift::from_p10(0.0, false), None);
+    }
+
+    /// The staves of code-8 items with these parameters from P2 on.
+    fn table(staves: &[&[f32]]) -> StaffTable {
+        let items: Vec<Item> = staves.iter().map(|p| Item::from_values(&[&[8.0], *p].concat())).collect();
+        StaffTable::from_items(items.iter().enumerate().map(|(i, item)| ItemRef { id: ItemId(i as u32), item }), false)
+    }
+
+    #[test]
+    fn a_reference_staff_may_come_later() {
+        // Staff 2 lies an inch above staff 1, which lies 10 scale steps up.
+        let staves = table(&[&[2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 101.0], &[1.0, 0.0, 10.0]]);
+        assert_eq!(staves.get(1).bottom, -24000.0 + 1750.0);
+        assert_eq!(staves.get(2).bottom, -24000.0 + 1750.0 + 4000.0);
+        assert_eq!(staves.highest(), Some(2));
+    }
+
+    #[test]
+    fn the_last_item_of_a_number_that_places_a_staff_counts() {
+        let staves = table(&[&[3.0, 0.0, 0.0, 0.5], &[3.0, 0.0, 0.0, 2.0], &[3.0, 0.0, 1000.0], &[4.0, 0.0, 1000.0]]);
+        assert_eq!((staves.get(3).size, staves.get(3).source), (2.0, Some(ItemId(1))));
+        assert_eq!(staves.get(4), Staff::default_for(4));
+        assert_eq!(staves.defined().count(), 1);
+    }
+
+    #[test]
+    fn p14_is_a_height_in_centimetres() {
+        let mut params = [0.0_f32; 13];
+        (params[0], params[3], params[12]) = (1.0, 3.0, 0.889);
+        assert_eq!(table(&[&params]).get(1).size, 1.0);
+        assert_eq!(table(&[]).highest(), None);
     }
 }

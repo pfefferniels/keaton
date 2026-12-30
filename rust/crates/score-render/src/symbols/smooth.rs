@@ -44,6 +44,7 @@ const MIN_COSINE: f64 = 0.2;
 const FLATNESS: f64 = 1.0;
 const MAX_PIECES: usize = 32;
 
+/// A point or a direction, in library units.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct V {
     x: f64,
@@ -51,22 +52,27 @@ struct V {
 }
 
 impl V {
+    /// The point or direction `x`, `y`.
     const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
 
+    /// Scalar product.
     fn dot(self, other: V) -> f64 {
         self.x * other.x + self.y * other.y
     }
 
+    /// The z of the vector product: positive if `other` lies counter-clockwise.
     fn cross(self, other: V) -> f64 {
         self.x * other.y - self.y * other.x
     }
 
+    /// Length.
     fn len(self) -> f64 {
         self.x.hypot(self.y)
     }
 
+    /// The direction at length 1; NaN for the zero vector.
     fn unit(self) -> V {
         self * (1.0 / self.len())
     }
@@ -103,6 +109,7 @@ fn angle(a: V, b: V) -> f64 {
     a.cross(b).atan2(a.dot(b))
 }
 
+/// A piece of a path from where the last one ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Segment {
     Line(V),
@@ -126,8 +133,8 @@ pub struct Outline {
 }
 
 impl Outline {
-    /// The outline of `symbol`, smoothed once per symbol and kept: a page
-    /// draws the same few symbols many times.
+    /// The outline of `symbol`, smoothed once per symbol and kept for the life
+    /// of the process: a page draws the same few symbols many times.
     pub fn cached(symbol: &Symbol) -> Arc<Outline> {
         type Cache = HashMap<usize, (Vec<DrwRecord>, Arc<Outline>)>;
         static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
@@ -203,6 +210,7 @@ impl Outline {
     }
 }
 
+/// The point of a cubic Bézier curve at `t`, 0 at `p0` and 1 at `p3`.
 fn bezier([p0, p1, p2, p3]: [V; 4], t: f64) -> V {
     let s = 1.0 - t;
     p0 * (s * s * s) + p1 * (3.0 * s * s * t) + p2 * (3.0 * s * t * t) + p3 * (t * t * t)
@@ -262,6 +270,7 @@ struct Curve {
 }
 
 impl Curve {
+    /// The curve through `points`: at least three, none equal to its neighbour.
     fn new(points: Vec<V>, closed: bool) -> Self {
         let n = points.len();
         let edges = if closed { n } else { n - 1 };
@@ -318,6 +327,7 @@ impl Curve {
         curve
     }
 
+    /// The point before point `i`, or `None` at the start of an open curve.
     fn previous(&self, i: usize) -> Option<usize> {
         match i {
             0 if self.closed => Some(self.points.len() - 1),
@@ -326,6 +336,7 @@ impl Curve {
         }
     }
 
+    /// The point after point `i`, or `None` at the end of an open curve.
     fn next(&self, i: usize) -> Option<usize> {
         let n = self.points.len();
         match i + 1 {
@@ -335,10 +346,12 @@ impl Curve {
         }
     }
 
+    /// The edge that ends at point `i`; edge `i` runs from point `i` to the next.
     fn edge_before(&self, i: usize) -> Option<usize> {
         self.previous(i)
     }
 
+    /// The edge that starts at point `i`, or `None` at the end of an open curve.
     fn edge_after(&self, i: usize) -> Option<usize> {
         self.next(i).map(|_| i)
     }
@@ -392,6 +405,8 @@ impl Curve {
         }
     }
 
+    /// One segment per edge, from point 0 on, back to it if closed. An edge
+    /// whose curve would loop is straight.
     fn segments(&self) -> Vec<Segment> {
         let n = self.points.len();
         let edges = if self.closed { n } else { n - 1 };

@@ -3,8 +3,9 @@
 //! P5 number of accidentals (positive sharps, negative flats, ±100 naturals
 //! in the sharp or flat pattern), P6 clef (0 treble, 1 bass, 2 alto, 3 tenor;
 //! +100 cue size), P7 spacing factor, P8–P13 and P16 an irregular key
-//! signature (`XYY` = accidental X at scale step YY), P15 offset. Every
-//! accidental is a library symbol drawn through draw_clef.
+//! signature (`XYY` = accidental X at scale step YY), P10 pixel thickness of
+//! a regular one, P15 offset. Every accidental is a library symbol drawn
+//! through draw_clef.
 
 use crate::canvas::Canvas;
 use crate::document::{Document, ItemRef};
@@ -39,6 +40,7 @@ const IRREGULAR: [usize; 7] = [8, 9, 10, 11, 12, 13, 16];
 /// `XYY`: accidental symbol X + 5 at YY scale steps.
 const IRREGULAR_SYMBOL_BASE: i32 = 5;
 
+/// Draws the accidentals of a code-17 item from left to right.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let step = doc.staff_of(item).step;
     let at = doc.position(item);
@@ -108,6 +110,10 @@ fn irregular(item: ItemRef<'_>, step: f64, y0: f64) -> Vec<(i32, f64)> {
 
 #[cfg(test)]
 mod tests {
+    use score_format::Item;
+
+    use super::*;
+    use crate::display::ItemId;
     use crate::testing;
 
     /// Shapes a key signature with P5 = `p5` on a treble staff draws.
@@ -122,5 +128,12 @@ mod tests {
         }
         assert!(shapes(1.0) > 0);
         assert_eq!(shapes(2.0), 2 * shapes(1.0));
+    }
+
+    #[test]
+    fn irregular_signatures_place_their_own_accidentals() {
+        let item = Item::from_values(&[17.0, 1.0, 20.0, 0.0, 0.0, 0.0, 0.0, 107.0, 210.0, 0.0, 305.0]);
+        let accidentals = irregular(ItemRef { id: ItemId(0), item: &item }, 25.0, 1000.0);
+        assert_eq!(accidentals, [(FLAT, 1000.0 + 7.0 * 175.0), (SHARP, 1000.0 + 10.0 * 175.0)], "up to the first 0");
     }
 }

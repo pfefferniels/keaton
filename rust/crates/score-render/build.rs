@@ -10,6 +10,9 @@ fn first_symbol(path: &Path) -> Option<i32> {
     digits.parse().ok()
 }
 
+/// The library files in `scorlib` with the number of their first symbol, in
+/// ascending order; files of other names are left out. Fails the build if the
+/// directory cannot be read.
 fn library_files(scorlib: &Path) -> Vec<(i32, PathBuf)> {
     let mut files: Vec<(i32, PathBuf)> = fs::read_dir(scorlib)
         .unwrap_or_else(|e| panic!("{}: {e}", scorlib.display()))
@@ -21,6 +24,8 @@ fn library_files(scorlib: &Path) -> Vec<(i32, PathBuf)> {
     files
 }
 
+/// Writes `bundled_symbols.rs` into `OUT_DIR`: the constant `BUNDLED`, which is
+/// empty without the `bundled-symbols` feature.
 fn main() {
     let scorlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/scorlib");
     println!("cargo:rerun-if-changed={}", scorlib.display());

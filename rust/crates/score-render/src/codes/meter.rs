@@ -4,22 +4,22 @@
 //! plus (P9 = 0 shares the first meter's bottom number, as in 4+3/4; P10
 //! moves the plus and the second meter, P11 the second meter alone, P12
 //! suppresses the plus), P13 font (0: the meter font 94), P15 offset,
-//! P19 rotation, P20 spread. P5 from 91 on draws library symbol 117 − P5
-//! (99 common time, 98 alla breve) at 0.75 × P7.
+//! P19 rotation, P20 spread. P5 = 0 is a single number P6. P5 from 91 on
+//! draws library symbol 117 − P5 (99 common time, 98 alla breve) at 0.75 × P7.
 //!
 //! Every number goes through draw_number and draw_text; in the
 //! meter font its digits are library symbols 2000–2009. Those digits are
 //! set as the engine's screen sets them on every medium, and the numbers of
-//! a meter are centred on one another ([`Layout::centred`]).
+//! a meter are centred on one another (`Layout::centred`).
 
 use crate::canvas::{Canvas, Stream};
 use crate::codes;
-use crate::codes::number::{draw_number, number_text, number_text_call, NumberCall};
+use crate::codes::number::{draw_number, number_font_loaded, number_text_call, NumberCall};
 use crate::display::Colour;
 use crate::document::{Document, ItemRef};
 use crate::symbols::{draw_clef, draw_library_symbol, ItemContext, SymbolCall};
-use crate::text::{draw_text, font_loaded as text_font_loaded, Font};
-use crate::units::{real, Pos};
+use crate::text::{draw_text, Font};
+use crate::units::{constant as c, real, Pos};
 
 /// P5 from this value on selects a symbol instead of a number.
 const FIRST_SYMBOL_P5: i32 = 91;
@@ -30,6 +30,8 @@ const PLUS_SYMBOL: i32 = 38;
 /// draw_meter's IP7 without P13: the meter font.
 const METER_FONT_P13: i32 = 6;
 
+/// Draws the numbers and the plus of a code-18 item, or its symbol for P5
+/// from 91 on.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let p5 = item.ip(5);
     if p5 >= FIRST_SYMBOL_P5 {
@@ -57,9 +59,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
         Part::Number { value, at, .. } => Some((value, at)),
         Part::Plus(_) => None,
     })?;
-    let call = number_call(item, value, layout.size);
-    let text = number_text(call.value, call.p5, call.p17, call.p18);
-    text_font_loaded(doc, &number_text_call(&call, at, &text, Font::TIMES))
+    number_font_loaded(doc, at, &number_call(item, value, layout.size))
 }
 
 /// What draw_meter hands draw_number for one number: P5 = the
@@ -72,6 +72,7 @@ fn number_call(item: ItemRef<'_>, value: i32, size: f64) -> NumberCall {
     NumberCall { value, p5: value as f32, size: size as f32, font, frame: 0, ..NumberCall::of(item) }
 }
 
+/// Library symbol 117 - P5 at the item's position.
 fn draw_meter_symbol(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, p5: i32) {
     let size = real(p7(item) * f64::from(SYMBOL_SIZE));
     let call = SymbolCall::sized(SYMBOL_BASE - p5, size, size);
@@ -87,6 +88,7 @@ fn p7(item: ItemRef<'_>) -> f64 {
     }
 }
 
+/// What a meter is made of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Part {
     /// One number of a meter, at draw_number's X_POS, Y_POS.
@@ -112,11 +114,6 @@ struct Layout {
     parts: Vec<Part>,
 }
 
-/// REAL*4 constants of draw_meter.
-fn c(value: f32) -> f64 {
-    f64::from(value)
-}
-
 /// One meter. A bottom number below 1 is not drawn; -1 marks the second
 /// meter of `4+3/4`, whose bottom number the first meter draws.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,6 +123,7 @@ struct Fraction {
 }
 
 impl Fraction {
+    /// Whether either number has two digits.
     fn wide(self) -> bool {
         self.top > 9 || self.bottom > 9
     }
@@ -143,6 +141,7 @@ struct Frame<'d> {
 }
 
 impl Frame<'_> {
+    /// The y of `level` scale steps, at the meter's size, above P4.
     fn level_y(&self, level: f64) -> f64 {
         self.staff.y(real(level * self.size + self.p4))
     }
@@ -178,6 +177,7 @@ impl Frame<'_> {
 }
 
 impl Layout {
+    /// The numbers of `item` where the engine places them.
     fn of(doc: &Document<'_>, item: ItemRef<'_>) -> Self {
         let ip = |n: usize| item.ip(n);
         let staff = doc.staff_of(item);
@@ -282,14 +282,17 @@ struct Drawn {
 }
 
 impl Drawn {
+    /// In page units.
     fn width(&self) -> f64 {
         self.right - self.left
     }
 
+    /// The x halfway between the ends.
     fn middle(&self) -> f64 {
         (self.left + self.right) / 2.0
     }
 
+    /// Moves the number so that its middle lies at `middle`.
     fn move_to(&mut self, middle: f64) {
         let dx = middle - self.middle();
         (self.left, self.right, self.shift) = (self.left + dx, self.right + dx, self.shift + dx);
@@ -310,7 +313,7 @@ fn number_extent(doc: &Document<'_>, item: ItemRef<'_>, value: i32, at: Pos, siz
     {
         let mut canvas = Canvas::new(&mut stream, item.id, item.staff(), Colour::BLACK);
         let call = number_call(item, value, size);
-        let text = number_text(call.value, call.p5, call.p17, call.p18);
+        let text = call.text();
         // The meter font's digits do not depend on the current font.
         draw_text(doc, item, &mut canvas, &number_text_call(&call, at, &text, Font::TIMES));
         canvas.flush();

@@ -6,17 +6,18 @@
 //! numbers, tuplet and rest numbers call it with parameters of their own:
 //! [`draw_number`] takes them as a [`NumberCall`].
 //!
-//! P5 number (-999.999 to 999.999), 1001… letters A…, 2001… a…; P6 size;
-//! P7 font; P8 circle (1) or box (2), P10 its thickness, P11/P12 its size,
-//! P13/P14 its displacement; P17 a letter after a number; P18 numbers from
-//! 1000 on, or letters after a rehearsal letter; P19 rotation; P20 spread.
+//! P3/P4 position (+ P15); P5 number (-999.999 to 999.999), 1001… letters
+//! A…, 2001… a…; P6 size; P7 font; P8 circle (1) or box (2), P10 its
+//! thickness, P11/P12 its size, P13/P14 its displacement; P17 a letter after
+//! a number; P18 numbers from 1000 on, or letters after a rehearsal letter;
+//! P19 rotation; P20 spread; P26 colour.
 
 use crate::canvas::Canvas;
 use crate::codes::boxes::{draw_box, BoxCall};
 use crate::codes::text::font_before;
 use crate::document::{Document, ItemRef};
 use crate::text::{self, digit, draw_text, Font, TextCall};
-use crate::units::{amod, integer, real, Pos};
+use crate::units::{integer, real, size_factor, Pos};
 
 /// What draw_number reads from P() and IP() besides the position: the
 /// item's parameters for a code-10 item, the caller's settings otherwise.
@@ -104,12 +105,14 @@ impl NumberCall {
         }
     }
 
-    /// P6 after AMOD 100, 0 read as 1.
+    /// P6 as a [`size_factor`].
     fn size(&self) -> f32 {
-        match real(amod(f64::from(self.size), SIZE_FLAGS)) as f32 {
-            0.0 => 1.0,
-            s => s,
-        }
+        size_factor(f64::from(self.size)) as f32
+    }
+
+    /// The string draw_number writes, see [`number_text`].
+    pub fn text(&self) -> Vec<u8> {
+        number_text(self.value, self.p5, self.p17, self.p18)
     }
 }
 
@@ -117,18 +120,17 @@ impl NumberCall {
 const FONTS: [i32; 11] = [1000, 1002, 1004, 1024, 1026, 1006, 94, 1025, 1027, 1001, 1003];
 /// P7 from this value on reaches draw_text unchanged.
 const DIRECT_FONTS: i32 = 90;
-const SIZE_FLAGS: f64 = 100.0;
 /// The meter font gets no colour override.
 const METER_FONT: i32 = 94;
 
+/// Draws the number or letter of a code-10 item, with its frame.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     draw_number(doc, item, canvas, doc.position(item), &NumberCall::of(item));
 }
 
 /// The string draw_number writes for a code-10 item.
 pub fn item_text(item: ItemRef<'_>) -> Vec<u8> {
-    let call = NumberCall::of(item);
-    number_text(call.value, call.p5, call.p17, call.p18)
+    NumberCall::of(item).text()
 }
 
 /// The draw_text call draw_number makes for a code-10 item, given its
@@ -145,7 +147,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 /// The font draw_number leaves loaded for `call` at `at` (the engine's
 /// second drawing of a framed number's text loads the same).
 pub fn number_font_loaded(doc: &Document<'_>, at: Pos, call: &NumberCall) -> Option<Font> {
-    let text = number_text(call.value, call.p5, call.p17, call.p18);
+    let text = call.text();
     text::font_loaded(doc, &number_text_call(call, at, &text, Font::TIMES))
 }
 
@@ -176,7 +178,7 @@ pub fn number_text_call<'t>(call: &NumberCall, at: Pos, text: &'t [u8], current_
 /// A framed number's text is drawn once; the engine draws it again after
 /// the frame.
 pub fn draw_number(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at: Pos, call: &NumberCall) {
-    let text = number_text(call.value, call.p5, call.p17, call.p18);
+    let text = call.text();
     let text_call = number_text_call(call, at, &text, font_before(doc, item));
     draw_text(doc, item, canvas, &text_call);
     if call.frame != 0 {
@@ -423,5 +425,11 @@ mod tests {
     fn extended_numbers() {
         assert_eq!(text(0.0, 0, 1234.0), "1234");
         assert_eq!(text(7.0, 0, -1234.0), "-1234");
+    }
+
+    #[test]
+    fn integers_too_wide_for_their_field_are_stars() {
+        assert_eq!(fortran_int(42, 3), b" 42");
+        assert_eq!(fortran_int(-123, 3), b"***");
     }
 }

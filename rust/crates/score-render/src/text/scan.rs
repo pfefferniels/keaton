@@ -19,6 +19,7 @@ pub enum Code {
     Glyph(i32),
 }
 
+/// A glyph, font change, tab or accent of a scanned string.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entry {
     pub code: Code,
@@ -56,10 +57,12 @@ struct Tokens<'t> {
 }
 
 impl Tokens<'_> {
+    /// The byte at `i`, a blank past the end.
     fn byte(&self, i: usize) -> u8 {
         self.text.get(i).copied().unwrap_or(b' ')
     }
 
+    /// The byte after the current one, a blank past the end.
     fn next_byte(&self) -> u8 {
         self.byte(self.at + 1)
     }
@@ -139,6 +142,7 @@ impl Tokens<'_> {
         Some(token)
     }
 
+    /// The font change named by the next two characters, which are taken.
     fn font(&mut self, outline: bool) -> Token {
         let digits = [self.byte(self.at + 1), self.byte(self.at + 2)];
         self.at += 2;
@@ -224,9 +228,9 @@ pub struct ScanSettings<'f> {
 const FIRST_HIGH_BYTE: u8 = 0x80;
 
 /// The engine's ratio between its text scale and the metric units.
-const METRIC_UNITS: f32 = 638.0;
+pub(super) const METRIC_UNITS: f32 = 638.0;
 /// P3 units per unit of size and width.
-const ADVANCE_SCALE: f32 = 3.2833;
+pub(super) const ADVANCE_SCALE: f32 = 3.2833;
 
 /// The parser's main loop.
 pub fn scan(text: &[u8], settings: &ScanSettings<'_>) -> Scan {
@@ -251,6 +255,7 @@ pub fn scan(text: &[u8], settings: &ScanSettings<'_>) -> Scan {
     Scan { entries, font, length: real(f64::from(settings.spread) * f64::from(length)) as f32 }
 }
 
+/// What the scan carries from token to token.
 struct Scanner<'f> {
     fonts: &'f FontLibrary,
     font: Font,
@@ -315,6 +320,8 @@ impl Scanner<'_> {
         }
     }
 
+    /// The width of a glyph in the current font at size 1, by glyph code + 1; 0
+    /// for glyphs the font does not have.
     fn font_width(&self, index: i32) -> f32 {
         if self.font.uses_symbol_widths() {
             let index = match index {

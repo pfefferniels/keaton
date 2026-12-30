@@ -1,10 +1,21 @@
-//! Code 12: boxes, circles, guitar grids, accordion symbols.
+//! Code 12: boxes, circles, arrows, accordion registers, guitar grids.
 //!
-//! draw_item sends P5 = 0 (box), 1 (circle) and 3 (dashed box) to draw_box,
-//! which other codes call too (numbers in boxes, repeat dots, harp pedal
-//! boxes): [`draw_box`] takes the parameters it reads as a [`BoxCall`].
-//! P5 = 10 (guitar grid), P5 < 0 (accordion) and the other values (arrows
-//! and arcs) are not drawn yet.
+//! P5 is the kind: 0 box, 1 circle, 3 dashed box, 10 accordion register, below
+//! 0 a guitar grid (`guitar`), any other value an arrow. P26 = -1 marks the
+//! item: it shows on the screen only, blue and thick.
+//!
+//! Boxes and circles: P6/P7 width and height, P8 thickness, P9 rotation, P10
+//! slant of a box, dash size of a dashed box or start of an arc, P11 its end,
+//! P12 degrees per side (negative: dashes), P13 fills, P16 = 1 larger units.
+//! They are drawn by draw_box, which other codes call too (numbers in boxes,
+//! repeat dots, harp pedal boxes): [`draw_box`] takes the parameters it reads
+//! as a [`BoxCall`].
+//!
+//! Registers: P6 size, P7 number of rows, P8 and P9 the dots, P10 thickness.
+//! Arrows: P6/P7 size, P8 thickness, P9 rotation, P10 = 1 straight, else an
+//! arc from 90 to 180 - P11 degrees, P12/P13 width and length of the head
+//! (P12 < 0: none). P3/P4 is where an arrow starts, and the centre of boxes,
+//! circles and registers.
 //!
 //! Thick outlines are drawn as print draws them, as one outline with a
 //! wider PostScript pen, and circles as PostScript arcs, round; the
@@ -16,7 +27,8 @@ use crate::canvas::{Canvas, Pen};
 use crate::colour;
 use crate::document::{Document, ItemRef};
 use crate::codes::line;
-use crate::geometry::{print_width, rotate_points, HAIRLINE};
+use crate::display::print_pen;
+use crate::geometry::{rotate_points, DEGREES_PER_RADIAN, HAIRLINE};
 use crate::trig::CIRCLE;
 use crate::units::{real, trunc, Pos};
 
@@ -31,7 +43,7 @@ pub struct BoxCall {
     /// IP5: 0 box, 1 circle, 3 dashed box; negative draws one circle
     /// outline and stops.
     pub kind: i32,
-    /// P6, P7: half width and height in scale steps (P7 = 0 is P6).
+    /// P6, P7: width and height in scale steps (P7 = 0 is P6).
     pub width: f64,
     pub height: f64,
     /// P8, IP8: added thickness, as rings 25 units apart (boxes) or
@@ -78,6 +90,9 @@ impl BoxCall {
     }
 }
 
+/// Draws a code-12 item: a box, circle, dashed box, accordion register, guitar
+/// grid or arrow as P5 says. A marked item (P26 = -1) is drawn on the screen
+/// only, in blue.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let call = BoxCall::of(item);
     let marked = item.ip(26) == MARKED;
@@ -100,14 +115,16 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
 }
 
 const REGISTER: i32 = 10;
+/// The rows of a register whose P7 is 0.
 const REGISTER_ROWS: i32 = 3;
+/// draw_box sizes of a register's circle and of its dots, per unit of P6.
 const REGISTER_RADIUS: f32 = 8.0;
 const REGISTER_DOT: f32 = 1.4;
 
-/// An accordion register symbol: a circle of
-/// radius 8 × P6 half-steps (thickness P10 + 1 rings), P7 = 2, 3 (0) or 4
-/// rows divided by horizontal lines, and filled dots chosen by the digits of
-/// P8 (rows, top to bottom) and P9 (centre row: right, middle, left).
+/// An accordion register symbol: a circle of radius 8 × P6 half-steps
+/// (thickness P10 + 1 rings), P7 = 2, 3 (0) or 4 rows divided by horizontal
+/// lines, and filled dots chosen by the digits of P8 (rows) and P9 (centre
+/// row), see [`register_dots`].
 fn draw_register(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at: Pos, call: &BoxCall) {
     let staff = doc.staff_of(item);
     let step = staff.step;
@@ -263,10 +280,10 @@ fn register_dots(
     }
 }
 
-/// Arrows: with P10 = 1 a straight arrow of P6
-/// times 5 scale steps with a head P13 (or P12) long and P12 wide; otherwise
-/// a circular arc from 90° to 180° − P11 whose end lies on the item's
-/// point, with a filled triangle as its head. P9 turns the whole arrow.
+/// Arrows: with P10 = 1 a straight arrow of P6 times 5 scale steps with a
+/// head P13 (or P12) long and P12 wide; otherwise a circular arc from 90° to
+/// 180° − P11 whose end lies on the item's point, with a filled triangle as
+/// its head. P9 turns the arrow; in print only a straight one with a head.
 fn draw_arrow(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at: Pos, call: &BoxCall, marked: bool) {
     let staff = doc.staff_of(item);
     let step = staff.step;
@@ -279,7 +296,7 @@ fn draw_arrow(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at
     let p9 = item.p(9);
     let centre = if call.ip10 == STRAIGHT {
         // The engine sets the print width IP8 for the whole arrow.
-        let pen = (call.ip8 > 0).then(|| print_width(call.ip8 as f32));
+        let pen = (call.ip8 > 0).then(|| print_pen(call.ip8 as f32));
         if let Some(pen) = pen {
             canvas.set_width(pen);
         }
@@ -302,7 +319,11 @@ fn draw_arrow(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at
     }
 }
 
+/// P10 of a straight arrow.
 const STRAIGHT: i32 = 1;
+/// Step units: a scale step of an arc arrow, the length of a straight arrow's
+/// head per P13 and half its width per P12 × the former, the length of the
+/// shaft per P6.
 const ARROW_UNIT: f32 = 6.9996;
 const STRAIGHT_UNIT: f32 = 6.0;
 const STRAIGHT_LENGTH: f32 = 35.0;
@@ -329,10 +350,14 @@ fn draw_straight_arrow(canvas: &mut Canvas<'_>, at: Pos, step: f64, call: &BoxCa
     canvas.point(tip, Pen::Continue);
 }
 
+/// An arc arrow has a radius of 5 scale steps per unit of P6 and P7, so its
+/// draw_box size is ten times as much; the circle table holds 100 × sin/cos.
 const ARC_SCALE: f32 = 10.0;
 const ARC_TABLE_DIVISOR: f32 = 20.0;
 const ARC_START: i32 = 90;
 const LAST_ARC_P11: i32 = 360;
+/// The head of an arc arrow, a circle of three sides: its size, lift and
+/// distance from the arc's centre in scale steps, per unit of P12, P13 and P6.
 const ARROWHEAD_SIZE: f32 = 1.2;
 const ARROWHEAD_LIFT: f32 = 0.28;
 const ARROWHEAD_REACH: f32 = 5.0;
@@ -340,8 +365,7 @@ const ARROWHEAD_SIDES: i32 = 120;
 
 /// The arc and its head (both through draw_box); returns the arc's centre.
 /// For P11 above 180 the engine reads its circle table below its start,
-/// where it finds zeros: the arc is then
-/// centred on the item's point.
+/// where it finds zeros: the arc is then centred on the item's point.
 fn draw_arc_arrow(
     doc: &Document<'_>,
     item: ItemRef<'_>,
@@ -408,8 +432,6 @@ fn draw_arc_arrow(
     centre
 }
 
-const DEGREES_PER_RADIAN: f32 = 57.295_776;
-
 /// IP26 = -1 marks a box: blue (P26 = 99) and three rings thick on the
 /// screen. In print it is not drawn.
 const MARKED: i32 = -1;
@@ -430,9 +452,10 @@ const SLANT_UNIT: f32 = 7.0;
 /// Dashed boxes: dash length per unit of P10.
 const DASH: f32 = 175.0;
 
-/// draw_box at the centre `at` on a staff with step unit `step`:
-/// a thick outline with SCORE's print width ([`print_pen_of`]), and the
-/// circles print draws as PostScript arcs round.
+/// draw_box at the centre `at` on a staff with step unit `step`: a thick
+/// outline with SCORE's print width (`print_pen_of`), and the circles print
+/// draws as PostScript arcs round. A box that sets a pen width leaves the
+/// default one.
 pub fn draw_box(canvas: &mut Canvas<'_>, at: Pos, step: f64, call: &BoxCall) {
     draw_box_as(canvas, at, step, call, Thickness::Pen);
 }
@@ -458,6 +481,7 @@ impl Thickness {
     }
 }
 
+/// [`draw_box`] with P8's thickness drawn as `thickness` says.
 fn draw_box_as(canvas: &mut Canvas<'_>, at: Pos, step: f64, call: &BoxCall, thickness: Thickness) {
     let start = canvas.buffer_mut().len();
     let height = if call.height == 0.0 { call.width } else { call.height };
@@ -468,15 +492,15 @@ fn draw_box_as(canvas: &mut Canvas<'_>, at: Pos, step: f64, call: &BoxCall, thic
         (call.width, height)
     };
     let pen = if call.fill { Pen::Fill } else { Pen::Stroke };
-    let print_pen = (thickness == Thickness::Pen).then(|| print_pen_of(call)).flatten();
-    if let Some(width) = print_pen {
+    let outline = (thickness == Thickness::Pen).then(|| print_pen_of(call)).flatten();
+    if let Some(width) = outline {
         canvas.set_width(width);
     }
     match call.kind {
         BOX | DASHED_BOX => draw_rectangles(canvas, at, step, call, (width, height), pen, thickness),
         _ => draw_circles(canvas, at, step, call, (width, height), pen, thickness),
     }
-    if print_pen.is_some() {
+    if outline.is_some() {
         canvas.set_width(0.0);
     }
     if call.ip9 != 0 && call.kind >= 0 {
@@ -500,7 +524,7 @@ fn print_pen_of(call: &BoxCall) -> Option<f32> {
         _ if call.p8 != 0.0 => trunc(2.0 * call.p8),
         _ => 0,
     };
-    (pixels != 0).then(|| print_width(pixels as f32))
+    (pixels != 0).then(|| print_pen(pixels as f32))
 }
 
 /// Whether print draws a circle as a PostScript arc: with up to
@@ -539,6 +563,7 @@ struct Outline {
 }
 
 impl Outline {
+    /// Bottom left, bottom right, top right, top left.
     fn corners(&self) -> [Pos; 4] {
         [
             Pos::new(self.left, self.bottom),
@@ -548,6 +573,7 @@ impl Outline {
         ]
     }
 
+    /// The outline `by` further out on every side.
     fn grown(&self, by: f64) -> Self {
         Self {
             left: real(self.left - by),
@@ -661,7 +687,7 @@ fn draw_dashed(canvas: &mut Canvas<'_>, outline: &Outline, p10: f64) {
     point(real(dx + outline.left), outline.bottom, Pen::Continue);
 }
 
-/// Degrees in the circle table, and its last index pair.
+/// Degrees of a circle.
 const FULL_TURN: i32 = 360;
 const HALF_TURN: i32 = 180;
 
@@ -747,8 +773,10 @@ fn divisor_of_half_turn(n: i32) -> i32 {
     up
 }
 
-/// One outline through the circle table, `step` degrees apart, or dashes of
-/// `dash` degrees with gaps as long, its points given to `emit`.
+/// One outline from `from` to `to` degrees, clockwise from the top, its
+/// points given to `emit`: a point every `sides` degrees, begun with `pen`,
+/// or dashes of `dash` degrees with gaps as long. `radius` is per unit of the
+/// circle table.
 #[allow(clippy::too_many_arguments)]
 fn trace_arc(
     emit: &mut dyn FnMut(Pos, Pen),
@@ -795,7 +823,7 @@ fn trace_arc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::{print_pen, Point, Shape, ShapeKind};
+    use crate::display::{Point, Shape, ShapeKind};
     use crate::document::{Medium, Options};
     use crate::testing::{file, shapes_with};
 
@@ -859,5 +887,28 @@ mod tests {
                 assert!(points(&thick) < 1000, "a band of rings, thickness {size}");
             }
         }
+    }
+
+    #[test]
+    fn sides_divide_the_half_turn() {
+        assert_eq!([-4, -7, -8, -11].map(divisor_of_half_turn), [-4, -6, -9, -12]);
+    }
+
+    #[test]
+    fn round_arcs_have_sides_that_divide_their_span() {
+        assert_eq!(arc_sides(360, 10.0, 1), 10);
+        assert_eq!(arc_sides(90, 10.0, 4), 10);
+        assert_eq!(arc_sides(97, 10.0, 1), 1, "nothing but 1 divides 97");
+        assert!(arc_sides(360, 1e5, 1) < 10, "large circles take finer sides");
+    }
+
+    #[test]
+    fn a_straight_arrow_is_five_steps_per_p6_and_a_head() {
+        let arrow = shapes(&[12.0, 1.0, 50.0, 7.0, 2.0, 2.0, 0.0, 0.0, 0.0, 1.0], Options::default());
+        let (shaft, head) = (&arrow[0], &arrow[1]);
+        assert_eq!((shaft.kind, head.kind), (ShapeKind::Stroke, ShapeKind::Fill));
+        assert_eq!(shaft.paths[0][1].x - shaft.paths[0][0].x, 1750);
+        let bare = shapes(&[12.0, 1.0, 50.0, 7.0, 2.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0], Options::default());
+        assert_eq!(bare.len(), 1, "P12 < 0 leaves out the head");
     }
 }

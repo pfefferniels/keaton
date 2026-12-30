@@ -1,20 +1,25 @@
 //! Code 14: barlines, braces and brackets.
 //!
-//! P2 lowest staff, P3 position (+ P7 unless P15 is set), P4 staves spanned
-//! (999 = up to the highest staff, negative = invisible), P5 type, P6
-//! thickness, P8 bracket ends, P10/P11 bottom and top level in scale steps,
-//! P12 dot size, P13/P14 extra spacing, P16 dot levels, P17 spacing as on a
-//! staff of that size, P18/P19 gap. The construction and its REAL*4
-//! constants are the engine's. The
-//! bars have the widths of SCORE's print output on every medium, where the
-//! engine's screen draws every bar one unit wide.
+//! P2 lowest staff, P3 position (+ P15, or P7 if P15 is 0), P4 staves spanned
+//! (999 = up to the highest staff, negative = invisible), P5 type: 0 single,
+//! 1 double, 2 final, 3 to 6 repeats (dots left, dots right, dots on both
+//! sides, the same with two thick bars), 7 and from 11 on dashed (P8 dash, P9
+//! space), 8 brace, 9 bracket, 10 square bracket, -44 a single bar and a
+//! two-bar repeat sign. P6 thickness (brace: width), P8 bracket ends, P10/P11
+//! bottom and top level in scale steps, P12 dot size, P13/P14 extra spacing,
+//! P16 dot levels, P17 spacing as on a staff of that size, P18/P19 gap.
+//!
+//! The construction and its REAL*4 constants are the engine's. The bars have
+//! the widths of SCORE's print output on every medium, where the engine's
+//! screen draws every bar one unit wide.
 
 use crate::canvas::{Canvas, Pen};
 use crate::codes::boxes::{draw_box, BoxCall, CIRCLE_SHAPE};
 use crate::codes::line::{self, Params};
 use crate::codes::rest;
+use crate::display::print_pen;
 use crate::document::{Document, ItemRef};
-use crate::geometry::{print_width, spline_through, PRINT_PIXEL};
+use crate::geometry::{spline_through, PRINT_PIXEL};
 use crate::page::P3_UNIT;
 use crate::staff::{Staff, STEP_UNIT, UNITS_PER_SCALE_STEP};
 use crate::symbols::{draw_clef, ItemContext};
@@ -24,6 +29,9 @@ use crate::units::{constant, integer, real, Pos};
 
 /// The highest staff number a barline may reach.
 const LAST_STAFF: i32 = 256;
+
+/// P4: up to the highest staff of the document, whatever P10 and P11 say.
+const ALL_STAVES: i32 = 999;
 
 /// P5 = -44: a barline followed by a two-bar repeat sign (drawn by the rest routine).
 const TWO_BAR_REPEAT: i32 = -44;
@@ -85,36 +93,54 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     rest::font_loaded(doc, item.changed(&sign))
 }
 
+/// The x of a barline (P3 and P15), moved by P7 if P15 is 0.
+fn bar_x(doc: &Document<'_>, item: ItemRef<'_>) -> f64 {
+    let x = doc.position(item).x;
+    match (item.p(7), item.p(15)) {
+        (p7, p15) if p7 != 0.0 && p15 == 0.0 => real(f64::from(p7) * P3_UNIT + x),
+        _ => x,
+    }
+}
+
+/// The staves from the item's own up to the highest defined one.
+fn whole_span(doc: &Document<'_>, item: ItemRef<'_>) -> i32 {
+    doc.staves.highest().unwrap_or(item.staff()) - item.staff() + 1
+}
+
+/// The levels at which type `kind` ends on the lowest and on the highest
+/// staff where P10 and P11 do not say.
+fn end_levels(kind: i32) -> (f64, f64) {
+    match kind {
+        SQUARE_BRACKET => (7.0, 7.0),
+        k if k >= BRACKET => (1.0, 13.0),
+        _ => (3.0, 11.0),
+    }
+}
+
 /// Where a barline runs (internal coordinates), from the bottom of its own
 /// staff to the top of the highest staff it spans, and that span, as
 /// [`render`] places it, for an editor's handle on its top.
 pub fn reach(doc: &Document<'_>, item: ItemRef<'_>) -> (Pos, Pos, i32) {
     let low = doc.staff_of(item);
     let span = match item.ip(4) {
-        999 => doc.staves.highest().unwrap_or(item.staff()) - item.staff() + 1,
+        ALL_STAVES => whole_span(doc, item),
         span => span.abs(),
     };
     let span = span.min(LAST_STAFF - low.number + 1).max(1);
     let kind = if item.p(4) < 0.0 { DASHED } else { item.ip(5) };
-    let (bottom_level, top_level) = match kind {
-        SQUARE_BRACKET => (7.0, 7.0),
-        k if k >= BRACKET => (1.0, 13.0),
-        _ => (3.0, 11.0),
-    };
+    let (bottom_level, top_level) = end_levels(kind);
     let level = |n: usize, default: f64| match item.p(n) {
-        _ if item.ip(4) == 999 => default,
+        _ if item.ip(4) == ALL_STAVES => default,
         0.0 => default,
         p => f64::from(p),
     };
-    let x = doc.position(item).x;
-    let x = match (item.p(7), item.p(15)) {
-        (p7, p15) if p7 != 0.0 && p15 == 0.0 => real(f64::from(p7) * P3_UNIT + x),
-        _ => x,
-    };
+    let x = bar_x(doc, item);
     let high = doc.staves.get(low.number + span - 1);
     (Pos::new(x, low.y(level(10, bottom_level))), Pos::new(x, high.y(level(11, top_level))), span)
 }
 
+/// Draws the barline, brace or bracket of a code-14 item. An invisible one
+/// (P4 < 0) is dashed on the screen and left out in print.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let mut kind = item.ip(5);
     if kind == TWO_BAR_REPEAT {
@@ -123,8 +149,8 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let mut span = item.ip(4);
     let mut p4 = item.p(4);
     let (mut p10, mut p11) = (item.p(10), item.p(11));
-    if span == 999 {
-        span = doc.staves.highest().unwrap_or(item.staff()) - item.staff() + 1;
+    if span == ALL_STAVES {
+        span = whole_span(doc, item);
         p4 = span as f32;
         (p10, p11) = (0.0, 0.0);
     }
@@ -141,18 +167,10 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     }
     let low = doc.staff_of(item);
     span = span.min(LAST_STAFF - low.number + 1).max(1);
-    let (bottom_level, top_level) = match kind {
-        SQUARE_BRACKET => (7.0, 7.0),
-        k if k >= BRACKET => (1.0, 13.0),
-        _ => (3.0, 11.0),
-    };
+    let (bottom_level, top_level) = end_levels(kind);
     let level = |p: f32, default: f64| if p == 0.0 { default } else { f64::from(p) };
     let high = doc.staves.get(low.number + span - 1);
-    let x = doc.position(item).x;
-    let x_pos = match (item.p(7), item.p(15)) {
-        (p7, p15) if p7 != 0.0 && p15 == 0.0 => real(f64::from(p7) * P3_UNIT + x),
-        _ => x,
-    };
+    let x_pos = bar_x(doc, item);
     let unit = match item.p(17) {
         0.0 => low.step,
         p17 => real(f64::from(p17) * STEP_UNIT),
@@ -180,6 +198,8 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
 }
 
 impl Barline {
+    /// The bar without its P18/P19 gap or two-bar repeat sign. Moves `xb`, `x_pos`
+    /// and `ip8` along as the parts are drawn.
     fn draw(&mut self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
         let u = self.unit;
         let d13 = real(u * 6.0 * f64::from(item.p(13)));
@@ -256,18 +276,20 @@ impl Barline {
         line::draw(&params, Pos::new(self.x_pos, self.bottom), staff, canvas);
     }
 
+    /// A thin bar at `x`.
     fn stroke(&self, canvas: &mut Canvas<'_>, x: f64) {
-        canvas.set_width(print_width(STROKE_PIXELS));
+        canvas.set_width(print_pen(STROKE_PIXELS));
         canvas.segment(Pos::new(x, self.bottom), Pos::new(x, self.top));
         canvas.set_width(0.0);
     }
 
-    /// The left edge of a P6 bar: P6 + 1 print pixels left of
-    /// the bar's x (on the engine's screen no width at all).
+    /// The left edge of a P6 bar: P6 + 1 print pixels left of the bar's x (on
+    /// the engine's screen no width at all).
     fn p6_left(&self, item: ItemRef<'_>) -> f64 {
         real(self.xb - (f64::from(item.p(6)) + 1.0) * PRINT_PIXEL)
     }
 
+    /// A thin and a heavy bar, the heavy one at the bar's x, `d13` further apart.
     fn final_bar(&self, canvas: &mut Canvas<'_>, d13: f64) {
         let u = self.unit;
         self.stroke(canvas, real(self.xb - u * constant(13.8) - d13));
@@ -279,9 +301,9 @@ impl Barline {
         self.thick(canvas, real(self.xb - self.unit * 6.0), self.xb);
     }
 
-    /// The thick bar between `a` and `b`, emitted as the
-    /// engine does: a diagonal hairline, then the filled rectangle, with a
-    /// doubled last point while IP8 is 0 or 1.
+    /// The thick bar between `a` and `b`, emitted as the engine does: a
+    /// diagonal hairline, then the filled rectangle, with a doubled last point
+    /// while IP8 is 0 or 1.
     fn thick(&self, canvas: &mut Canvas<'_>, a: f64, b: f64) {
         let (bottom, top) = (self.bottom, self.top);
         canvas.point(Pos::new(a, bottom), Pen::Stroke);
@@ -293,15 +315,16 @@ impl Barline {
         self.close(canvas, b);
     }
 
+    /// The doubled last point at the top of `b` while IP8 is 0 or 1.
     fn close(&self, canvas: &mut Canvas<'_>, b: f64) {
         if matches!(self.ip8, 0 | 1) {
             canvas.point(Pos::new(b, self.top), Pen::Continue);
         }
     }
 
-    /// The brace: draw_clef with symbol 5 at 21 steps below the
-    /// bar's bottom, stretched to its height and widened with it unless P6
-    /// gives the width factor.
+    /// The brace: draw_clef with symbol 5 at 21 steps below the bar's bottom,
+    /// stretched to its height and widened with it unless P6 gives the width
+    /// factor.
     fn brace(&self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
         let step = self.low.step;
         let height = real((self.top - self.bottom) * constant(0.0054945) / step);
@@ -334,8 +357,8 @@ impl Barline {
         self.close(canvas, b);
     }
 
-    /// The curved ends of a bracket, filled; P8 = 1
-    /// draws only the top end, 2 only the bottom end. Leaves IP8 = 1.
+    /// The curved ends of a bracket, filled; P8 = 1 draws only the top end, 2
+    /// only the bottom end. Leaves IP8 = 1.
     fn bracket_ends(&mut self, canvas: &mut Canvas<'_>) {
         let step = real(self.unit * constant(0.15));
         let x0 = real(self.x_pos - self.unit * 12.0);
@@ -352,9 +375,9 @@ impl Barline {
         self.ip8 = 1;
     }
 
-    /// Two repeat dots on every spanned staff, `f`
-    /// spacing units right of X_POS, at levels 6 and 8 or as P16 = xyz says
-    /// (x lower, yz upper). Leaves IP8 = 0.
+    /// Two repeat dots on every spanned staff, `f` spacing units right of
+    /// X_POS, at levels 6 and 8 or as P16 = xyz says (x lower, yz upper).
+    /// Leaves IP8 = 0.
     fn dots(&mut self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, f: f64) {
         let x = real(self.unit * f + self.x_pos);
         let (lower, rise) = match item.ip(16) {
@@ -466,7 +489,7 @@ fn gap(item: ItemRef<'_>, bar: &Barline, canvas: &mut Canvas<'_>) {
             canvas.fill([[Pos::new(b, from), Pos::new(a, from), Pos::new(a, to), Pos::new(b, to)]]);
         });
     } else {
-        canvas.set_width(print_width(STROKE_PIXELS));
+        canvas.set_width(print_pen(STROKE_PIXELS));
         xs.into_iter().for_each(|x| {
             parts.into_iter().for_each(|(from, to)| canvas.segment(Pos::new(x, from), Pos::new(x, to)));
         });
@@ -477,7 +500,7 @@ fn gap(item: ItemRef<'_>, bar: &Barline, canvas: &mut Canvas<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::{print_pen, Shape, ShapeKind};
+    use crate::display::{Shape, ShapeKind};
     use crate::document::{Medium, Options};
     use crate::testing::{file, shapes_with};
 
@@ -522,5 +545,26 @@ mod tests {
         assert_eq!(end.len(), 5 * BRACKET_STEPS + 4 * BRACKET_STEPS + 1 + 2);
         BRACKET_CURVE.iter().take(10).for_each(|p| assert!(end.contains(p), "{p:?}"));
         assert_eq!(end[end.len() - 2..], BRACKET_CURVE[10..]);
+    }
+
+    /// Bottom, top and span of a barline on staff 1 of four.
+    fn reached(item: &[f32]) -> (f64, f64, i32) {
+        let file = file(&[&[8.0, 4.0], item]);
+        let doc = Document::new(&file);
+        let (bottom, top, span) = reach(&doc, doc.item(crate::ItemId(2)).expect("the bar"));
+        assert_eq!(bottom.x, top.x);
+        (bottom.y, top.y, span)
+    }
+
+    #[test]
+    fn barlines_reach_from_the_bottom_line_to_the_top_line_of_their_span() {
+        let bottom = -24000.0;
+        let top = |staff: f64| bottom + 3150.0 * (staff - 1.0) + 1400.0;
+        assert_eq!(reached(&[14.0, 1.0, 100.0]), (bottom, top(1.0), 1));
+        assert_eq!(reached(&[14.0, 1.0, 100.0, 2.0]), (bottom, top(2.0), 2));
+        assert_eq!(reached(&[14.0, 1.0, 100.0, -2.0]), (bottom, top(2.0), 2), "an invisible bar");
+        assert_eq!(reached(&[14.0, 1.0, 100.0, 999.0]), (bottom, top(4.0), 4));
+        assert_eq!(reached(&[14.0, 1.0, 100.0, 500.0]).2, LAST_STAFF);
+        assert_eq!(reached(&[14.0, 1.0, 100.0, 1.0, 9.0]), (bottom - 350.0, top(1.0) + 350.0, 1), "a bracket");
     }
 }

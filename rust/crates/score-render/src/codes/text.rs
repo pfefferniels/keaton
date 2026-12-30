@@ -14,6 +14,8 @@ use crate::document::{Document, ItemRef};
 use crate::codes::{barline, beam, clef, meter, note, number, rest, slur, symbol, trill};
 use crate::text::{draw_text, font_loaded, Font, TextCall};
 
+/// Draws the string of a code-16 item, in black or, for P14 = -1, in the
+/// colour P16; the canvas's colour is ignored.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     canvas.colour = Colour::BLACK;
     let text = characters(item);
@@ -89,9 +91,10 @@ pub fn text_call<'a>(doc: &Document<'_>, item: ItemRef<'_>, text: &'a [u8], curr
 }
 
 /// The engine's current font when it reaches `item`: draw_item sets it to
-/// the font whose metrics were loaded last. Items are drawn in
-/// file order, several passes in a row, so that is the font loaded by the
-/// nearest item before it, or failing that after it, that loads one.
+/// the font whose metrics were loaded last. Items are drawn in file order,
+/// several passes in a row, so that is the font loaded by the nearest item
+/// before it that loads one, or failing that by the last one after it;
+/// Times where none does. Reads every item of the document at worst.
 pub fn font_before(doc: &Document<'_>, item: ItemRef<'_>) -> Font {
     let at = item.id.0 as usize;
     let before = doc.items().take(at).rev();
@@ -153,5 +156,24 @@ mod tests {
     fn a_damaged_count_reads_a_bounded_number_of_characters() {
         assert_eq!(read(14, 1e30, b"Hello").len(), 4 + 8 + MAX_UNSTORED);
         assert_eq!(read(14, f32::NAN, b"Hello").len(), 0);
+    }
+
+    /// The font current before item `n` of `items`, after a staff without a number.
+    fn current(items: &[&[f32]], n: u32) -> Font {
+        let file = crate::testing::file(items);
+        let options = crate::document::Options { staff_numbers: false, ..Default::default() };
+        let doc = Document::with_options(&file, options);
+        font_before(&doc, doc.item(ItemId(n)).expect("an item"))
+    }
+
+    #[test]
+    fn the_nearest_font_before_an_item_is_current_else_the_last_after_it() {
+        let number = |font: f32| [10.0, 1.0, 20.0, 5.0, 3.0, 1.0, font];
+        let (italic, bold, note) = (number(1.0), number(2.0), [1.0, 1.0, 30.0, 5.0]);
+        let (after_italic, after_bold) = (current(&[&italic, &note], 2), current(&[&bold, &note], 2));
+        assert_ne!(after_italic, after_bold);
+        assert_eq!(current(&[&bold, &italic, &note], 3), after_italic);
+        assert_eq!(current(&[&note, &italic, &bold], 1), after_bold, "from the pass before");
+        assert_eq!(current(&[&note], 1), Font::TIMES);
     }
 }

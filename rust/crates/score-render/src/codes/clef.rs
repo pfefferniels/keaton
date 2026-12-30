@@ -3,10 +3,10 @@
 //! P5 type: 0 treble, 1 bass, 2 alto, 3 tenor, 4 percussion (5-9 and 45 on
 //! draw library symbols), 0.8/0.88/0.15 treble and 1.8 bass with an octave
 //! number, 44/55/66 tablature clefs for 4, 5 and 6 lines. P4 vertical
-//! position, |P4| >= 100 a mini clef; P6/P7 size; P15 offset. The clef
-//! itself is the shared [`clef_placement`] and
-//! [`draw_clef_symbol`]; this module adds what draw_clef does only
-//! for code-3 items.
+//! position, |P4| >= 100 a mini clef; P6/P7 size; P10 pixel thickness; P15
+//! offset. The clef itself is the shared [`clef_placement`] and
+//! [`draw_clef_symbol`]; this module adds what draw_clef does only for code-3
+//! items.
 
 use crate::canvas::Canvas;
 use crate::codes::number::{draw_number, number_font_loaded, NumberCall};
@@ -36,6 +36,7 @@ const TABLATURE: [Tablature; 3] = [
 const TABLATURE_SYMBOL: i32 = 3;
 const TABLATURE_SIZE: f32 = 0.1;
 
+/// Draws the clef of a code-3 item, with its octave number if it has one.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let step = doc.staff_of(item).step;
     let clef = Clef::of(doc, item);
@@ -80,6 +81,7 @@ struct Clef {
 }
 
 impl Clef {
+    /// The clef P5 names, at the item's position and size.
     fn of(doc: &Document<'_>, item: ItemRef<'_>) -> Self {
         let step = doc.staff_of(item).step;
         let kind = item.ip(5);
@@ -128,7 +130,7 @@ const OCTAVE_FONT: i32 = 11;
 impl Octave {
     /// Whether P5 asks for a number, and which.
     fn of(p5: f32) -> Option<Self> {
-        let hundredths = crate::units::nint(f64::from(p5).abs() * 100.0);
+        let hundredths = units::nint(f64::from(p5).abs() * 100.0);
         if hundredths != BASS_OCTAVE && !(1..100).contains(&hundredths) {
             return None;
         }
@@ -183,4 +185,19 @@ fn draw_tablature(
         .map_or(placement.at.y, |lift| staff.y(real(f64::from(item.p(4)) + f64::from(lift))));
     let call = SymbolCall::sized(TABLATURE_SYMBOL, size_x, size_y);
     draw_library_symbol(doc, &ItemContext::of(item), canvas, Pos::new(placement.at.x, y), staff.step, &call);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals_of_p5_ask_for_an_octave_number() {
+        let number = |p5: f32| Octave::of(p5).map(|o| (o.clef, o.number, o.lift > 0.0));
+        assert_eq!(number(0.8), Some((0, 8, false)), "8 below a treble clef");
+        assert_eq!(number(0.88), Some((0, 8, true)), "8 above it");
+        assert_eq!(number(0.15), Some((0, 15, true)));
+        assert_eq!(number(1.8), Some((1, 8, false)), "8 below a bass clef");
+        assert_eq!([0.0, 1.0, 1.5, 2.0].map(number), [None; 4]);
+    }
 }

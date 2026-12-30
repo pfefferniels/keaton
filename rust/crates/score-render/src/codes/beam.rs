@@ -1,12 +1,14 @@
 //! Code 6: beams.
 //!
 //! P3/P6 left and right end, P4/P5 the note levels at the ends (the beam's
-//! stem-side edge lies seven scale steps beyond them), P7 = XY stem direction
-//! and number of full beams (negative: tremolo beams, P10 of them, P11 their
-//! position, P12 their width), P9 = abc end offsets onto the other stem side,
-//! P10 and P13 partial groups (XY: displacement, count) with ends P11/P12 and
-//! P14/P15, P14/P15 note offsets when P13 = 0, P17 thickness, P18 size, P20
-//! note width, P21 spacing. A beam reads no other item.
+//! stem-side edge lies seven scale steps beyond them; |P4| >= 100 a cue
+//! beam), P7 = XY stem direction and number of full beams (negative: tremolo
+//! beams, P10 of them, P11 their position, P12 their width), P8 tuplet number
+//! (F0NN: in font F) with P16 its place along the beam and P19 its height,
+//! P9 = abc end offsets onto the other stem side, P10 and P13 partial groups
+//! (XY: displacement, count) with ends P11/P12 and P14/P15, P14/P15 note
+//! offsets when P13 = 0, P17 thickness, P18 size, P20 note width, P21
+//! spacing. A beam reads no other item.
 
 use score_format::Item;
 
@@ -43,6 +45,7 @@ fn font_from_p8(p8: i32) -> i32 {
     }
 }
 
+/// Draws the beams of a code-6 item and its tuplet number.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let beam = Beam::of_item(doc, item);
     beam.draw_groups(item, canvas);
@@ -148,6 +151,7 @@ struct Line {
 }
 
 impl Line {
+    /// The line along `edge`, taken as 100 units long if it is vertical.
     fn through(edge: Edge) -> Self {
         let dx = match real(edge.right.x - edge.left.x) {
             0.0 => constant(100.0),
@@ -158,6 +162,7 @@ impl Line {
         Self { edge, dx, dy, slope, intercept: real(edge.left.y - edge.left.x * slope) }
     }
 
+    /// The line's y at `x`, less `drop`.
     fn y(&self, x: f64, drop: f64) -> f64 {
         real(x * self.slope + self.intercept - drop)
     }
@@ -240,6 +245,7 @@ impl Beam {
         Self::new(doc, item, Origin { step: doc.staff_of(item).step, stem_on_left: true })
     }
 
+    /// The beam of `item` as `origin` starts it: a beam item or a note's tremolo.
     fn new(doc: &Document<'_>, item: ItemRef<'_>, origin: Origin) -> Self {
         let staff = doc.staff_of(item);
         let width = match item.p(20) {
@@ -363,6 +369,7 @@ impl Beam {
         canvas.set_width(0.0);
     }
 
+    /// What P7 and P10 to P15 ask for.
     fn plan(&self, item: ItemRef<'_>) -> Plan {
         let p7 = item.ip(7);
         let p10 = item.ip(10);
@@ -424,6 +431,7 @@ impl Beam {
         Partial { code, left, right, flags, across_stem: false }
     }
 
+    /// The group `code` between the main beam's ends, a little inside them.
     fn floating_default(&self, code: i32) -> Partial {
         let inset = real(self.unit * constant(0.14));
         Partial {
@@ -596,5 +604,18 @@ mod tests {
         assert_eq!(End::from_param(0.5, 20.0), End::Free);
         assert_eq!(End::from_param(-1.0, 20.0), End::At(20.0));
         assert_eq!(End::from_param(31.5, 20.0), End::At(31.5));
+    }
+
+    #[test]
+    fn p8_from_1000_on_names_a_font() {
+        assert_eq!([3, 2003, 34_003].map(font_from_p8), [1000, 1002, 1000]);
+    }
+
+    #[test]
+    fn note_offsets_of_10_and_20_are_head_widths() {
+        let (right, left) = (note_offset(10.0, 25.0, 1.0), note_offset(20.0, 25.0, 1.0));
+        assert!((right - 17.0 / 6.0).abs() < 1e-6);
+        assert_eq!(left, -right);
+        assert_eq!(note_offset(5.0, 25.0, 1.0), 5.0);
     }
 }

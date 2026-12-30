@@ -16,8 +16,9 @@
 use std::iter::{once, successors};
 
 use crate::canvas::{BufferPoint, Canvas, Pen};
+use crate::display::print_pen;
 use crate::document::{Document, ItemRef};
-use crate::geometry::{print_width, rotate_points};
+use crate::geometry::rotate_points;
 use crate::page::P3_UNIT;
 use crate::staff::{Staff, UNITS_PER_SCALE_STEP};
 use crate::units::{constant, integer, real, trunc, Pos};
@@ -36,6 +37,7 @@ impl Default for Params {
 }
 
 impl Params {
+    /// The parameters of `item`, 0 past its last one.
     pub fn of(item: ItemRef<'_>) -> Self {
         Self(std::array::from_fn(|i| item.p(i + 1)))
     }
@@ -45,10 +47,12 @@ impl Params {
         self.0[n - 1]
     }
 
+    /// Sets parameter `n`, 1-based.
     pub fn set(&mut self, n: usize, value: f32) {
         self.0[n - 1] = value;
     }
 
+    /// The parameters with parameter `n`, 1-based, set to `value`.
     pub fn with(mut self, n: usize, value: f32) -> Self {
         self.set(n, value);
         self
@@ -60,6 +64,7 @@ impl Params {
     }
 }
 
+/// Draws the line or hairpin of a code-4 item.
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     draw(&Params::of(item), doc.position(item), &doc.staff_of(item), canvas);
 }
@@ -90,23 +95,23 @@ pub fn shape(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Shape> {
         Some(Shape { left: line.left, right, right_level, hairpin: None, rotation })
     };
     if line.ip5 >= HAIRPIN {
-        let p7 = match p.p(7) {
-            0.0 => 2.3_f32,
-            -1.0 => -2.3_f32,
-            v => v,
-        };
-        let half = real(f64::from(p7.abs()) * line.step() * 3.5);
+        let (p7, half) = hairpin_spread(&line);
         return Some(Shape { hairpin: Some((half, p7 > 0.0)), ..flat(false, line.rotation())? });
     }
-    let upward = p.p(6) == 0.0 || p.p(6) == p.p(3);
     match line.ip7 {
         0 => flat(true, line.rotation()),
         QUICK_VERTICAL => None,
         k if k >= MULTIPOINT => None,
-        _ if upward => None,
+        _ if runs_upward(p) => None,
         k if k > 0 => flat(p.p(13) == 0.0, p.p(13)),
         _ => flat(false, p.p(13)),
     }
+}
+
+/// Whether a dashed or wavy line runs upward from P4 to P5 for want of a right
+/// end of its own.
+fn runs_upward(p: &Params) -> bool {
+    p.p(6) == 0.0 || p.p(6) == p.p(3)
 }
 
 /// P5 at or above this makes a hairpin.
@@ -124,7 +129,8 @@ pub fn draw(params: &Params, origin: Pos, staff: &Staff, canvas: &mut Canvas<'_>
 }
 
 /// [`draw`] with the engine's STEP set to `step` (callers that scale it,
-/// e.g. for small notes); levels still come from the staff table.
+/// e.g. for small notes); levels still come from the staff table. A line that
+/// sets a pen width leaves the default one.
 pub fn draw_with_step(params: &Params, origin: Pos, staff: &Staff, step: f64, canvas: &mut Canvas<'_>) {
     let mut line = Line::new(params, origin, staff, step, canvas.buffer_mut().len());
     let width = line.print_width();
@@ -171,6 +177,8 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
+    /// Applies the defaults and end offsets of `params`. `start` is where the
+    /// line's points begin in the canvas's buffer.
     fn new(params: &Params, origin: Pos, staff: &'a Staff, step: f64, start: usize) -> Self {
         let mut p = params.clone();
         let mut thickness = params.ip(10);
@@ -215,17 +223,20 @@ impl<'a> Line<'a> {
             HEAVY_WAVE if self.ip5 < HAIRPIN => -1,
             _ => 2 * self.thickness,
         };
-        (pixels != 0).then(|| print_width(pixels as f32))
+        (pixels != 0).then(|| print_pen(pixels as f32))
     }
 
+    /// STEP, see [`draw_with_step`].
     fn step(&self) -> f64 {
         self.step
     }
 
+    /// One scale step in engine units.
     fn scale_step(&self) -> f64 {
         real(UNITS_PER_SCALE_STEP * self.step())
     }
 
+    /// `x` moved right by P15 P3 units.
     fn offset_by_p15(&self, x: f64) -> f64 {
         match self.p.p(15) {
             0.0 => x,
@@ -242,6 +253,7 @@ impl<'a> Line<'a> {
         }
     }
 
+    /// Turns the points drawn so far clockwise about the left end.
     fn rotate(&self, canvas: &mut Canvas<'_>, degrees: f32) {
         if degrees != 0.0 {
             let centre = self.left.to_point();
@@ -268,6 +280,8 @@ fn scale_multipoint_ends(p: &mut Params) {
     }
 }
 
+/// P7 = 0 and -5: a line from the left end to `right` with the marks of P11
+/// and P12, turned as [`Line::rotation`] says.
 fn straight(line: &Line<'_>, right: Pos, canvas: &mut Canvas<'_>) {
     let across = line.ip7 == QUICK_VERTICAL;
     let scale_step = line.scale_step();
@@ -283,6 +297,7 @@ fn straight(line: &Line<'_>, right: Pos, canvas: &mut Canvas<'_>) {
     line.rotate(canvas, line.rotation());
 }
 
+/// Which end of a line a mark stands at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum End {
     Start,
@@ -373,10 +388,12 @@ fn shear(points: &mut [BufferPoint], slope: f64) {
     rest.iter_mut().for_each(|p| p.at.y = trunc(f64::from(p.at.y) + (f64::from(p.at.x) - f64::from(x0)) * slope));
 }
 
+/// P7 from 1 to 99: a row of dashes from the left end to P6, rising to
+/// `right_y`, or turned by P13; upright without a P6 of its own.
 fn dashes(line: &Line<'_>, right_y: f64, canvas: &mut Canvas<'_>) {
     let p = &line.p;
     let scale_step = line.scale_step();
-    if p.p(6) == 0.0 || p.p(6) == p.p(3) {
+    if runs_upward(p) {
         vertical_dashes(line, right_y, scale_step, canvas);
         return;
     }
@@ -559,7 +576,7 @@ fn wavy(line: &mut Line<'_>, canvas: &mut Canvas<'_>) {
     let heavy = line.ip7 == HEAVY_WAVE;
     let arrow = p.ip(12) != 0;
     let mut rotation = p.p(13);
-    if p.p(6) == 0.0 || p.p(6) == p.p(3) {
+    if runs_upward(&p) {
         rotation = upright(line, heavy);
     }
     if line.right_x <= line.left.x {
@@ -677,15 +694,21 @@ fn multipoint(line: &Line<'_>, right: Pos, canvas: &mut Canvas<'_>) {
     line.rotate(canvas, p.p(20));
 }
 
-/// P5 = 999: a hairpin from P3 to P6 around P4, opening to the right for
-/// P7 >= 0 (0 = default spread 2.3 scale steps; -1 = -2.3).
-fn hairpin(line: &mut Line<'_>, canvas: &mut Canvas<'_>) {
+/// The spread P7 of a hairpin in scale steps, negative for one that closes to
+/// the right (0 = 2.3; -1 = -2.3), and half of it in engine units.
+fn hairpin_spread(line: &Line<'_>) -> (f32, f64) {
     let p7 = match line.p.p(7) {
         0.0 => 2.3_f32,
         -1.0 => -2.3_f32,
         v => v,
     };
-    let half = real(f64::from(p7.abs()) * line.step() * 3.5);
+    (p7, real(f64::from(p7.abs()) * line.step() * 3.5))
+}
+
+/// P5 = 999: a hairpin from P3 to P6 around P4, opening to the right for
+/// P7 >= 0.
+fn hairpin(line: &mut Line<'_>, canvas: &mut Canvas<'_>) {
+    let (p7, half) = hairpin_spread(line);
     let (apex, open) = if p7 > 0.0 { (line.left.x, line.right_x) } else { (line.right_x, line.left.x) };
     if line.p.p(11) == 1.0 {
         dashed_hairpin(line, canvas);
@@ -701,6 +724,7 @@ fn hairpin(line: &mut Line<'_>, canvas: &mut Canvas<'_>) {
     line.rotate(canvas, line.rotation());
 }
 
+/// The two legs of a whole hairpin around the level `y`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Wedge {
     apex: f64,
@@ -711,6 +735,7 @@ struct Wedge {
 }
 
 impl Wedge {
+    /// One polyline from open end to open end through the apex.
     fn draw(&self, canvas: &mut Canvas<'_>) {
         canvas.stroke([
             Pos::new(self.open, real(self.half + self.y)),
@@ -762,8 +787,8 @@ impl Wedge {
     }
 }
 
-/// The two separate legs of a partial hairpin: the
-/// upper from `start` to the far end, the lower from the near to the far end.
+/// The two separate legs of a partial hairpin: the upper from `start` to the
+/// far end, the lower from the near to the far end.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Legs {
     start: Pos,
@@ -774,6 +799,7 @@ struct Legs {
 }
 
 impl Legs {
+    /// The two legs around the level `y`.
     fn draw(&self, y: f64, canvas: &mut Canvas<'_>) {
         canvas.stroke([self.start, Pos::new(self.far_x, real(self.far_half + y))]);
         canvas.stroke([Pos::new(self.near_x, real(y - self.near_half)), Pos::new(self.far_x, real(y - self.far_half))]);
@@ -805,8 +831,10 @@ fn dashed_hairpin(line: &Line<'_>, canvas: &mut Canvas<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use score_format::Item;
+
     use super::*;
-    use crate::display::{print_pen, Shape, ShapeKind};
+    use crate::display::{Shape, ShapeKind};
     use crate::testing;
 
     #[test]
@@ -846,5 +874,41 @@ mod tests {
         let first = dashes.first().expect("dashes").paths[0][0].x;
         let last = dashes.last().expect("dashes").paths[0][1].x;
         assert_eq!(last - first, 3225);
+    }
+
+    /// The [`Shape`](super::Shape) an editor sees of a code-4 `item`.
+    fn seen(item: &[f32]) -> Option<super::Shape> {
+        let file = testing::file(&[item]);
+        let doc = Document::new(&file);
+        shape(&doc, doc.item(crate::ItemId(1)).expect("the line"))
+    }
+
+    #[test]
+    fn only_lines_from_p3_to_p6_have_a_shape() {
+        let sloping = seen(&[4.0, 1.0, 10.0, 3.0, 11.0, 30.0]).expect("a plain line");
+        assert_eq!((sloping.left, sloping.right), (Pos::new(1500.0, -24000.0), Pos::new(4500.0, -22600.0)));
+        assert!(sloping.right_level && sloping.hairpin.is_none());
+        assert_eq!(seen(&[4.0, 1.0, 10.0, 3.0, 11.0, 0.0, 1.0]), None, "dashes upward");
+        assert_eq!(seen(&[4.0, 1.0, 10.0, 3.0, 11.0, 10.0, -1.0]), None, "a wave upward");
+        assert_eq!(seen(&[4.0, 1.0, 10.0, 3.0, 11.0, 30.0, 100.0]), None, "several points");
+    }
+
+    #[test]
+    fn hairpins_open_to_the_side_of_their_sign() {
+        let hairpin = |p7: f32| seen(&[4.0, 1.0, 10.0, 3.0, 999.0, 30.0, p7]).and_then(|s| s.hairpin);
+        assert_eq!(hairpin(4.0), Some((350.0, true)));
+        assert_eq!(hairpin(-4.0), Some((350.0, false)));
+        assert_eq!((hairpin(0.0), hairpin(-1.0)), (hairpin(2.3), hairpin(-2.3)));
+    }
+
+    #[test]
+    fn dash_lengths_default_to_a_scale_step_and_to_each_other() {
+        let lengths = |p8: f32, p9: f32| {
+            let item = Item::from_values(&[4.0, 1.0, 10.0, 3.0, 3.0, 30.0, 1.0, p8, p9]);
+            dash_lengths(&Params::of(ItemRef { id: crate::ItemId(0), item: &item }), 175.0)
+        };
+        assert_eq!(lengths(0.0, 0.0), (175.0, 175.0));
+        assert_eq!(lengths(2.0, 0.0), (350.0, 350.0));
+        assert_eq!(lengths(2.0, 1.0), (350.0, 175.0));
     }
 }
