@@ -16,9 +16,12 @@ use crate::mcp;
 /// The bundle identifier of tauri.conf.json, which macOS starts the app by.
 #[cfg(target_os = "macos")]
 const IDENTIFIER: &str = "io.github.pfefferniels.keaton";
+/// How long the app may take to listen after it was started.
 const LAUNCH_WAIT: Duration = Duration::from_secs(40);
 
-/// Posts one message; the answer's body, or none (202, a notification).
+/// Posts one message to the endpoint at `port`; the answer's body, or none
+/// (202, a notification). An error when nothing listens there, the answer
+/// takes over three minutes or is no HTTP, and for any other status.
 fn post(port: u16, body: &str) -> io::Result<Option<String>> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(Duration::from_secs(180)))?;
@@ -39,7 +42,8 @@ fn post(port: u16, body: &str) -> io::Result<Option<String>> {
     }
 }
 
-/// Starts the app, through Launch Services on macOS so that it is not this process's child.
+/// Starts the app, through Launch Services on macOS so that it is not this
+/// process's child. It does not wait for it, nor tell whether it could.
 fn launch() {
     #[cfg(target_os = "macos")]
     let started = std::process::Command::new("open").args(["-g", "-b", IDENTIFIER]).status().is_ok_and(|status| status.success());
@@ -56,7 +60,8 @@ fn launch() {
     }
 }
 
-/// Posts a message, starting the app first if nothing listens.
+/// Posts a message, starting the app first if nothing listens; the error of
+/// the last try when the app does not within [`LAUNCH_WAIT`].
 fn deliver(port: u16, body: &str) -> io::Result<Option<String>> {
     match post(port, body) {
         Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
@@ -74,7 +79,9 @@ fn deliver(port: u16, body: &str) -> io::Result<Option<String>> {
     }
 }
 
-/// Runs the bridge until standard input ends; the process's exit code.
+/// Runs the bridge until standard input ends or nobody reads standard
+/// output; the process's exit code. A request that cannot be delivered is
+/// answered with an error.
 pub fn run() -> i32 {
     let port = mcp::port();
     let mut out = io::stdout().lock();

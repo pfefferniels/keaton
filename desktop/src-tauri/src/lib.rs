@@ -2,10 +2,12 @@
 //! system's web view (WKWebView on macOS), with a native menu bar, file
 //! dialogs, files read and written where they are, files opened from the
 //! Finder or dropped on the window (several at once: the pages of a score,
-//! each a file of its own), and a question before unsaved changes are lost. The page finds these through `window.__TAURI__`
-//! (`web/src/desktop.ts`). AI assistants reach the open score through an MCP
-//! endpoint ([`mcp`]), or the executable run with `--mcp-stdio` ([`stdio`]).
-//! Keaton opens `.mus` files ([`default_app`]).
+//! each a file of its own), and a question before unsaved changes are lost.
+//! The page finds these through `window.__TAURI__` (`web/src/desktop.ts`):
+//! it calls the functions marked as commands here, whose `Err` rejects the
+//! call's promise with a sentence for the person. AI assistants reach the
+//! open score through an MCP endpoint ([`mcp`]), or the executable run with
+//! `--mcp-stdio` ([`stdio`]). Keaton opens `.mus` files ([`default_app`]).
 
 pub mod default_app;
 pub mod mcp;
@@ -13,12 +15,12 @@ pub mod settings;
 pub mod stdio;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, Runtime, WebviewWindow, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, Runtime, WebviewWindow, WindowEvent, Wry};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogButtons, MessageDialogKind};
 
 /// The label of the editor's window.
 pub(crate) const MAIN: &str = "main";
@@ -28,11 +30,12 @@ pub(crate) const MAIN: &str = "main";
 #[derive(Default)]
 struct Opened(Mutex<Vec<String>>);
 
-/// The page's part in closing: whether it listens (it asks about unsaved
-/// changes first) and whether it has agreed.
+/// The page's part in closing: it asks about unsaved changes first.
 #[derive(Default)]
 struct Closing {
+    /// The page answers `close-requested`.
     page_listens: AtomicBool,
+    /// The page has nothing against closing.
     agreed: AtomicBool,
 }
 
@@ -43,12 +46,21 @@ impl Closing {
     }
 }
 
+/// What `mutex` guards, also after a thread panicked while it held it: every
+/// change made under these locks is a single step.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `path` for the page; what is not Unicode in it is replaced, so such a
+/// file cannot be read by the result.
 fn path_string(path: std::path::PathBuf) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A path from the page: `~/…` in the home folder; only absolute paths, the
-/// app's own working folder meaning nothing to the person who gave it.
+/// A path from the page: `~/…` in the home folder; an error for one that is
+/// not absolute, the app's own working folder meaning nothing to the person
+/// who gave it.
 fn resolved(path: &str) -> Result<std::path::PathBuf, String> {
     let path = match path.strip_prefix("~/") {
         Some(rest) => std::path::Path::new(&std::env::var("HOME").map_err(|_| "no home folder to put ~ in")?).join(rest),
@@ -61,7 +73,8 @@ fn resolved(path: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
-/// Decodes the `%XX` escapes of `encodeURIComponent`.
+/// Decodes the `%XX` escapes of `encodeURIComponent`; a `%` without two
+/// digits stays, and what is no UTF-8 then is replaced.
 fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -87,44 +100,50 @@ fn start_folder(folder: Option<String>) -> Option<std::path::PathBuf> {
     folder.and_then(|folder| resolved(&folder).ok()).filter(|folder| folder.is_dir())
 }
 
-/// The open panel for `.mus` files, several of which may be chosen (the
-/// pages of a score), starting in `folder`; the paths chosen.
-#[tauri::command]
-async fn pick_open(app: AppHandle, folder: Option<String>) -> Vec<String> {
-    let mut dialog = app.dialog().file().add_filter("SCORE files", &["mus", "MUS"]);
+/// A file panel of the editor's window, starting in `folder` if there is
+/// such a folder, else where the system starts it.
+fn panel(app: &AppHandle, folder: Option<String>) -> FileDialogBuilder<Wry> {
+    let mut dialog = app.dialog().file();
     if let Some(folder) = start_folder(folder) {
         dialog = dialog.set_directory(folder);
     }
     if let Some(window) = app.get_webview_window(MAIN) {
         dialog = dialog.set_parent(&window);
     }
+    dialog
+}
+
+/// The open panel for `.mus` files, several of which may be chosen (the
+/// pages of a score), starting in `folder`; the paths chosen, none after
+/// Cancel.
+#[tauri::command]
+async fn pick_open(app: AppHandle, folder: Option<String>) -> Vec<String> {
+    let dialog = panel(&app, folder).add_filter("SCORE files", &["mus", "MUS"]);
     let files = dialog.blocking_pick_files().unwrap_or_default();
     files.into_iter().filter_map(|file| file.into_path().ok()).map(path_string).collect()
 }
 
-/// The save panel for a file `name` with `extension`, a `kind` of file,
-/// starting in `folder`; the path chosen.
+/// The save panel for a file `name` with `extension` (without the dot), a
+/// `kind` of file, starting in `folder`; the path chosen, or `None` after
+/// Cancel.
 #[tauri::command]
 async fn pick_save(app: AppHandle, name: String, extension: String, kind: String, folder: Option<String>) -> Option<String> {
-    let mut dialog = app.dialog().file().set_file_name(name).add_filter(kind, &[extension.as_str()]);
-    if let Some(folder) = start_folder(folder) {
-        dialog = dialog.set_directory(folder);
-    }
-    if let Some(window) = app.get_webview_window(MAIN) {
-        dialog = dialog.set_parent(&window);
-    }
+    let dialog = panel(&app, folder).set_file_name(name).add_filter(kind, &[extension.as_str()]);
     let path = dialog.blocking_save_file().and_then(|file| file.into_path().ok())?;
     // Not every save panel adds the extension to a name typed without one.
     Some(path_string(if path.extension().is_some() { path } else { path.with_extension(extension) }))
 }
 
-/// The bytes of the file at `path`, as an `ArrayBuffer` in the page.
+/// The bytes of the file at `path` (absolute or `~/…`), as an `ArrayBuffer`
+/// in the page; an error that names the path when it cannot be read.
 #[tauri::command]
 fn read_file(path: String) -> Result<Response, String> {
     std::fs::read(resolved(&path)?).map(Response::new).map_err(|err| format!("{path}: {err}"))
 }
 
-/// Writes the request's body to the path in its `path` header (URI-encoded).
+/// Writes the request's body to the path in its `path` header (URI-encoded),
+/// in place of what the file held. An error names the path; the file may
+/// have been cut short then.
 #[tauri::command]
 fn write_file(request: Request<'_>) -> Result<(), String> {
     let path = request
@@ -154,15 +173,16 @@ async fn confirm(app: AppHandle, message: String, ok: String) -> bool {
     dialog.blocking_show()
 }
 
+/// Gives the page's window the title `title`.
 #[tauri::command]
 fn set_title(window: WebviewWindow, title: String) {
     let _ = window.set_title(&title);
 }
 
-/// The files opened from outside the page since it last asked.
+/// The paths of the files opened from outside the page since it last asked.
 #[tauri::command]
 fn opened_files(opened: tauri::State<'_, Opened>) -> Vec<String> {
-    std::mem::take(&mut *opened.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    std::mem::take(&mut *lock(&opened.0))
 }
 
 /// The page listens for `close-requested` (and asks about unsaved changes)
@@ -181,7 +201,7 @@ fn make_default(app: AppHandle) -> Result<String, String> {
     Ok("Keaton now opens .mus files".into())
 }
 
-/// The page agreed to close: the app quits.
+/// The page agreed to close: the app quits without asking again.
 #[tauri::command]
 fn close_window(app: AppHandle) {
     app.state::<Closing>().agreed.store(true, Ordering::SeqCst);
@@ -198,7 +218,7 @@ fn open_paths<R: Runtime>(app: &AppHandle<R>, paths: impl IntoIterator<Item = st
     if scores.is_empty() {
         return;
     }
-    app.state::<Opened>().0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(scores);
+    lock(&app.state::<Opened>().0).extend(scores);
     let _ = app.emit_to(MAIN, "opened", ());
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.set_focus();
@@ -305,6 +325,10 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window, &help])
 }
 
+/// Runs the app with its window until it quits.
+///
+/// # Panics
+/// When the system cannot start it, for want of a web view for example.
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -394,5 +418,25 @@ mod tests {
         assert_eq!(percent_decoded("%2FUsers%2Fn%2FNoten%2FM%C3%BCller%20Sonate.mus"), "/Users/n/Noten/Müller Sonate.mus");
         assert_eq!(percent_decoded("plain.mus"), "plain.mus");
         assert_eq!(percent_decoded("100%"), "100%");
+    }
+
+    #[test]
+    fn a_path_from_the_page_must_be_whole() {
+        assert_eq!(resolved("/Noten/a.mus"), Ok("/Noten/a.mus".into()));
+        assert!(resolved("a.mus").unwrap_err().contains("give the whole path"));
+        assert!(resolved("").is_err());
+        assert_eq!(start_folder(Some("a.mus".into())), None);
+        let folder = std::env::temp_dir();
+        assert_eq!(start_folder(Some(path_string(folder.clone()))), Some(folder));
+    }
+
+    #[test]
+    fn the_window_waits_for_a_page_that_listens() {
+        let closing = Closing::default();
+        assert!(closing.may_close());
+        closing.page_listens.store(true, Ordering::SeqCst);
+        assert!(!closing.may_close());
+        closing.agreed.store(true, Ordering::SeqCst);
+        assert!(closing.may_close());
     }
 }
