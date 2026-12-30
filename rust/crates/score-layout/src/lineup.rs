@@ -7,68 +7,84 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use score_format::total_order;
 
-use crate::events::{staff_events, StaffEvents, BARLINE_P12};
+use crate::events::{staff_events, StaffEvents};
 use crate::grace::GracePass;
-use crate::merge::{drop_repeated_barlines, merge_durations, merge_markers, BARLINE};
-use crate::num::{trunc, wide};
-use crate::rows::{Row, BEAM, CLEF, STAFF};
-use crate::spacing::{positions, START_CLEF};
+use crate::marker::{self, is_barline, START_CLEF};
+use crate::merge::{drop_repeated_barlines, merge_durations, merge_markers, LOOP_LIMIT};
+use crate::num::{at, trunc, wide};
+use crate::rows::{self, hangs_between, Row, BARLINE, BEAM, CLEF, STAFF};
+use crate::spacing::positions;
 use crate::LayoutErrorKind;
 
-const CLEF_MARKER: f32 = -3.0;
-const LOOP_LIMIT: usize = 100_000;
 /// The staves a page holds, and so the most a barline reaches through.
 const PAGE_STAVES: i32 = 256;
 
-/// An item whose position the interpolated items follow.
+/// An item whose position the interpolated items follow: P3 as it was before the line-up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Anchor {
     staff: i32,
     x: f32,
+    /// The item's code; -14 for the anchor at the right limit.
     code: i32,
     /// 1-based item number; `None` for the anchor at the right limit.
     item: Option<usize>,
 }
 
-/// A staff's events matched against the master list, from master index `start` (1-based).
+/// A staff's events matched against the master list, from master index `start` (1-based)
+/// on.
 struct Aligned {
     start: usize,
+    /// The staff's durations, and every marker of the master from `start` on.
     entries: Vec<f32>,
+    /// The x of each entry before the line-up; a marker the staff lacks lies halfway
+    /// between the staff's events around it.
     positions: Vec<f32>,
 }
 
-fn is_segment_code(code: i32) -> bool {
-    !(3 < code && code < 17 && code != 14)
-}
-
-fn at(values: &[f32], k: usize) -> f32 {
-    k.checked_sub(1).and_then(|i| values.get(i)).copied().unwrap_or(0.0)
-}
-
-fn is_barline(e: f32) -> bool {
-    e == BARLINE || e == BARLINE_P12
-}
-
+/// The state of one line-up. [`Lineup::run`] fills it in this order:
+///
+/// 1. `anchors` from the rows as they stand;
+/// 2. staff by staff `saved_e`, `saved_x` and `offset`, while `master` grows by the staff's
+///    markers and onsets, `x_left` and `x_right` widen to the staff's first and last event,
+///    and `lo` rises past staves without events;
+/// 3. `new_x` from the finished `master`;
+/// 4. in the rows, P3 of everything with an event of its own, then of the grace notes, then
+///    the x of the items that hang between others, by `anchors`.
 pub struct Lineup<'a> {
+    /// The file's rows, sorted.
     rows: &'a mut [Row],
+    /// The lowest staff of the system with events.
     lo: i32,
+    /// The highest staff of the system.
     hi: i32,
+    /// The right limit of the line.
     right: f32,
+    /// The staff step by staff; 25 for a staff that is not in it.
     steps: BTreeMap<i32, f32>,
+    /// The anchors of the system, by staff and x.
     anchors: Vec<Anchor>,
-    /// Every staff's entries and positions one after the other.
+    /// Every staff's entries one after the other, and a 0 at the end.
     saved_e: Vec<f32>,
+    /// The x of every entry in `saved_e` before the line-up.
     saved_x: Vec<f32>,
-    /// Staff -> its start in `saved_e` and `saved_x`.
+    /// Staff -> its start in `saved_e` and `saved_x`, up to `hi + 1`. A staff without
+    /// events starts where the next one does.
     offset: BTreeMap<i32, usize>,
+    /// The merged event list of the staves so far: markers, and durations in sixteenths.
     master: Vec<f32>,
+    /// The new x of every entry of `master`, and the end of the last.
     new_x: Vec<f32>,
+    /// The x of the first event of any staff, where the new positions start.
     x_left: f32,
+    /// The x of the furthest closing barline, where the new positions end.
     x_right: f32,
+    /// Some staff holds a grace note.
     saw_long: bool,
 }
 
 impl<'a> Lineup<'a> {
+    /// A line-up of the staves `lo..=hi` that has not run yet. `rows` are sorted and
+    /// `steps` gives the staff steps, as `prepare` and `staff_steps` make them.
     pub fn new(rows: &'a mut [Row], lo: i32, hi: i32, right: f32, steps: BTreeMap<i32, f32>) -> Self {
         Lineup {
             rows,
@@ -88,18 +104,24 @@ impl<'a> Lineup<'a> {
         }
     }
 
+    /// Item `i` (1-based), 0 the last one.
     fn row(&self, i: usize) -> &Row {
-        &self.rows[(i + self.rows.len() - 1) % self.rows.len()]
+        rows::item(self.rows, i)
     }
 
+    /// The staff step of `staff`.
     fn step(&self, staff: i32) -> f32 {
         self.steps.get(&staff).copied().unwrap_or(25.0)
     }
 
+    /// Whether `x` lies on the line, at most 0.05 beyond its right limit.
     fn near_right(&self, x: f32) -> bool {
         wide(x) <= wide(self.right) + wide(0.05)
     }
 
+    /// Fills `anchors`: per staff every item with an event of its own (one per x),
+    /// barlines also for the staves they reach up through, and the right limit where a
+    /// staff ends before it.
     fn collect_anchors(&mut self) {
         let mut raw: Vec<Anchor> = Vec::new();
         let mut current = 0;
@@ -110,7 +132,7 @@ impl<'a> Lineup<'a> {
             if staff > self.hi {
                 break;
             }
-            if !(self.near_right(x) && self.lo <= staff && (code > 16 || code == 14 || code < 4)) {
+            if !(self.near_right(x) && self.lo <= staff && !hangs_between(code)) {
                 continue;
             }
             if raw.last().is_some_and(|a| a.staff == staff && a.x == x) {
@@ -123,7 +145,7 @@ impl<'a> Lineup<'a> {
                 current = staff;
             }
             raw.push(Anchor { staff, x, code, item: Some(i) });
-            if code == 14 && row.len() > 3 {
+            if code == BARLINE && row.len() > 3 {
                 let spanned = trunc(row.par(4) - 1.0).min(PAGE_STAVES);
                 raw.extend((staff + 1..=staff + spanned).map(|t| Anchor { staff: t, x, code, item: Some(i) }));
             }
@@ -135,6 +157,17 @@ impl<'a> Lineup<'a> {
         self.anchors = raw;
     }
 
+    /// Lines the system up; see [`Lineup`] for the steps. Staff items that reach beyond the
+    /// right limit are cut off there (P6).
+    ///
+    /// # Errors
+    ///
+    /// - [`LayoutErrorKind::NoNotes`] when no staff has notes or rests.
+    /// - [`LayoutErrorKind::UnequalStaves`] when a staff's total differs from the first
+    ///   staff's by more than 0.007 quarters.
+    /// - [`LayoutErrorKind::Unalignable`] or [`LayoutErrorKind::NoEnd`] when the rhythms
+    ///   cannot be matched. Staves may then have moved, and P2 of the system's staff
+    ///   items is negated.
     pub fn run(&mut self) -> Result<(), LayoutErrorKind> {
         self.collect_anchors();
         let (lo, hi, right) = (self.lo, self.hi, self.right);
@@ -175,7 +208,7 @@ impl<'a> Lineup<'a> {
                 continue;
             };
             self.x_left = self.x_left.min(positions[0]);
-            if entries.last() == Some(&BARLINE) && self.x_right < positions[positions.len() - 1] {
+            if entries.last() == Some(&marker::BARLINE) && self.x_right < positions[positions.len() - 1] {
                 self.x_right = positions[positions.len() - 1];
             }
             if (wide(events.total) - wide(before)).abs() > wide(0.007) {
@@ -196,15 +229,18 @@ impl<'a> Lineup<'a> {
         Ok(())
     }
 
-    /// The x range J works on after the line-up, and the lowest staff with events.
+    /// The x range J works on after the line-up, and the lowest staff with events. Not
+    /// meaningful before [`Lineup::run`] has succeeded.
     pub fn extent(&self) -> ((f32, f32), i32) {
         ((self.x_left, self.x_right), self.lo)
     }
 
-    /// Barlines with P12 count as plain ones, a missing closing barline is added, durations
-    /// are counted in sixteenths, the first clef becomes the start clef and later ones go.
+    /// A staff's events as the merges take them, entries and x: barlines with P12 count
+    /// as plain ones, a missing closing barline is added, durations are counted in
+    /// sixteenths, a clef before everything but barlines becomes the start clef and later
+    /// ones go.
     fn normalize(&self, events: &StaffEvents) -> (Vec<f32>, Vec<f32>) {
-        let mut entries: Vec<f32> = events.entries.iter().map(|&e| if e == BARLINE_P12 { BARLINE } else { e }).collect();
+        let mut entries: Vec<f32> = events.entries.iter().map(|&e| if is_barline(e) { marker::BARLINE } else { e }).collect();
         let mut positions = events.positions.clone();
         let last = entries.last().copied().unwrap_or(0.0);
         if trunc(last) != -14 {
@@ -218,7 +254,7 @@ impl<'a> Lineup<'a> {
                     end = self.right;
                 }
             }
-            entries.push(BARLINE);
+            entries.push(marker::BARLINE);
             positions.push(end);
         }
         let mut seen = false;
@@ -229,14 +265,14 @@ impl<'a> Lineup<'a> {
                 if e > 0.0 {
                     seen = true;
                     Some((e * 4.0, x))
-                } else if e == CLEF_MARKER {
+                } else if e == marker::CLEF {
                     if seen {
                         return None;
                     }
                     seen = true;
                     Some((START_CLEF, x))
                 } else {
-                    if e != BARLINE {
+                    if e != marker::BARLINE {
                         seen = true;
                     }
                     Some((e, x))
@@ -245,7 +281,9 @@ impl<'a> Lineup<'a> {
             .unzip()
     }
 
-    /// Every staff mapped onto the new positions, then the clefs inside the line.
+    /// Maps every staff onto the new positions, then places the clefs inside the line.
+    /// While the staves are mapped, P2 of the system's staff items is negated, which
+    /// keeps them in place.
     fn apply(&mut self) -> Result<(), LayoutErrorKind> {
         let (lo, hi) = (self.lo, self.hi);
         for row in self.rows.iter_mut() {
@@ -273,15 +311,19 @@ impl<'a> Lineup<'a> {
         Ok(())
     }
 
-    /// The staff's events against the master list; master markers the staff
-    /// lacks get the midpoint of the staff's neighbouring positions. Returns the master
-    /// index the staff starts at.
+    /// The events of `staff` against the master list; `None` when the master list has
+    /// neither a duration nor the staff's first entry.
+    ///
+    /// # Errors
+    ///
+    /// - [`LayoutErrorKind::Unalignable`] when the staff's events run out first.
+    /// - [`LayoutErrorKind::NoEnd`] after [`LOOP_LIMIT`] rounds.
     fn align(&self, staff: i32) -> Result<Option<Aligned>, LayoutErrorKind> {
         let off = self.offset[&staff];
         let master = &self.master;
         let m_len = master.len();
-        let s_at = |j: usize| (off + j).checked_sub(1).and_then(|k| self.saved_e.get(k)).copied().unwrap_or(0.0);
-        let x_at = |j: usize| (off + j).checked_sub(1).and_then(|k| self.saved_x.get(k)).copied().unwrap_or(0.0);
+        let s_at = |j: usize| at(&self.saved_e, off + j);
+        let x_at = |j: usize| at(&self.saved_x, off + j);
         let first = s_at(1);
         let Some(start) = (1..=m_len).find(|&k| master[k - 1] > 0.0 || master[k - 1] == first) else {
             return Ok(None);
@@ -358,6 +400,14 @@ impl<'a> Lineup<'a> {
     }
 
     /// Maps staff `staff` onto the new positions, segment by segment between its events.
+    /// An onset of the staff that the master list lacks goes in proportion between the
+    /// master's onsets around it. Returns false, with nothing moved, when
+    /// [`Lineup::align`] gives `None`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Lineup::align`], and [`LayoutErrorKind::Unalignable`] when a duration
+    /// of the staff outlasts the master's up to a marker.
     fn map_staff(&mut self, staff: i32) -> Result<bool, LayoutErrorKind> {
         let Some(Aligned { start: mut ms, entries: al_e, positions: al_x }) = self.align(staff)? else {
             return Ok(false);
@@ -455,15 +505,17 @@ impl<'a> Lineup<'a> {
         Ok(true)
     }
 
-    /// P3 in [old0, old1] maps linearly onto
-    /// [new0, new1]; moved values are parked 1000 higher until the staff is done.
+    /// Moves the items of `staff` with an event of their own and P3 in [old0, old1] to
+    /// [new0, new1], linearly, and adds them (1-based) to `moved`. The new values are
+    /// parked 1000 higher so that no later segment moves them again; an `old1` of 0 means
+    /// 200.
     fn move_segment(&mut self, staff: i32, (old0, old1): (f32, f32), (new0, new1): (f32, f32), moved: &mut BTreeSet<usize>) {
         let low = old0 - 0.001;
         let high = (if old1 != 0.0 { old1 } else { 200.0 }) + 0.001;
         let factor = ((wide(new1) - wide(new0)) / (wide(old1) - wide(old0))) as f32;
         let offset = (wide(new0 + 1000.0) - wide(factor) * wide(old0)) as f32;
         for (i, row) in self.rows.iter_mut().enumerate() {
-            if row.staff() == staff && is_segment_code(row.code()) && low <= row.x() && row.x() <= high {
+            if row.staff() == staff && !hangs_between(row.code()) && low <= row.x() && row.x() <= high {
                 let v = (wide(factor) * wide(row.x()) + wide(offset)) as f32;
                 row.set_x(if wide(v).abs() < wide(0.005) { 0.0 } else { v });
                 moved.insert(i + 1);
@@ -471,8 +523,9 @@ impl<'a> Lineup<'a> {
         }
     }
 
-    /// End of the mapping: a clef after the start of the line goes 0.3 staff steps (plus
-    /// one) before the note or barline it precedes, or halfway when there is no room.
+    /// Gives P2 of the system's staff items its sign back, and moves every clef from
+    /// `threshold` on to 0.3 staff steps before the note or barline it precedes, or
+    /// halfway between that and the item before it when there is no room.
     fn place_clefs(&mut self, threshold: f32) {
         let (lo, hi) = (self.lo, self.hi);
         let mut clefs = Vec::new();
@@ -482,7 +535,7 @@ impl<'a> Lineup<'a> {
             if self.near_right(row.x()) && (lo..=hi).contains(&row.staff()) && threshold <= row.x() {
                 match row.code() {
                     CLEF => clefs.push(i + 1),
-                    14 => {
+                    BARLINE => {
                         bars.push(row.x());
                         last_bar = last_bar.max(row.x());
                     }
@@ -513,7 +566,9 @@ impl<'a> Lineup<'a> {
         }
     }
 
-    /// The position a clef inside the line is placed before.
+    /// The x that clef `i` at `x` on `staff` is placed before: the next note, rest or
+    /// barline of the staff, a barline of the system (`bars`) between them, or `last_bar`
+    /// when the staff has nothing after it.
     fn clef_target(&self, i: usize, x: f32, staff: i32, bars: &[f32], last_bar: f32) -> f32 {
         let next = (i + 1..=self.rows.len()).map(|k| self.row(k)).take_while(|r| r.staff() == staff).find(|r| r.par(1) == 14.0 || r.par(1) <= 2.0);
         match next {
@@ -526,7 +581,9 @@ impl<'a> Lineup<'a> {
         }
     }
 
-    /// The x parameters of codes 4-7, 9-13, 15 and 16 follow their anchors.
+    /// The x parameters of the items that hang between others (staff items stay) follow
+    /// their anchors: P3, P6 of codes 4 to 7 and the ends of secondary beams. P6 of a
+    /// tremolo beam (P7 < 0) stays.
     fn interpolate_others(&mut self) {
         let (lo, hi) = (self.lo, self.hi);
         for i in 0..self.rows.len() {
@@ -534,36 +591,24 @@ impl<'a> Lineup<'a> {
             if staff > hi {
                 break;
             }
-            if !(3 < code && code < 17 && code != STAFF && code != 14 && lo <= staff) {
+            if !(hangs_between(code) && code != STAFF && lo <= staff) {
                 continue;
             }
             self.interpolate(i, 3);
-            let p = |k: usize, rows: &[Row]| rows[i].par(k);
-            if code < 8 && n > 5 && (code != BEAM || p(7, self.rows) >= 0.0) {
+            if code < 8 && n > 5 && (code != BEAM || self.rows[i].par(7) >= 0.0) {
                 self.interpolate(i, 6);
             }
-            if code == BEAM && n > 10 {
-                if p(11, self.rows) > 0.0 {
-                    self.interpolate(i, 11);
-                }
-                if n > 11 && p(7, self.rows) > 0.0 {
-                    if p(12, self.rows) > 0.0 {
-                        self.interpolate(i, 12);
-                    }
-                    if n > 13 && p(13, self.rows) != 0.0 {
-                        if p(14, self.rows) > 0.0 {
-                            self.interpolate(i, 14);
-                        }
-                        if n > 14 && p(15, self.rows) > 0.0 {
-                            self.interpolate(i, 15);
-                        }
-                    }
+            if code == BEAM {
+                for k in self.rows[i].secondary_beam_ends(self.rows[i].par(7) > 0.0) {
+                    self.interpolate(i, k);
                 }
             }
         }
     }
 
-    /// Parameter `k` of row `i` moves with the anchors around it, proportionally.
+    /// Parameter `k` of row `i` (0-based) keeps its place, in proportion, between the
+    /// anchors around it. It stays when no two anchors of its staff, at least 0.01 apart,
+    /// enclose it.
     fn interpolate(&mut self, i: usize, k: usize) {
         let x = self.rows[i].par(k);
         let staff = self.rows[i].staff();
@@ -600,6 +645,7 @@ impl<'a> Lineup<'a> {
     }
 }
 
+/// The sort key of an anchor: staff, then x.
 fn anchor_key(a: &Anchor) -> f32 {
     (a.staff * 1000) as f32 + a.x
 }

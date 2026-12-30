@@ -2,19 +2,14 @@
 //! first the markers of both lists, then the durations split wherever either staff has an
 //! onset.
 
+use crate::marker::{BARLINE, KEY};
+use crate::num::at;
 use crate::LayoutErrorKind;
 
-pub const BARLINE: f32 = -14.0;
-const KEY: f32 = -17.0;
-/// Guard against the merges running forever on lists the engine would loop on.
-const LOOP_LIMIT: usize = 100_000;
+/// Rounds a walk through event lists may take; the engine would loop on some lists.
+pub const LOOP_LIMIT: usize = 100_000;
 
-/// 1-based read; past the end the engine finds the zero it wrote after the list.
-fn at(values: &[f32], k: usize) -> f32 {
-    k.checked_sub(1).and_then(|i| values.get(i)).copied().unwrap_or(0.0)
-}
-
-/// A barline directly after another is dropped.
+/// The entries without the barlines that directly follow another.
 pub fn drop_repeated_barlines(entries: &[f32]) -> Vec<f32> {
     entries.iter().fold(Vec::new(), |mut out, &e| {
         if e != BARLINE || out.last() != Some(&e) {
@@ -27,10 +22,14 @@ pub fn drop_repeated_barlines(entries: &[f32]) -> Vec<f32> {
 /// The marker merge's output with its rule for what may follow what.
 struct Emitter {
     out: Vec<f32>,
+    /// The entry put out last, 0 before the first. The merge also sets it to 0 or to a
+    /// key to let the next marker pass.
     last: f32,
 }
 
 impl Emitter {
+    /// Puts out `v` unless it is 0 or a marker right after a duration; barlines always
+    /// pass.
     fn emit(&mut self, v: f32) {
         if v != 0.0 && (v > 0.0 || self.last <= 0.0 || v == BARLINE) {
             self.out.push(v);
@@ -38,13 +37,19 @@ impl Emitter {
         }
     }
 
+    /// The entries put out, without repeated barlines.
     fn finish(&self) -> Vec<f32> {
         drop_repeated_barlines(&self.out)
     }
 }
 
-/// First merge: the markers of both lists in order, the master's durations
-/// kept, the staff's durations walked alongside.
+/// First merge: the master's durations with the markers of both lists in order; the staff's
+/// durations are walked alongside to find where its markers belong. A marker other than a
+/// barline right after a duration is dropped, unless the master has a barline after it.
+///
+/// # Errors
+///
+/// [`LayoutErrorKind::NoEnd`] after [`LOOP_LIMIT`] rounds.
 pub fn merge_markers(master: &[f32], staff: &[f32]) -> Result<Vec<f32>, LayoutErrorKind> {
     let (m_len, s_len) = (master.len(), staff.len());
     let mut e = Emitter { out: Vec::new(), last: 0.0 };
@@ -162,25 +167,42 @@ pub fn merge_markers(master: &[f32], staff: &[f32]) -> Result<Vec<f32>, LayoutEr
     Err(LayoutErrorKind::NoEnd)
 }
 
-/// The master durations split wherever the staff (its durations only) has an
-/// onset.
+/// The walk of [`merge_durations`]. It goes from one time both lists reach to the next;
+/// in between, each step puts out what is left of the shorter duration at hand and takes
+/// that much off the longer one.
 struct DurationMerge<'a> {
+    /// The master entries, durations and markers.
     master: &'a [f32],
+    /// The staff's durations.
     staff: &'a [f32],
+    /// The new master list so far.
     out: Vec<f32>,
+    /// How many entries of `master` and `staff` are read.
     i: usize,
     j: usize,
+    /// What is left of the master duration at hand, or the marker read last.
     m: f32,
+    /// What is left of the staff duration at hand.
     s: f32,
+    /// The time on the master's side since both sides were last taken up, the duration at
+    /// hand included; `acc_s` is the same on the staff's side.
     acc_m: f32,
     acc_s: f32,
 }
 
+/// Times less than this apart, in sixteenths, are the same.
 const ALIGNED: f32 = 0.01;
+/// How much longer, in sixteenths, a duration may be than one it counts as equal to.
 const TOLERANCE: f32 = 0.004;
 
 impl DurationMerge<'_> {
-    /// The next master duration, copying the markers before it.
+    /// Reads the next master entry into `m` and counts a duration in `acc_m`. Markers go
+    /// out as they are read; the call ends at a duration or, with `stop_at_marker`, at a
+    /// marker or the end of the list (`m` = 0).
+    ///
+    /// # Preconditions
+    ///
+    /// Without `stop_at_marker`, a duration is left in the master list.
     fn next_master(&mut self, stop_at_marker: bool) {
         loop {
             self.i += 1;
@@ -196,16 +218,19 @@ impl DurationMerge<'_> {
         }
     }
 
+    /// Reads the staff's next duration into `s` and counts it in `acc_s`; 0 past the end.
     fn next_staff(&mut self) {
         self.j += 1;
         self.s = at(self.staff, self.j);
         self.acc_s += self.s;
     }
 
+    /// Whether the two sides have reached different times.
     fn apart(&self) -> bool {
         (f64::from(self.acc_m) - f64::from(self.acc_s)).abs() >= f64::from(ALIGNED)
     }
 
+    /// Walks both lists to the end of the master's; see [`merge_durations`].
     fn run(mut self) -> Result<Vec<f32>, LayoutErrorKind> {
         for _ in 0..LOOP_LIMIT {
             self.acc_m = 0.0;
@@ -292,7 +317,19 @@ impl DurationMerge<'_> {
     }
 }
 
-/// The master list with its durations split at the staff's onsets.
+/// Second merge: the master list with its durations split at the staff's onsets, the
+/// markers in place. Where onsets of the two lists alternate without meeting, only those
+/// of the list with the shorter durations remain, as in the engine: 6 6 and 4 4 4 give 4
+/// 4 4. `staff_durations` holds no markers.
+///
+/// # Preconditions
+///
+/// Both lists last equally long to within [`ALIGNED`], and so do their parts between two
+/// markers of the master; the walk has no end otherwise.
+///
+/// # Errors
+///
+/// [`LayoutErrorKind::NoEnd`] after [`LOOP_LIMIT`] rounds.
 pub fn merge_durations(master: &[f32], staff_durations: &[f32]) -> Result<Vec<f32>, LayoutErrorKind> {
     DurationMerge { master, staff: staff_durations, out: Vec::new(), i: 0, j: 0, m: 0.0, s: 0.0, acc_m: 0.0, acc_s: 0.0 }.run()
 }
@@ -300,6 +337,7 @@ pub fn merge_durations(master: &[f32], staff_durations: &[f32]) -> Result<Vec<f3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marker::{METER, START_CLEF};
 
     #[test]
     fn repeated_barlines_go() {
@@ -310,5 +348,29 @@ mod tests {
     fn durations_split_at_the_other_staffs_onsets() {
         let merged = merge_durations(&[4.0, BARLINE], &[2.0, 2.0]).unwrap();
         assert_eq!(merged, [2.0, 2.0, BARLINE]);
+        let merged = merge_durations(&[1.0, 7.0, BARLINE], &[3.0, 5.0]).unwrap();
+        assert_eq!(merged, [1.0, 2.0, 5.0, BARLINE]);
+    }
+
+    #[test]
+    fn alternating_onsets_keep_those_of_the_shorter_durations() {
+        let thirds = [4.0, 4.0, 4.0];
+        assert_eq!(merge_durations(&[6.0, 6.0, BARLINE], &thirds).unwrap(), [4.0, 4.0, 4.0, BARLINE]);
+        assert_eq!(merge_durations(&[4.0, 4.0, 4.0, BARLINE], &[6.0, 6.0]).unwrap(), [4.0, 4.0, 4.0, BARLINE]);
+    }
+
+    #[test]
+    fn markers_of_both_lists_stay_in_order() {
+        let master = [START_CLEF, KEY, 4.0, BARLINE, 4.0, BARLINE];
+        let staff = [START_CLEF, METER, 2.0, 2.0, 4.0, BARLINE];
+        let merged = merge_markers(&master, &staff).unwrap();
+        assert_eq!(merged, [START_CLEF, KEY, METER, 4.0, BARLINE, 4.0, BARLINE]);
+    }
+
+    #[test]
+    fn only_barlines_of_the_staff_pass_after_a_duration() {
+        let master = [4.0, 4.0, BARLINE];
+        assert_eq!(merge_markers(&master, &[4.0, BARLINE, 4.0, BARLINE]).unwrap(), [4.0, BARLINE, 4.0, BARLINE]);
+        assert_eq!(merge_markers(&master, &[4.0, KEY, 4.0, BARLINE]).unwrap(), master);
     }
 }

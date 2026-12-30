@@ -2,21 +2,18 @@
 //! of a common unit, so each doubling of a value gets 1.5 times the space; markers get
 //! fixed widths in staff-size units.
 
+use crate::marker::{is_barline, METER, START_CLEF};
 use crate::num::wide;
 
-/// The engine's f32 constant log2(1.5).
+/// log2(1.5), the engine's f32 constant.
 #[allow(clippy::excessive_precision)]
 const EXPONENT: f32 = 0.584_962_487_220_764_2;
 
-pub const BARLINE: f32 = -14.0;
-pub const BARLINE_P12: f32 = -140.0;
-pub const START_CLEF: f32 = -15.0;
-const METER: f32 = -18.0;
-
-/// Fixed width of a marker followed by `next` (0 past the end), in staff-size units.
+/// Fixed width of a marker followed by the entry `next` (0 past the end), in P3 units of
+/// a staff of size 1.
 fn marker_width(marker: f32, next: f32) -> f64 {
     let next = next as i32;
-    if marker == BARLINE || marker == BARLINE_P12 {
+    if is_barline(marker) {
         return match next {
             -15 | -17 => 1.5,
             -18 => 1.0,
@@ -36,8 +33,10 @@ fn marker_width(marker: f32, next: f32) -> f64 {
     3.5
 }
 
-/// The positions of the entries from `left` to `right` (one more than there are entries:
-/// the end of the last).
+/// New x for every entry of a master list, from `left` on, and the end of the last one at
+/// the end. The space between `left` and `right` that the markers leave, their fixed widths
+/// times the staff size `size`, goes to the durations; a marker at the end of the list
+/// takes none. Without durations the markers keep their widths and `right` is not reached.
 pub fn positions(entries: &[f32], size: f32, left: f32, right: f32) -> Vec<f32> {
     let n = entries.len();
     let mut fixed = 0.0f32;
@@ -81,6 +80,7 @@ pub fn positions(entries: &[f32], size: f32, left: f32, right: f32) -> Vec<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marker::BARLINE;
 
     #[test]
     fn quarters_and_eighths_after_a_clef() {
@@ -89,5 +89,10 @@ mod tests {
         let x = positions(&entries, 1.0, 2.0, 200.0);
         let expected = [2.0, 12.0, 35.2578, 50.7628, 66.2681, 101.1547, 124.4125, 147.67];
         assert!(x.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-3), "{x:?}");
+    }
+
+    #[test]
+    fn markers_alone_keep_their_widths() {
+        assert_eq!(positions(&[START_CLEF, METER, BARLINE], 0.5, 1.0, 200.0), [1.0, 4.0, 6.3, 6.3]);
     }
 }

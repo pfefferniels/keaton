@@ -8,11 +8,29 @@
 //!
 //! The engine sorts the whole file before it lines up, so the result is a reordered list:
 //! [`Layout::source`] tells which input item each output item is.
+//!
+//! # Examples
+//!
+//! A half note gets one and a half times the space of a quarter:
+//!
+//! ```
+//! use score_format::Item;
+//! use score_layout::{line_up, Options, StaffRange};
+//!
+//! let note = |x: f32, quarters: f32| Item::from_values(&[1.0, 1.0, x, 5.0, 10.0, 0.0, quarters]);
+//! let items = [note(0.0, 1.0), note(10.0, 2.0), note(20.0, 1.0)];
+//!
+//! let layout = line_up(&items, StaffRange::from_answer(1, 1), &Options::default())?;
+//! let x: Vec<f32> = layout.items.iter().map(|item| item.param(3)).collect();
+//! assert!(((x[2] - x[1]) / (x[1] - x[0]) - 1.5).abs() < 1e-4);
+//! # Ok::<(), score_layout::LayoutError>(())
+//! ```
 
 mod events;
 mod grace;
 mod justify;
 mod lineup;
+mod marker;
 mod merge;
 mod num;
 mod prepare;
@@ -30,7 +48,9 @@ use crate::rows::{Row, REST};
 use crate::sort::sort_rows;
 
 /// The system a layout command works on: staves `first..=last`, as answered to the
-/// engine's question "Enter Lowest Staff# of system and how many staves".
+/// engine's question "Enter Lowest Staff# of system and how many staves". Staves
+/// without notes are passed over; a range above the file's last staff leaves the
+/// items only sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaffRange {
     pub first: i32,
@@ -38,17 +58,22 @@ pub struct StaffRange {
 }
 
 impl StaffRange {
-    /// The answer "lowest count": `lowest` and the `count - 1` staves above it.
+    /// The answer "lowest count": `lowest` and the `count - 1` staves above it. A
+    /// count below 1 counts as 1.
     pub fn from_answer(lowest: i32, count: i32) -> Self {
         StaffRange { first: lowest, last: lowest.saturating_add(count.max(1) - 1) }
     }
 }
 
+/// What a layout command takes besides the system.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
-    /// The right limit of the line (P3 units).
+    /// The right limit of the line in P3 units: notes and beam ends within 1 of it
+    /// move to 1 before it, and a line without a closing barline ends here.
     pub right: f32,
-    /// The x range of the source box; answering with staff numbers gives the whole width.
+    /// The x range (left, right) of the source box; answering with staff numbers
+    /// gives the whole width. J alone justifies this range; LJ justifies the range
+    /// it lined up.
     pub source_box: (f32, f32),
 }
 
@@ -67,14 +92,16 @@ pub struct Layout {
     pub source: Vec<usize>,
 }
 
+/// Why the engine gives up on a layout command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LayoutErrorKind {
     /// The staves of the system do not last equally long (the engine's message "Staff n
-    /// has x beats").
+    /// has x beats"): staff `staff` lasts `beats` quarters, the first staff with notes
+    /// `before`.
     UnequalStaves { staff: i32, beats: f32, before: f32 },
     /// No staff of the system has notes or rests.
     NoNotes,
-    /// A staff's rhythm cannot be matched with the others'.
+    /// The rhythm of staff `staff` cannot be matched with the others'.
     Unalignable { staff: i32 },
     /// A P4 of 900 or more, which makes the engine's sort repeat items.
     P4TooLarge,
@@ -96,8 +123,7 @@ impl fmt::Display for LayoutErrorKind {
     }
 }
 
-/// A layout command the engine gave up on. `layout` holds the items as the engine leaves
-/// them: sorted, and possibly partly moved.
+/// A layout command the engine gave up on, with the items as they were then.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutError {
     pub kind: LayoutErrorKind,
@@ -123,25 +149,25 @@ pub enum Command {
     LineUpAndJustify,
 }
 
-/// LI: lines up the system `range`, as the engine does after the answer and "yes" to
-/// "Source Box O.K.?".
+/// LI: lines up the system `range`; see [`layout`].
 pub fn line_up(items: &[Item], range: StaffRange, options: &Options) -> Result<Layout, LayoutError> {
     layout(items, Command::LineUp, range, options)
 }
 
-/// J: justifies the system `range` between the x range of `options.source_box`.
+/// J: justifies the system `range` within `options.source_box`; see [`layout`].
 pub fn justify(items: &[Item], range: StaffRange, options: &Options) -> Result<Layout, LayoutError> {
     layout(items, Command::Justify, range, options)
 }
 
-/// LJ: lines up the system `range`, then justifies it.
+/// LJ: lines up the system `range`, then justifies it; see [`layout`].
 pub fn line_up_and_justify(items: &[Item], range: StaffRange, options: &Options) -> Result<Layout, LayoutError> {
     layout(items, Command::LineUpAndJustify, range, options)
 }
 
-/// LJA: LJ on all staves with notes or rests. The engine answers its own
-/// question with the lowest and the highest such staff, and reads the second number as a
-/// count, as for a typed answer. Without notes or rests nothing changes.
+/// LJA: LJ on all staves with notes or rests; see [`layout`]. The engine answers
+/// its own question with the lowest and the highest such staff, and reads the
+/// second number as a count, as for a typed answer. Without notes or rests
+/// nothing changes, and the items stay unsorted.
 pub fn line_up_and_justify_all(items: &[Item], options: &Options) -> Result<Layout, LayoutError> {
     let staves: Vec<i32> = items.iter().filter(|it| it.code() < 3 && it.params().len() > 6 && it.param(7) > 0.0).map(|it| it.staff()).collect();
     match (staves.iter().min(), staves.iter().max()) {
@@ -150,18 +176,38 @@ pub fn line_up_and_justify_all(items: &[Item], options: &Options) -> Result<Layo
     }
 }
 
-/// The sort the layout commands (and TR) start with: every P3
-/// rounded to hundredths, then the items ordered by staff and P3.
+/// The sort the layout commands (and TR) start with: every P3 rounded to
+/// hundredths, then the items ordered by staff and P3. Items at the same place
+/// keep their order, but notes and rests come before other codes, and lower P4
+/// before higher.
+///
+/// # Errors
+///
+/// [`LayoutErrorKind::P4TooLarge`]; the items then have their P3 rounded and stay in
+/// their order.
 pub fn sort(items: &[Item]) -> Result<Layout, LayoutError> {
     on_rows(items, sort_rows)
 }
 
-/// Runs a layout command, as the engine does after the answer and "yes" to "Source Box
-/// O.K.?".
+/// Runs a layout command on the system `range`, as the engine does after the
+/// answer and "yes" to "Source Box O.K.?". The result holds the whole file,
+/// sorted; only the staves of the system are laid out.
+///
+/// # Errors
+///
+/// The [`LayoutErrorKind`] the engine stops at, with the items as they are then.
+/// J alone fails only with [`LayoutErrorKind::P4TooLarge`].
+///
+/// # Complexity
+///
+/// Quadratic in the number of items at worst: every item is compared with the
+/// events of its staff.
 pub fn layout(items: &[Item], command: Command, range: StaffRange, options: &Options) -> Result<Layout, LayoutError> {
     on_rows(items, |rows| layout_rows(rows, command, range, options))
 }
 
+/// The items after `work` on their rows, with the index each came from; an error
+/// of `work` carries the rows as they were left.
 fn on_rows(items: &[Item], work: impl FnOnce(&mut [Row]) -> Result<(), LayoutErrorKind>) -> Result<Layout, LayoutError> {
     let mut rows: Vec<Row> = items.iter().enumerate().map(|(i, item)| Row::of(item, i)).collect();
     let outcome = work(&mut rows);
@@ -175,6 +221,9 @@ fn on_rows(items: &[Item], work: impl FnOnce(&mut [Row]) -> Result<(), LayoutErr
     }
 }
 
+/// Runs `command` on the rows of a file: sorts and adjusts them, then lines up,
+/// justifies or both, and marks whole-measure rests. Stops after the sort when
+/// `range` starts above the last staff.
 fn layout_rows(rows: &mut [Row], command: Command, range: StaffRange, options: &Options) -> Result<(), LayoutErrorKind> {
     let [mut lo, hi] = [range.first, range.last].map(|staff| staff.clamp(-STAFF_LIMIT, STAFF_LIMIT));
     let Some(hi) = prepare(rows, lo, hi, options.right, options.source_box)? else {
