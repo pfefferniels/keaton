@@ -3,7 +3,8 @@
 //    can be set by some setting of its item code, since the panel offers no
 //    other way to it;
 //  - in every state it meets, the settings shown have ids and names of their
-//    own, and giving one the value it shows changes nothing.
+//    own, and giving one the value it shows changes nothing;
+//  - the frets of a chord grid stay on their strings when it gets fewer or more.
 // It walks from an empty item of each code by setting random values.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -152,6 +153,25 @@ for (const [code, parameters] of described) {
   const set = walk(code);
   const missing = parameters.filter((n) => n > 1 && !set.has(n) && !EXEMPT[code]?.includes(n));
   if (missing.length > 0) fail(`code ${code}: no setting for ${missing.map((n) => `P${n}`).join(', ')}`);
+}
+
+// P13 has a digit for each string of the grid, up to six, from the lowest (codes/boxes/guitar.rs).
+const gridSettings = fields.sectionsFor(12).flatMap((section) => section.settings);
+const [frets, strings] = ['f-frets', 'f-grid-strings'].map((id) => gridSettings.find((s) => s.id === id));
+for (const [from, typed, to, shown, p13] of [
+  [6, 'x32013', 4, 'x320', 9328],
+  [6, '-32013', 5, '-3201', 3281],
+  [4, 'x320', 6, 'x320--', 932800],
+  [6, 'x32013', 8, 'x32013', 932813],
+  [6, '', 4, '', 0],
+]) {
+  const params = new Float32Array(45);
+  [params[0], params[4], params[6], params[13]] = [12, -1, 10, from * 10 + 5];
+  const p = fields.reader(params);
+  const change = (changes) => changes.forEach(([n, v]) => (params[n - 1] = v));
+  change(frets.parse(typed, p));
+  change(strings.set(to, p));
+  if (frets.show(p) !== shown || p(13) !== p13) fail(`code 12: frets "${typed}" of ${from} strings on ${to}`, `"${frets.show(p)}", P13 ${p(13)}`);
 }
 
 if (failures.size > 0) {
