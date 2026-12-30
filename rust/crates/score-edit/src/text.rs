@@ -25,6 +25,8 @@ pub const DIVIDED_GAP: f32 = 2.0;
 const PUNCTUATION: &[u8] = b"?!\xbf\xa1.,:;\"";
 /// ¡ and ¿ as [`encode`] spells them; CTX leaves them out as well.
 const SPELLED_PUNCTUATION: [&[u8]; 2] = [b"!3", b"!q"];
+/// What else [`middle`] leaves out: the hyphen or line after a syllable.
+const SYLLABLE_ENDS: &[u8] = b" -_";
 /// Unicode of Windows-1252 bytes 0x80–0x9F; the other bytes are Latin-1.
 const HIGH: [char; 32] = [
     '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’',
@@ -167,21 +169,89 @@ pub fn divided(text: &[u8], font: u8) -> Vec<Vec<u8>> {
 /// punctuation before the core, and everything up to the core's end. Each
 /// starts with the font code of `text`, if it has one.
 pub fn core(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    core_without(text, b"")
+}
+
+/// [`core`] with the characters `also` left out at either end besides.
+fn core_without(text: &[u8], also: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let code_len = if font_code(text).is_some() { FONT_CODE_LEN } else { 0 };
     let (code, body) = text.split_at(code_len);
     let mut start = 0;
-    while let Some(len) = punctuation_at(&body[start..]) {
+    while let Some(len) = punctuation_at(&body[start..]).or_else(|| body.get(start).filter(|b| also.contains(b)).map(|_| 1)) {
         start += len;
     }
     let mut end = body.len();
     while end > start {
         match SPELLED_PUNCTUATION.iter().find(|s| body[start..end].ends_with(s)) {
             Some(spelled) => end -= spelled.len(),
-            None if PUNCTUATION.contains(&body[end - 1]) => end -= 1,
+            None if PUNCTUATION.contains(&body[end - 1]) || also.contains(&body[end - 1]) => end -= 1,
             None => break,
         }
     }
     ([code, &body[..start]].concat(), [code, &body[..end]].concat())
+}
+
+/// CTN and CTX centre text this far right of the note's P3 (half a note head).
+const NOTE_CENTRE: f32 = 1.6;
+/// P11 of a text item: how far right of P3 its characters start, in P3 spaces.
+const SHIFT: usize = 11;
+
+/// What a text is centred on when it is put on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Centring {
+    /// The note at its P3: it keeps that P3 and is shifted (P11), as CTX does it.
+    Note,
+    /// Its P3, which moves to where the text then starts.
+    Place,
+}
+
+impl Centring {
+    /// The parameter that centres text item `draft`, whose middle lies
+    /// `middle` spaces from its start, and its value.
+    pub fn change(self, draft: &Draft, middle: f32) -> (usize, f32) {
+        match self {
+            Centring::Note => (SHIFT, NOTE_CENTRE - middle),
+            Centring::Place => (3, draft.get(3) - middle),
+        }
+    }
+}
+
+/// The length text item `item` of `doc` would have with the characters `text`,
+/// in P3 spaces.
+fn length_as(doc: &RenderDocument<'_>, item: ItemRef<'_>, text: &[u8]) -> f32 {
+    width(doc, &text_call(doc, item, text, font_before(doc, item)))
+}
+
+/// How far from its start the middle of text item `item` lies, in P3 spaces,
+/// as CTX has it.
+pub fn ctx_middle(doc: &RenderDocument<'_>, item: ItemRef<'_>) -> f32 {
+    middle_of(doc, item, core(item.item.text()))
+}
+
+/// How far from its start the middle of text item `item` lies, in P3 spaces,
+/// for putting it under a note by eye: without the punctuation CTX leaves out
+/// and without a syllable's hyphen; of a text that is nothing else the middle
+/// of all of it. Linear in the number of items.
+pub fn middle(doc: &RenderDocument<'_>, item: ItemRef<'_>) -> f32 {
+    let text = item.item.text();
+    let (before, core) = core_without(text, SYLLABLE_ENDS);
+    if core.len() <= before.len() {
+        return length_as(doc, item, text) / 2.0;
+    }
+    middle_of(doc, item, (before, core))
+}
+
+/// The middle between the ends of the characters `before` and `through` a core.
+fn middle_of(doc: &RenderDocument<'_>, item: ItemRef<'_>, (before, through): (Vec<u8>, Vec<u8>)) -> f32 {
+    (length_as(doc, item, &before) + length_as(doc, item, &through)) / 2.0
+}
+
+/// How far from its start the last glyph of text item `item` ends, in P3
+/// spaces, as JR has it; `None` where the engine does not right-justify it.
+/// Linear in the number of items.
+pub fn right_end(doc: &RenderDocument<'_>, item: ItemRef<'_>) -> Option<f32> {
+    let call = drawn(doc, item);
+    Some(width(doc, &call) - score_render::text::right_bearing(doc, &call)?)
 }
 
 /// The length of the punctuation CTX leaves out at the start of `text`, or
@@ -232,17 +302,6 @@ pub fn right_bearing(file: &MusFile, index: usize) -> Option<f32> {
     let doc = RenderDocument::new(file);
     let item = doc.item(RenderId(index as u32))?;
     score_render::text::right_bearing(&doc, &drawn(&doc, item))
-}
-
-/// The P13 the text item at `index` would have with `text` as its characters;
-/// 0 past the last item. Linear in the size of `file`, which is copied.
-pub fn length_with(file: &MusFile, index: usize, text: &[u8]) -> f32 {
-    let Some(item) = file.items.get(index) else { return 0.0 };
-    let mut draft = Draft::of(item);
-    set_characters(&mut draft, text);
-    let mut probe = file.clone();
-    probe.items[index] = draft.to_item();
-    measured_length(&probe, index)
 }
 
 /// `item` with P13 set to `length`.

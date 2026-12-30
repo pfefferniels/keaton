@@ -28,6 +28,7 @@ pub mod document;
 pub mod drawing;
 pub mod editing;
 pub mod encode;
+pub mod fitting;
 pub mod guides;
 pub mod handles;
 pub mod hit;
@@ -253,7 +254,7 @@ mod tests {
     fn items_are_told_by_index_with_their_text() {
         let mut score = Score::empty();
         score.insert_item(vec![1.0, 2.0, 50.0, 6.0, 10.0], "note").unwrap_or_else(|_| panic!("note"));
-        score.type_text("_02Fin <<e", 1.0, 40.0, 14.0).unwrap_or_else(|_| panic!("text"));
+        score.type_text("_02Fin <<e", 1.0, 40.0, 14.0, 0.0).unwrap_or_else(|_| panic!("text"));
         assert_eq!(score.item_count(), 2);
         assert_eq!(score.item_summaries(), [1.0, 2.0, 50.0, 16.0, 1.0, 40.0]);
         let (note, text) = (score.item(0).unwrap(), score.item(1).unwrap());

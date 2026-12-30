@@ -19,6 +19,7 @@ use crate::history::{History, Step};
 use crate::params::{Draft, MAX_PARAM};
 use crate::pick;
 use crate::session::Session;
+use crate::text::Centring;
 use crate::transpose::Transposition;
 
 /// P1 of library symbols.
@@ -384,12 +385,12 @@ impl Editor {
     }
 
     /// One text item typed on the page, `/` and all, on `staff` at P3 and P4,
-    /// selected.
-    pub fn type_text(&mut self, text: &str, staff: f32, p3: f32, p4: f32) -> Result<Change, EditError> {
+    /// selected; it starts there, or is centred as `centring` says.
+    pub fn type_text(&mut self, text: &str, staff: f32, p3: f32, p4: f32, centring: Option<Centring>) -> Result<Change, EditError> {
         self.act("Text", |run| {
             run.session.clear();
             run.type_text(&crate::text::encode(text), &[staff, p3, p4]);
-            Ok(())
+            centring.map_or(Ok(()), |centring| run.centre_typed(centring))
         })
     }
 

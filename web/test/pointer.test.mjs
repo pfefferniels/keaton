@@ -205,7 +205,7 @@ test('cursors point along what they resize', () => {
 // A note (its head's middle at 1050) and a dynamic on staff 1, a dynamic on staff 2, and the dynamic dragged.
 const score = {
   staves: [five, three],
-  anchors: new Float32Array([1, 1, 1000, 700, 7, 1050, 9, 1, 3000, -300, -3, 3100, 9, 2, 5000, 2600, -4, 5100, 9, 1, 2000, -200, -2, 2050]),
+  anchors: new Float32Array([1, 1, 1000, 700, 7, 1050, NaN, 9, 1, 3000, -300, -3, 3100, NaN, 9, 2, 5000, 2600, -4, 5100, NaN, 9, 1, 2000, -200, -2, 2050, NaN]),
   boxes: [{ x0: 1000, y0: 650, x1: 1100, y1: 1400 }, { x0: 3000, y0: -350, x1: 3200, y1: -250 }, { x0: 5000, y0: 2550, x1: 5200, y1: 2650 }, { x0: 2000, y0: -250, x1: 2100, y1: -150 }],
 };
 const everywhere = { x0: -1e5, y0: -1e5, x1: 1e5, y1: 1e5 };
@@ -232,7 +232,7 @@ test('nothing near, or an axis held, leaves the travel alone', () => {
 });
 
 test('a line’s end snaps to the level of the other; a staff to even spacing', () => {
-  const line = { ...score, anchors: score.anchors.with(18, 4) };
+  const line = { ...score, anchors: score.anchors.with(21, 4) };
   const ends = wantsForHandle(4, 'end', 'End', [{ x: 0, y: -444 }], 0);
   const field = buildField(line, { item: 3, moving: new Set([3]), span }, ends, everywhere);
   const point = { x: [{ value: 9000, kind: 'point' }], y: [{ value: -450, kind: 'point' }] };

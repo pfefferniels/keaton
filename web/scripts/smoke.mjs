@@ -637,6 +637,77 @@ try {
   await page.click('.question-cancel');
   assert.ok(await page.isHidden('.question'));
 
+  // Slurs snap to notes: pressed near one note's head and let go near another's, a slur ends clear of
+  // both, with the curve SCORE gives one of its length. With Ctrl a click puts one where the pointer is.
+  await page.goto('http://localhost:4178/?sample=mozart.mus&zoom=200');
+  await page.waitForSelector('#app[data-ready="true"]');
+  const boxOf = async (index) => {
+    await pick(index);
+    await page.waitForFunction((i) => document.getElementById('viewport').dataset.selection !== '' && document.querySelector('#item h2').textContent.startsWith(`Item ${i} `), index);
+    await page.waitForTimeout(50);
+    return JSON.parse(await page.getAttribute('#viewport', 'data-selection'));
+  };
+  /** Near the head of a note with its stem up. */
+  const nearHead = async (index) => {
+    const box = await boxOf(index);
+    return { x: box.x + 10, y: box.y + box.height - 12 };
+  };
+  const snapsTo = () => page.getAttribute('#stage', 'data-snapped');
+  await boxOf(7);
+  const [firstNote] = await params(3);
+  await boxOf(10);
+  const [lastNote] = await params(3);
+  const [slurFrom, slurTo] = [await nearHead(7), await nearHead(10)];
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('s');
+  await page.mouse.move(slurFrom.x, slurFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(slurTo.x, slurTo.y, { steps: 5 });
+  assert.equal(await snapsTo(), 'clear of the note');
+  await page.mouse.up();
+  assert.equal(await page.textContent('#item h2'), 'Item 344 · Slur, tie, ending');
+  assert.deepEqual(await params(3, 4, 5, 6, 7), [firstNote, 16.07, 15.4, lastNote, 1.6]);
+  // Its end dragged up is let go of near that height again, and snaps there.
+  await page.keyboard.press('Escape');
+  const slurBox = JSON.parse(await page.getAttribute('#viewport', 'data-selection'));
+  assert.ok(slurBox.width > 60);
+  await page.fill('#p5', '18');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(50);
+  const handleSpot = JSON.parse(await page.getAttribute('#viewport', 'data-handles')).find((h) => h.label === 'End');
+  await page.mouse.move(handleSpot.x, handleSpot.y);
+  await page.mouse.down();
+  await page.mouse.move(handleSpot.x + 2, handleSpot.y + 19, { steps: 5 });
+  await page.waitForFunction(() => /clear of the note/.test(document.getElementById('viewport').dataset.guides));
+  await page.mouse.up();
+  assert.deepEqual(await params(5, 6), [15.4, lastNote]);
+  for (let i = 0; i < 3; i++) await page.click('#undo');
+  await page.focus('#viewport');
+  await page.keyboard.press('s');
+  await page.keyboard.down('Control');
+  await page.mouse.move(slurFrom.x, slurFrom.y);
+  assert.equal(await snapsTo(), '');
+  await page.mouse.click(slurFrom.x, slurFrom.y);
+  await page.keyboard.up('Control');
+  assert.equal((await params(4))[0] % 1, 0);
+  assert.notEqual((await params(3))[0], firstNote);
+  await page.click('#undo');
+
+  // A syllable begun under a note is centred on it, whatever its hyphen, and keeps the note's position.
+  await page.focus('#viewport');
+  await page.keyboard.press('t');
+  await page.mouse.move(slurTo.x - 4, slurTo.y + 90);
+  await page.waitForFunction(() => /^centred on the note/.test(document.getElementById('stage').dataset.snapped));
+  await page.mouse.click(slurTo.x - 4, slurTo.y + 90);
+  await page.keyboard.type('glo -');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getAttribute('#app', 'data-items'), '345');
+  const [syllableAt, syllableShift] = await params(3, 11);
+  assert.equal(syllableAt, lastNote);
+  assert.ok(syllableShift < 0 && syllableShift > -3, `P11 ${syllableShift}`);
+  await page.click('#undo');
+
   // Handles: the page lists the selected item's handles (data-handles, client pixels). A slur's
   // curve handle sets its curvature live and as one undo step; Escape cancels a handle drag.
   const viewportData = async (name) => JSON.parse((await page.getAttribute('#viewport', `data-${name}`)) || 'null');

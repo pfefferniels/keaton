@@ -11,7 +11,9 @@
 // In an insertion mode (toolbar.ts) a press puts a new item on the page
 // instead: where the button comes up, or for a span from where it went down
 // to there, with a preview following the pointer; Escape cancels it. A tap
-// does the same on a touch screen, where a drag still pans.
+// does the same on a touch screen, where a drag still pans. Slurs and texts
+// snap as they are placed, unless ⌘/Ctrl is held: with it a click puts one
+// where the pointer is.
 //
 // While a symbol is drawn (drawing.ts) the pointer, or one finger, is its
 // pen; panning and zooming stay as they are.
@@ -78,10 +80,10 @@ export interface Hooks {
   drawing(): DrawPointer | null;
   /** Whether an insertion mode is on: a press puts a new item on the page. */
   inserting(): boolean;
-  /** Where the pointer is in an insertion mode (client), and where the press began while it is down; `at` null takes the preview away. */
-  insertPreview(at: Client | null, from: Client | null): void;
-  /** Puts a new item: pressed at `from`, released at `to` (client positions); `dragged` when it moved between. */
-  insert(from: Client, to: Client, dragged: boolean): void;
+  /** Where the pointer is in an insertion mode (client), and where the press began while it is down; `at` null takes the preview away. `free` (⌘/Ctrl) leaves the guides out. */
+  insertPreview(at: Client | null, from: Client | null, free?: boolean): void;
+  /** Puts a new item: pressed at `from`, released at `to` (client positions); `dragged` when it moved between, `free` as above. */
+  insert(from: Client, to: Client, dragged: boolean, free: boolean): void;
 }
 
 /** The mouse moves this far before a press becomes a drag or a box. */
@@ -114,8 +116,8 @@ type Gesture =
   | { kind: 'handle' }
   /** A box over the page, `drawn` once it is more than a click. */
   | { kind: 'box'; x: number; y: number; drawn: boolean }
-  /** The page moves, from where it was scrolled to; `samples` of a finger. */
-  | { kind: 'pan'; x: number; y: number; left: number; top: number; samples?: Sample[] }
+  /** The page moves, from where it was scrolled to; `samples` of a finger. `insert`: a ⌘-press in an insertion mode, which puts an item if it does not move. */
+  | { kind: 'pan'; x: number; y: number; left: number; top: number; samples?: Sample[]; insert?: boolean }
   /** A finger down that has not moved yet; `held` after a long press. */
   | { kind: 'touch'; x: number; y: number; hit: number | null; handle: number | null; onSelected: boolean; held: boolean; timer: number }
   /** Two fingers, from their distance and the zoom then; `at` the page point between them. */
@@ -278,7 +280,8 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     const panning = e.button === 1 || (e.button === 0 && withCommand(e));
     if (panning) {
       e.preventDefault();
-      gesture = { kind: 'pan', ...clientOf(e), left: viewport.scrollLeft, top: viewport.scrollTop };
+      const insert = e.button === 0 && hooks.inserting() && !hooks.drawing() && editor?.prompt() === null;
+      gesture = { kind: 'pan', ...clientOf(e), left: viewport.scrollLeft, top: viewport.scrollTop, insert };
       viewport.setPointerCapture(e.pointerId);
       return;
     }
@@ -323,7 +326,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     const drawing = hooks.drawing();
     if (!gesture) {
       if (drawing) drawing.hover(hooks.pageAt(e.clientX, e.clientY), e.shiftKey);
-      else if (hooks.inserting()) hooks.insertPreview(clientOf(e), null);
+      else if (hooks.inserting()) hooks.insertPreview(clientOf(e), null, withCommand(e));
       else hooks.hover(e.clientX, e.clientY);
       return;
     }
@@ -332,7 +335,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       return;
     }
     if (gesture.kind === 'insert') {
-      hooks.insertPreview(clientOf(e), { x: gesture.x, y: gesture.y });
+      hooks.insertPreview(clientOf(e), { x: gesture.x, y: gesture.y }, withCommand(e));
       return;
     }
     if (gesture.kind === 'handle') {
@@ -365,11 +368,13 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       hooks.drawing()?.up(hooks.pageAt(e.clientX, e.clientY), e.shiftKey);
       return;
     }
-    if (gesture?.kind === 'insert') {
+    if (gesture?.kind === 'insert' || (gesture?.kind === 'pan' && gesture.insert)) {
       const from = { x: gesture.x, y: gesture.y };
+      const dragged = distance(from, clientOf(e)) >= DRAG_THRESHOLD_PX;
+      const panned = gesture.kind === 'pan';
       gesture = null;
-      hooks.insert(from, clientOf(e), distance(from, clientOf(e)) >= DRAG_THRESHOLD_PX);
-      hooks.insertPreview(clientOf(e), null);
+      if (!panned || !dragged) hooks.insert(from, clientOf(e), dragged, panned || withCommand(e));
+      hooks.insertPreview(clientOf(e), null, withCommand(e));
       return;
     }
     if (gesture?.kind === 'drag') endDrag(true);
@@ -542,7 +547,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     if (!editor) return;
     // In an insertion mode a tap puts the new item there.
     if (hooks.inserting() && editor.prompt() === null) {
-      hooks.insert(clientOf(e), clientOf(e), false);
+      hooks.insert(clientOf(e), clientOf(e), false, false);
       return;
     }
     // A tap on a handle keeps the selection it belongs to.

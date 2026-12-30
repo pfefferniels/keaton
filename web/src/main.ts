@@ -1,5 +1,5 @@
 import './style.css';
-import init, { codeName, commandSupported, creationParams, drawingFile, librarySymbols, paramName, Score, textFonts, type EncodedList } from './wasm/score_web.js';
+import init, { codeName, commandSupported, creationParams, defaultCurve, drawingFile, librarySymbols, paramName, Score, textFonts, type EncodedList } from './wasm/score_web.js';
 import { createPageView, type Scene } from './canvas';
 import { bindClipboard } from './clipboard';
 import { showCommands } from './command-list';
@@ -10,14 +10,14 @@ import { dialogOpen, element, isTextField, pixelRatio } from './dom';
 import { createDrawing } from './drawing';
 import { isDrawingFile, missingDrawings, missingLine, rememberDrawings, restoreDrawings, takeDrawing } from './drawing-files';
 import { decodePaths } from './drawing-shape';
-import type { Change, Editor, Place } from './editor';
+import { LIES, type Change, type Editor, type Lies, type Place } from './editor';
 import { messageOf } from './errors';
 import { baseName, download, fetched, folderOf, fromBase64, withExtension } from './files';
 import { loadFaces } from './fonts';
 import type { Client } from './gestures';
 import { buildField, codeOf, moveProbes, paintGuides, snap, wantsForHandle, wantsForMove, type Field, type Guide, type Probes, type ScoreFacts } from './guides';
 import { cursorFor, decodeHandles, devicePoint, handleAt as handleUnder, paintHandles, paintPill, visibleHandles, type Handle, type HandleSet } from './handles';
-import { endsOf, factsOf, sketchOf } from './insertion';
+import { endsOf, factsOf, sketchOf, textOf, type Page as InsertionPage } from './insertion';
 import { bindInteraction } from './interaction';
 import { formatParam, level, type Context } from './item-fields';
 import { LAST_PARAMETER, readSummaries, type Summary } from './items';
@@ -767,11 +767,11 @@ const textEditor = createTextEditor({
 });
 view.onPaint(() => textEditor.follow());
 
-/** Draws text item `item()`, or a new one at `place`, with other characters. */
-function drawText(item: () => number | null, place: Place | null, coded: string) {
+/** Draws text item `item()`, or a new one at `place`, lying there as `lies` says, with other characters. */
+function drawText(item: () => number | null, place: Place | null, coded: string, lies: Lies = 'started') {
   const index = item();
   if (index === null && !place) return null;
-  const typed = state.score?.typedText(index ?? undefined, Float32Array.of(place?.staff ?? 0, place?.p3 ?? 0, place?.p4 ?? 0), coded);
+  const typed = state.score?.typedText(index ?? undefined, Float32Array.of(place?.staff ?? 0, place?.p3 ?? 0, place?.p4 ?? 0, LIES[lies]), coded);
   if (!typed) return null;
   try {
     return { list: decodeAndFree(typed.list()), carets: typed.carets, height: typed.height, escapement: typed.escapement };
@@ -1430,7 +1430,8 @@ function beginHandle(index: number, clientX: number, clientY: number): boolean {
   const code = codeOf(facts, set.item);
   const others = set.handles.filter((o) => o.kind === 'end' && o !== h).map((o) => o.at);
   const span = { x0: h.at.x, x1: h.at.x, y0: h.at.y, y1: h.at.y };
-  const wants = wantsForHandle(code, h.kind, h.label, others, h.at.y);
+  const places = code === 5 && h.kind === 'end' ? editor.slurEnds(paramsOf(state.score, set.item)).filter((end) => end.side === h.label.toLowerCase()) : [];
+  const wants = wantsForHandle(code, h.kind, h.label, others, h.at.y, places);
   const field = buildField(facts, { item: set.item, moving: new Set([set.item]), span }, wants, view.visibleBox());
   const point = (value: number) => [{ value, kind: 'point' as const }];
   state.drag = { handle: h, from: at, field, probes: { x: point(h.at.x), y: point(h.at.y) }, span, axes: handleAxes(h), guides: [], readout: h.label, at: h.at, cursor: at };
@@ -1458,7 +1459,7 @@ function dragHandle(clientX: number, clientY: number, constrain: boolean, free: 
   const editor = state.editor;
   if (!drag?.handle || !editor) return;
   const travel = snapped(drag, view.pageAt(clientX, clientY), free);
-  drag.readout = editor.handleTo({ x: drag.from.x + travel.x, y: drag.from.y + travel.y }, constrain, snapTolerance());
+  drag.readout = editor.handleTo({ x: drag.from.x + travel.x, y: drag.from.y + travel.y }, constrain, free ? 0 : snapTolerance());
   drag.at = { x: drag.handle.at.x + travel.x, y: drag.handle.at.y + travel.y };
   edited(null, true);
 }
@@ -1482,7 +1483,7 @@ function beginMove(at: Point) {
   const code = codeOf(facts, item);
   const field = buildField(facts, { item, moving: new Set(items), span }, wantsForMove(code), view.visibleBox());
   const vertical = code !== 8 && code !== 14;
-  state.drag = { handle: null, from: at, field, probes: moveProbes(facts, item, span), span, axes: { x: true, y: vertical }, guides: [], readout: '', at, cursor: at };
+  state.drag = { handle: null, from: at, field, probes: moveProbes(facts, item, span, items.length === 1), span, axes: { x: true, y: vertical }, guides: [], readout: '', at, cursor: at };
 }
 
 /** Where the selection goes for the cursor at page point `at`: onto a guide nearby unless `free`. */
@@ -1586,8 +1587,8 @@ const toolbar = createToolbar(ui.palette, ui.toolOptions, tools, {
   done: () => ui.viewport.focus(),
 });
 
-/** The preview of the mode in force for the pointer at client point `at` (none: away), pressed at `from`. */
-function showPreview(at: Client | null, from: Client | null) {
+/** The preview of the mode in force for the pointer at client point `at` (none: away), pressed at `from`; `free` leaves the guides out. */
+function showPreview(at: Client | null, from: Client | null, free = false) {
   const tool = toolbar.tool;
   if (textEditor.active || tool?.shape === 'draw') {
     preview.show(null);
@@ -1604,12 +1605,33 @@ function showPreview(at: Client | null, from: Client | null) {
     preview.show(null);
     return;
   }
-  const page = { editor: state.editor!, staves: layout(state.rust).staves, facts };
-  preview.show(sketchOf(tool, page, view.pageAt(at.x, at.y), from ? view.pageAt(from.x, from.y) : null));
+  preview.show(sketchOf(tool, insertionPage(state.editor!, free), view.pageAt(at.x, at.y), from ? view.pageAt(from.x, from.y) : null));
 }
 
-/** Puts the mode's new item on the page: pressed at client point `from`, released at `to`. */
-function insert(from: Client, to: Client, dragged: boolean) {
+/** What the guides read from the rendering `list` of the page shown. */
+const shownFacts = memoLast((_list: DisplayList) => (state.editor ? scoreFacts(state.editor) : { anchors: new Float32Array(), staves: [], boxes: [] }));
+
+/** The places for the ends of a slur with the parameters `params`, commas between them, in the rendering `list` of the page shown. */
+const slurPlaces = memoLast((_list: DisplayList, params: string) => state.editor?.slurEnds(params.split(',').map(Number)) ?? []);
+
+/** What the insertion modes read of the page shown, with what new slurs and texts snap onto unless `free`. */
+function insertionPage(editor: Editor, free: boolean): InsertionPage {
+  const page = { editor, staves: layout(state.rust).staves, facts };
+  if (free) return page;
+  return {
+    ...page,
+    snap: {
+      slurEnds: (params) => slurPlaces(state.rust, params.join()),
+      score: () => shownFacts(state.rust),
+      p3: (index) => paramsOf(state.score, index)[2] ?? 0,
+      tolerance: snapTolerance(),
+      view: view.visibleBox(),
+    },
+  };
+}
+
+/** Puts the mode's new item on the page: pressed at client point `from`, released at `to`; `free` leaves the guides out. */
+function insert(from: Client, to: Client, dragged: boolean, free: boolean) {
   const tool = toolbar.tool;
   const editor = state.editor;
   if (!tool || !editor) return;
@@ -1619,26 +1641,30 @@ function insert(from: Client, to: Client, dragged: boolean) {
     const under = textAt(to);
     if (under !== null && openText(under, to)) return;
   }
-  const ends = endsOf(tool, { editor, staves: layout(state.rust).staves }, view.pageAt(from.x, from.y), up, dragged);
+  const page = insertionPage(editor, free);
+  const text = tool.shape === 'text' ? textOf(page, up) : null;
+  if (text) {
+    typeText(tool, text.place, text.lies);
+    return;
+  }
+  const ends = endsOf(tool, page, view.pageAt(from.x, from.y), up, dragged);
   if (!ends) {
     message('There is no staff to put it on: add one first (F, then click the paper)', true);
     return;
   }
-  if (tool.shape === 'text') {
-    typeText(tool, ends.from);
-    return;
-  }
   const params = tool.make(ends.from, ends.to, facts);
   if (!params) return;
+  // A slur whose ends both snapped gets the curve SCORE gives one of its length.
+  if (ends.fitted) params[6] = Math.round(defaultCurve(Float32Array.from(params)) * 100) / 100;
   const change = edit((ed) => ed.insertItem(params, `Insert ${tool.noun()}`));
   if (change?.label) {
     tool.placed?.();
-    showPreview(to, null);
+    showPreview(to, null, free);
   }
 }
 
-/** The text mode: a new text typed at `place`, in the font chosen, which follows the one it ends in. */
-function typeText(tool: Tool, place: Place) {
+/** The text mode: a new text typed at `place`, lying there as `lies` says, in the font chosen, which follows the one it ends in. */
+function typeText(tool: Tool, place: Place, lies: Lies) {
   const score = state.score;
   if (!score) return;
   preview.show(null);
@@ -1648,11 +1674,11 @@ function typeText(tool: Tool, place: Place) {
   const target: Target = {
     text: '',
     font: chosen < 0 ? score.textFont() : chosen,
-    draw: (coded) => drawText(() => null, place, coded),
+    draw: (coded) => drawText(() => null, place, coded, lies),
     done(coded, last) {
       if (coded) {
         if (font?.options.some((o) => o.value === String(last))) font.value = String(last);
-        edit((editor) => editor.typeText(coded, place));
+        edit((editor) => editor.typeText(coded, place, lies));
       } else redraw();
       ui.viewport.focus();
     },

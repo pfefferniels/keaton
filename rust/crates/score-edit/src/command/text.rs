@@ -2,14 +2,14 @@
 //! size, centre and justify text items (WinScore help, code 16).
 
 use score_format::Item;
-use score_render::Document as RenderDocument;
+use score_render::{Document as RenderDocument, ItemId as RenderId, ItemRef};
 
 use crate::command::parse;
 use crate::command::Run;
 use crate::document::ItemId;
 use crate::error::EditError;
 use crate::params::{Draft, TEXT_CODE};
-use crate::text::{self, CENTRED, DIVIDED_GAP, LENGTH};
+use crate::text::{self, Centring, CENTRED, DIVIDED_GAP, LENGTH};
 
 /// `PT n` makes the text n points high: P6 = n / (13.56 × staff size).
 const POINTS_PER_SIZE: f32 = 13.56;
@@ -17,10 +17,6 @@ const POINTS_PER_SIZE: f32 = 13.56;
 const DEFAULT_CENTRE: f32 = 100.0;
 /// JR alone justifies to this position until JR is given one.
 const DEFAULT_RIGHT: f32 = 200.0;
-/// CTN and CTX centre text this far right of the note's P3 (half a note head).
-const NOTE_CENTRE: f32 = 1.6;
-/// P11 of a text item: how far right of P3 its characters start, in P3 spaces.
-const SHIFT: usize = 11;
 /// P10 of a text item: how much wider its spaces are drawn.
 const SPACE: usize = 10;
 /// Quick entry fills P2–P11 from the numbers after the text.
@@ -187,16 +183,26 @@ impl Run<'_, '_> {
         self.rewrite_texts(word, |run, index, draft| {
             let on = staff.unwrap_or(draft.get(2));
             let Some(note) = run.nearest_note(on, draft.get(3)) else { return };
-            let file = run.tx.doc().file();
-            let (lead, through_core) = if skip_punctuation {
-                let (before, core) = text::core(draft.text());
-                (text::length_with(file, index, &before), text::length_with(file, index, &core))
-            } else {
-                (0.0, draft.get(LENGTH))
-            };
+            let middle = if skip_punctuation { run.middle_of(index, text::ctx_middle) } else { draft.get(LENGTH) / 2.0 };
             draft.set(3, note);
-            draft.set(SHIFT, NOTE_CENTRE - (lead + through_core) / 2.0);
+            let (n, value) = Centring::Note.change(draft, middle);
+            draft.set(n, value);
         })
+    }
+
+    /// Centres the texts selected on what `centring` says.
+    pub fn centre_typed(&mut self, centring: Centring) -> Result<(), EditError> {
+        self.rewrite_texts("Text", |run, index, draft| {
+            let (n, value) = centring.change(draft, run.middle_of(index, text::middle));
+            draft.set(n, value);
+        })
+    }
+
+    /// The middle, as `measure` finds it, of the text item at `index` of the
+    /// file; 0 past the last item.
+    fn middle_of(&self, index: usize, measure: fn(&RenderDocument<'_>, ItemRef<'_>) -> f32) -> f32 {
+        let doc = RenderDocument::new(self.tx.doc().file());
+        doc.item(RenderId(index as u32)).map_or(0.0, |item| measure(&doc, item))
     }
 }
 

@@ -2,6 +2,7 @@
 // score-edit through score-web. Items are named by file index; every action
 // returns the name of the undo step it made.
 import type { Outcome, Score } from './wasm/score_web.js';
+import { readSlurEnds, type SlurEnd } from './fitting';
 import type { Point } from './view';
 
 /** Where an item goes in SCORE's terms. */
@@ -10,6 +11,12 @@ export interface Place {
   p3: number;
   p4: number;
 }
+
+/** How a new text lies at its P3: started there, centred on the note there (whose P3 it keeps) or centred there. */
+export type Lies = 'started' | 'on-note' | 'centred';
+
+/** score-web's numbers for them. */
+export const LIES: Record<Lies, number> = { started: 0, 'on-note': 1, centred: 2 };
 
 /** One finished action, as the UI names it, and what the engine would have reported. */
 export interface Change {
@@ -44,7 +51,7 @@ export interface Editor {
   /** Replaces a text item's characters. */
   setText(item: number, text: string): Change | null;
   /** One new text item as typed on the page, selected. */
-  typeText(text: string, place: Place): Change | null;
+  typeText(text: string, place: Place, lies?: Lies): Change | null;
   /** A code-9 item showing a library symbol, selected. */
   insertSymbol(symbol: number, place: Place): Change | null;
   /** A drawing of one's own as a user symbol (code 11), selected; `points` are x, y and pen of each point, `pixels` how much wider its lines are. */
@@ -79,8 +86,10 @@ export interface Editor {
   /** Drags it, setting what it changes live; returns the words for the values. */
   handleTo(at: Point, constrain: boolean, tolerance: number): string;
   handleEnd(commit: boolean): Change | null;
-  /** Six numbers per item for guides: code, staff, reference x and y, level, centre x. */
+  /** Seven numbers per item for guides: code, staff, reference x and y, level, centre x, a text's right end. */
   anchors(): Float32Array;
+  /** The places for the ends of a slur with these parameters (see fitting.ts). */
+  slurEnds(params: ArrayLike<number>): SlurEnd[];
   /** Seven numbers per staff: number, left and right x, y of level 0, scale step, lowest line's level, lines. */
   staves(): Float32Array;
   undo(): Change | null;
@@ -126,7 +135,7 @@ export function scoreEditor(score: Score): Editor {
     },
     insertText: (text, params) => change(score.insertText(text, Float32Array.from(params))),
     setText: (item, text) => change(score.setText(item, text)),
-    typeText: (text, place) => change(score.typeText(text, place.staff, place.p3, place.p4)),
+    typeText: (text, place, lies = 'started') => change(score.typeText(text, place.staff, place.p3, place.p4, LIES[lies])),
     insertSymbol: (symbol, place) => change(score.insertSymbol(symbol, place.staff, place.p3, place.p4)),
     insertDrawing: (points, pixels) => change(score.insertDrawing(Float32Array.from(points), pixels)),
     setDrawing: (item, points, pixels) => change(score.setDrawing(item, Float32Array.from(points), pixels)),
@@ -149,6 +158,7 @@ export function scoreEditor(score: Score): Editor {
     handleTo: (at, constrain, tolerance) => score.handleTo(at.x, at.y, constrain, tolerance),
     handleEnd: (commit) => change(score.handleEnd(commit)),
     anchors: () => score.guideAnchors(),
+    slurEnds: (params) => readSlurEnds(score.slurEnds(Float32Array.from(params))),
     staves: () => score.staffGeometry(),
     undo: () => stepped(score.undo() ? `Undo ${score.redoLabel()}` : null),
     redo: () => stepped(score.redo() ? `Redo ${score.undoLabel()}` : null),

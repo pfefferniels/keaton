@@ -2,10 +2,11 @@
 //! reference point and level, and where the staves and their lines lie.
 //! Both cross into JavaScript as flat `Float32Array`s.
 
+use score_edit::text;
 use score_format::MusFile;
 use score_render::codes;
 use score_render::codes::staff::drawn_lines;
-use score_render::page::{self, page_offset};
+use score_render::page::{self, page_offset, P3_UNIT};
 use score_render::Document;
 use wasm_bindgen::prelude::*;
 
@@ -13,17 +14,19 @@ use crate::placing::staff_right;
 use crate::Score;
 
 /// Numbers per item in [`anchors`].
-pub const ANCHOR_WORDS: usize = 6;
+pub const ANCHOR_WORDS: usize = 7;
 /// Numbers per staff in [`staves`].
 pub const STAFF_WORDS: usize = 7;
 
 /// A note head's half width in step units (draw_note's 17).
-const HALF_HEAD: f64 = 8.5;
+pub(crate) const HALF_HEAD: f64 = 8.5;
 
 /// Per item, in file order: code, staff, the page x and y of its reference
 /// point (P3, P4 and P15 as item_position places them), its level in scale
-/// steps above its staff's P4 = 0, and the x its centre lines up by: a note
-/// head's middle, else the reference x.
+/// steps above its staff's P4 = 0, the x its centre lines up by (a note
+/// head's middle, that of a text without the punctuation at its ends, else
+/// the reference x), and the x its right end lines up by: where the last
+/// glyph of a text ends, NaN for anything else and for turned texts.
 pub fn anchors(file: &MusFile) -> Vec<f32> {
     let doc = Document::new(file);
     doc.items()
@@ -33,8 +36,15 @@ pub fn anchors(file: &MusFile) -> Vec<f32> {
             let offset = page_offset(item.staff());
             let (x, y) = (at.x + f64::from(offset.x), at.y + f64::from(offset.y));
             let level = (at.y - f64::from(staff.level0)) / staff.scale_step();
-            let centre = if item.code() == codes::NOTE { x + HALF_HEAD * staff.step } else { x };
-            [item.code() as f32, item.staff() as f32, x as f32, y as f32, level as f32, centre as f32]
+            let shifted = |spaces: f32| x + P3_UNIT * f64::from(item.p(11) + spaces);
+            let (centre, right) = match item.code() {
+                codes::NOTE => (x + HALF_HEAD * staff.step, f64::NAN),
+                codes::TEXT if item.p(9) == 0.0 => {
+                    (shifted(text::middle(&doc, item)), text::right_end(&doc, item).map_or(f64::NAN, shifted))
+                }
+                _ => (x, f64::NAN),
+            };
+            [item.code() as f32, item.staff() as f32, x as f32, y as f32, level as f32, centre as f32, right as f32]
         })
         .collect()
 }
@@ -68,10 +78,12 @@ pub fn staves(file: &MusFile) -> Vec<f32> {
 
 #[wasm_bindgen]
 impl Score {
-    /// What items line up by, six numbers per item in file order: code (P1),
+    /// What items line up by, seven numbers per item in file order: code (P1),
     /// staff (P2), the page x and y of its reference point, its level in
-    /// scale steps above its staff's P4 = 0, and the page x its centre lines
-    /// up by (the middle of a note's head, else the reference point's).
+    /// scale steps above its staff's P4 = 0, the page x its centre lines up
+    /// by (the middle of a note's head, or of a text without the punctuation
+    /// at its ends, else the reference point's) and, of a text that is not
+    /// turned, the page x of its right end (NaN: none).
     #[wasm_bindgen(js_name = guideAnchors)]
     pub fn guide_anchors(&self) -> Vec<f32> {
         anchors(self.0.file())
@@ -113,6 +125,19 @@ mod tests {
         let staff = doc.staves.get(item.staff());
         let y = staff.y(f64::from(words[4])) + f64::from(page_offset(staff.number).y);
         assert!((f64::from(words[3]) - y).abs() < 0.5);
+    }
+
+    #[test]
+    fn texts_centre_without_what_follows_their_syllable() {
+        let mut file = MusFile::empty();
+        let text = |characters: &[u8]| score_edit::text::new_item(1.0, characters).to_item();
+        file.items = vec![text(b"_00Ky"), text(b"_00Ky -"), text(b"_00Ky"), text(b"_00-")];
+        let words = anchors(&file);
+        let of = |i: usize| &words[i * ANCHOR_WORDS..(i + 1) * ANCHOR_WORDS];
+        assert_eq!(of(0)[5], of(1)[5]);
+        assert!(of(0)[6] < of(1)[6] && of(0)[5] < of(0)[6] && of(0)[2] < of(0)[5]);
+        assert_eq!(of(0), of(2));
+        assert!(of(3)[2] < of(3)[5] && of(3)[5] < of(3)[6], "a hyphen alone counts");
     }
 
     #[test]

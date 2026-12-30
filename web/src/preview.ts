@@ -3,6 +3,7 @@
 // go (a note head with its ledger lines, a slur's arc from where the drag
 // began, a new staff's lines …) in the accent colour, and what it would be.
 import { pixelRatio } from './dom';
+import { paintGuides, type Guide } from './guides';
 import { paintPill } from './handles';
 import type { Look } from './tools';
 import { toDevice, type Point, type Transform } from './view';
@@ -26,6 +27,8 @@ export interface Sketch {
   label: string;
   /** The pointer, where the label goes. */
   cursor: Point;
+  /** What it snapped onto. */
+  guides: Guide[];
 }
 
 const INK = 'rgb(37 99 235 / 0.8)';
@@ -68,6 +71,7 @@ export function createPreview(stage: HTMLElement, page: HTMLCanvasElement, trans
     show(next) {
       sketch = next;
       stage.dataset.preview = next?.label ?? '';
+      stage.dataset.snapped = next?.guides.flatMap((g) => g.label ?? []).join(' · ') ?? '';
       repaint();
     },
     repaint,
@@ -140,6 +144,7 @@ function paintSketch(ctx: CanvasRenderingContext2D, t: Transform, s: Sketch, dpr
     }
   }
   ctx.restore();
+  paintGuides(ctx, t, s.guides, dpr);
   if (s.label) {
     const c = p(s.cursor);
     paintPill(ctx, s.label, { x: c.x + 16 * dpr, y: c.y + 22 * dpr }, dpr, 'rgb(37 99 235)');

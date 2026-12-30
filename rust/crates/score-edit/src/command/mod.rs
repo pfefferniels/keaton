@@ -8,7 +8,7 @@
 
 mod auto_beam;
 pub mod beams;
-mod centre;
+pub mod centre;
 pub mod create;
 mod drawn;
 pub mod groups;

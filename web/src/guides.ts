@@ -10,6 +10,10 @@
 //   note heads by their middle;
 // - the middle of a bar, for rests, numbers and text centred in it;
 // - for an end of a line, slur or beam, the level of its other end;
+// - for an end of a slur, the places SCORE would put it: clear of a note's
+//   head and stem, before the first note, at the last barline (fitting.ts);
+// - for a text, the start, middle and end of its staff, and for its right
+//   end barlines; its middle leaves out a syllable's comma or hyphen;
 // - for a staff's place, the spacing of the staves next to it;
 // - and, as anywhere, the edges and middles of like items.
 //
@@ -17,15 +21,16 @@
 // point (where SCORE places it: P3, P4) with others' reference points, the
 // staff's lines and levels. A handle's point aligns with all of them.
 import type { Box } from './display';
+import type { SlurEnd } from './fitting';
 import { paintPill } from './handles';
 import { staffPlace } from './item-fields';
 import { BOTTOM_LINE, levelY, type Staff } from './staves';
 import { toDevice, type Point, type Transform } from './view';
 
-/** What a target is of: an item's edge, middle or reference point, a staff's line, a level on another staff, a note head's column, the middle of a bar, the other end, or even spacing of the staves. */
-export type TargetKind = 'edge' | 'centre' | 'ref' | 'line' | 'level' | 'column' | 'bar' | 'end' | 'spacing';
-/** What of the dragged thing meets a target: an edge, its middle, its reference point, or a handle's point. */
-export type ProbeKind = 'edge' | 'centre' | 'ref' | 'point';
+/** What a target is of: an item's edge, middle or reference point, a staff's line, a level on another staff, a note head's column, the middle of a bar, a barline for a text to end at, a place for a slur's end or its height there, the other end, or even spacing of the staves. */
+export type TargetKind = 'edge' | 'centre' | 'ref' | 'line' | 'level' | 'column' | 'bar' | 'barline' | 'place' | 'clear' | 'end' | 'spacing';
+/** What of the dragged thing meets a target: an edge, a text's right end, its middle, its reference point, or a handle's point. */
+export type ProbeKind = 'edge' | 'right' | 'centre' | 'ref' | 'point';
 
 /** A place the dragged thing may line up with, across one axis. */
 interface Target {
@@ -39,6 +44,10 @@ interface Target {
   label?: string;
   /** The item it comes from, outlined while the guide shows. */
   box?: Box;
+  /** That item, by file index. */
+  item?: number;
+  /** The height that belongs to this place across: a target for y once this one is met. */
+  height?: Target;
 }
 
 /** A place of the dragged thing that may meet targets, where it was when the drag began. */
@@ -82,9 +91,9 @@ export interface ScoreFacts {
 }
 
 /** Numbers per item in `ScoreFacts.anchors`. */
-const ANCHOR_WORDS = 6;
+const ANCHOR_WORDS = 7;
 
-/** An item's code, its staff, its reference point and level there, and its middle (of a note its head's). */
+/** An item's code, its staff, its reference point and level there, its middle (of a note its head's) and, of a text, its right end (else NaN). */
 interface Anchor {
   code: number;
   staff: number;
@@ -92,12 +101,13 @@ interface Anchor {
   y: number;
   level: number;
   centre: number;
+  right: number;
 }
 
 /** The anchor of item `i`. */
 function anchorOf(f: ScoreFacts, i: number): Anchor {
-  const [code = 0, staff = 0, x = 0, y = 0, level = 0, centre = 0] = f.anchors.subarray(i * ANCHOR_WORDS, (i + 1) * ANCHOR_WORDS);
-  return { code, staff, x, y, level, centre };
+  const [code = 0, staff = 0, x = 0, y = 0, level = 0, centre = 0, right = NaN] = f.anchors.subarray(i * ANCHOR_WORDS, (i + 1) * ANCHOR_WORDS);
+  return { code, staff, x, y, level, centre, right };
 }
 
 /** Page y of a staff's bottom line, as exactly as score-web gives it. */
@@ -116,8 +126,8 @@ function family(code: number): string {
 
 /** What a drag lines up with. */
 export interface Wants {
-  /** Notes, rests and barlines on nearby staves (x). */
-  columns: boolean;
+  /** Notes, rests and barlines on nearby staves (x), or the barlines alone. */
+  columns: boolean | 'barlines';
   /** The middle of the bar (x). */
   bars: boolean;
   /** The own staff's lines and spaces (y). */
@@ -132,10 +142,14 @@ export interface Wants {
   spacing: { y: number } | null;
   /** Other staves' ends (x). */
   staffEnds: boolean;
+  /** The start, middle and end of its own staff, and barlines for its right end (x), as texts have them. */
+  text: boolean;
+  /** Places for the end of a slur (x, and y there). */
+  places: SlurEnd[];
 }
 
 /** Lines up with nothing. */
-const NOTHING: Wants = { columns: false, bars: false, lines: false, levels: false, likes: false, ends: [], spacing: null, staffEnds: false };
+const NOTHING: Wants = { columns: false, bars: false, lines: false, levels: false, likes: false, ends: [], spacing: null, staffEnds: false, text: false, places: [] };
 
 /** What moving whole items of code `code` lines up with. */
 export function wantsForMove(code: number): Wants {
@@ -149,18 +163,21 @@ export function wantsForMove(code: number): Wants {
     case 'staves':
       return { ...NOTHING, staffEnds: true };
     default:
-      return { ...NOTHING, columns: true, bars: true, lines: code === 9 || code === 7, levels: true, likes: true };
+      return { ...NOTHING, columns: true, bars: true, lines: code === 9 || code === 7, levels: true, likes: true, text: code === TEXT };
   }
 }
 
-/** What dragging a handle lines up with; `others` are the item's other end handles. */
-export function wantsForHandle(code: number, kind: string, label: string, others: Point[], y: number): Wants {
+/** What dragging a handle lines up with; `others` are the item's other end handles, `places` those a slur's end belongs at. */
+export function wantsForHandle(code: number, kind: string, label: string, others: Point[], y: number, places: SlurEnd[] = []): Wants {
   if (code === 8) return label === 'Place' ? { ...NOTHING, spacing: { y } } : label.endsWith('end') ? { ...NOTHING, staffEnds: true } : NOTHING;
-  if (kind === 'end') return { ...NOTHING, columns: true, lines: true, levels: true, likes: true, ends: code === 7 ? [] : others };
+  if (kind === 'end') return { ...NOTHING, places, columns: places.length > 0 ? 'barlines' : true, lines: true, levels: true, likes: true, ends: code === 7 ? [] : others };
   if (kind === 'scale') return { ...NOTHING, likes: true, columns: true };
   if (kind === 'adjust') return { ...NOTHING, lines: label !== 'Spacing' && label !== 'Opening', likes: label === 'Spacing' };
   return NOTHING;
 }
+
+/** P1 of texts. */
+const TEXT = 16;
 
 /** Staves within this many units above or below the dragged thing give it columns. */
 const COLUMN_REACH = 2.5 * 3150;
@@ -176,20 +193,26 @@ const fmt = (v: number) => String(Math.round(v * 100) / 100);
 /** Of a target that gives its guide no length. */
 const UNBOUNDED = { from: Infinity, to: -Infinity };
 
-/** The dragged item, what moves with it and its extent when the drag began. */
+/** The dragged item (or the code and staff of one still to be made), what moves with it and its extent when the drag began. */
 export interface Dragged {
-  item: number;
+  item: number | { code: number; staff: number };
   moving: Set<number>;
   span: Box;
 }
 
 /** The targets of a drag of `dragged` that `wants` asks for, among the items in `view`. */
 export function buildField(f: ScoreFacts, dragged: Dragged, wants: Wants, view: Box): Field {
-  const own = anchorOf(f, dragged.item);
+  const own = typeof dragged.item === 'number' ? anchorOf(f, dragged.item) : dragged.item;
   const staff = f.staves.find((s) => s.number === own.staff) ?? null;
-  const items = f.boxes.flatMap((box, i) => (box && !dragged.moving.has(i) && overlaps(box, view) ? [itemTargets(anchorOf(f, i), box, own, staff, dragged.span, wants)] : []));
+  const items = f.boxes.flatMap((box, i) => (box && !dragged.moving.has(i) && overlaps(box, view) ? [itemTargets(i, anchorOf(f, i), box, own, staff, dragged.span, wants)] : []));
   return {
-    x: [...items.flatMap((item) => item.x), ...(wants.bars && staff ? barCentres(f, staff, view) : []), ...(wants.staffEnds ? staffEnds(f.staves, own.staff) : [])],
+    x: [
+      ...items.flatMap((item) => item.x),
+      ...(wants.bars && staff ? barCentres(f, staff, view) : []),
+      ...(wants.staffEnds ? staffEnds(f.staves, own.staff) : []),
+      ...(wants.text && staff ? ownStaff(staff) : []),
+      ...wants.places.map((place) => placeTarget(f, place, staff)),
+    ],
     y: [
       ...items.flatMap((item) => item.y),
       ...(wants.lines && staff ? staffLines(staff) : []),
@@ -199,21 +222,23 @@ export function buildField(f: ScoreFacts, dragged: Dragged, wants: Wants, view: 
   };
 }
 
-/** The targets the item at anchor `a`, drawn in `box`, gives a drag of the item `own` on staff `staff`, whose extent is `span`. */
-function itemTargets(a: Anchor, box: Box, own: Anchor, staff: Staff | null, span: Box, wants: Wants): Field {
+/** The targets item `item` at anchor `a`, drawn in `box`, gives a drag of the item `own` on staff `staff`, whose extent is `span`. */
+function itemTargets(item: number, a: Anchor, box: Box, own: Pick<Anchor, 'code' | 'staff'>, staff: Staff | null, span: Box, wants: Wants): Field {
   if (a.code === 8) return { x: [], y: [] };
   const like = family(a.code) === family(own.code);
   const inColumn = box.y1 >= span.y0 - COLUMN_REACH && box.y0 <= span.y1 + COLUMN_REACH;
   const inRow = box.x1 >= span.x0 - ROW_REACH && box.x0 <= span.x1 + ROW_REACH;
-  const across = (value: number, kind: TargetKind): Target => ({ value, kind, from: box.y0, to: box.y1, box });
-  const along = (value: number, kind: TargetKind, label?: string): Target => ({ value, kind, from: box.x0, to: box.x1, label, box });
-  const column = inColumn && wants.columns && (a.code === 1 || a.code === 2 || a.code === 14);
+  const across = (value: number, kind: TargetKind): Target => ({ value, kind, from: box.y0, to: box.y1, box, item });
+  const along = (value: number, kind: TargetKind, label?: string): Target => ({ value, kind, from: box.x0, to: box.x1, label, box, item });
+  const column = inColumn && (a.code === 14 ? wants.columns !== false : wants.columns === true && (a.code === 1 || a.code === 2));
+  const centre = a.code === TEXT && !Number.isNaN(a.right) ? a.centre : (box.x0 + box.x1) / 2;
   const level = `level ${fmt(a.level)}`;
   return {
     x: [
       ...(column ? [across(a.x, 'ref')] : []),
       ...(column && a.code === 1 ? [across(a.centre, 'column')] : []),
-      ...(wants.likes && like && inColumn ? [across(box.x0, 'edge'), across(box.x1, 'edge'), across((box.x0 + box.x1) / 2, 'centre'), across(a.x, 'ref')] : []),
+      ...(wants.text && inColumn && a.code === 14 ? [{ ...across(a.x, 'barline'), label: 'ends at the barline' }] : []),
+      ...(wants.likes && like && inColumn ? [across(box.x0, 'edge'), across(box.x1, 'edge'), across(centre, 'centre'), across(a.x, 'ref')] : []),
     ],
     y: [
       ...(wants.likes && like && inRow ? [along(box.y0, 'edge'), along(box.y1, 'edge'), along((box.y0 + box.y1) / 2, 'centre')] : []),
@@ -235,6 +260,74 @@ function staffEnds(staves: Staff[], own: number): Target[] {
         { value: s.right, kind: 'edge', from, to, label: `end of staff ${s.number}` },
       ];
     });
+}
+
+/** The start, middle and end of a text's own staff. */
+function ownStaff(staff: Staff): Target[] {
+  const [from, to] = [bottomOf(staff), topOf(staff)];
+  return [
+    { value: staff.left, kind: 'ref', from, to, label: 'start of the staff' },
+    { value: (staff.left + staff.right) / 2, kind: 'bar', from, to, label: 'middle of the staff' },
+    { value: staff.right, kind: 'edge', from, to, label: 'end of the staff' },
+  ];
+}
+
+/** The target `place` gives the end of a slur on `staff`: across, and there its height. */
+function placeTarget(f: ScoreFacts, place: SlurEnd, staff: Staff | null): Target {
+  const { x, y, item, side } = place;
+  const box = item === null ? null : (f.boxes[item] ?? null);
+  const [bottom, top] = box ? [box.y0, box.y1] : staff ? [bottomOf(staff), topOf(staff)] : [Infinity, -Infinity];
+  return {
+    value: x,
+    kind: 'place',
+    from: Math.min(bottom, y ?? bottom),
+    to: Math.max(top, y ?? top),
+    ...(item === null ? { label: side === 'start' ? 'start of the line' : 'end of the line' } : { item }),
+    ...(box ? { box } : {}),
+    ...(y === null ? {} : { height: { value: y, kind: 'clear' as const, ...UNBOUNDED, label: 'clear of the note' } }),
+  };
+}
+
+/** The guides that say an end of a slur goes to `place`, `level` with its height, on a page of `f`. */
+export function placeGuides(f: ScoreFacts, place: SlurEnd, level: boolean, staff: Staff | null): Guide[] {
+  const across = placeTarget(f, place, staff);
+  const probe: Probe = { value: across.value, kind: 'point' };
+  const { x } = place;
+  const span: [number, number] = level && place.y !== null ? [place.y, place.y] : [across.from, across.to];
+  return [...guidesOf('x', [{ probe, target: across }], span), ...(level && across.height ? guidesOf('y', [{ probe, target: across.height }], [x, x]) : [])];
+}
+
+/** Where a new text goes that is begun at a point near something it lines up with. */
+export interface TextSnap {
+  at: Point;
+  /** Whether it is centred there rather than started. */
+  centred: boolean;
+  /** The note it is centred on, by file index. */
+  note: number | null;
+  /** Whether its height is that of something. */
+  level: boolean;
+  guides: Guide[];
+}
+
+/** Where a text begun at `at` on staff `staff` goes: started or centred at what is within `tolerance` there, at the height of its likes. */
+export function snapText(f: ScoreFacts, staff: number, at: Point, tolerance: number, view: Box): TextSnap {
+  const span = { x0: at.x, x1: at.x, y0: at.y, y1: at.y };
+  const field = buildField(f, { item: { code: TEXT, staff }, moving: new Set(), span }, wantsForMove(TEXT), view);
+  const probe = (value: number, kind: ProbeKind): Probe => ({ value, kind });
+  const x = snapAxis(field.x, [probe(at.x, 'ref'), probe(at.x, 'centre')], 0, tolerance);
+  const y = snapAxis(field.y, [probe(at.y, 'ref')], 0, tolerance);
+  const [first] = [...x.hits].sort((a, b) => PRIORITY[a.target.kind] - PRIORITY[b.target.kind]);
+  const centred = first?.probe.kind === 'centre';
+  const to = { x: at.x + x.offset, y: at.y + y.offset };
+  const name = centred && first?.target.kind === 'column' ? 'centred on the note' : undefined;
+  const hits = x.hits.filter((hit) => hit.probe.kind === first?.probe.kind).map((hit) => (name && hit.target.kind === 'column' ? { ...hit, target: { ...hit.target, label: name } } : hit));
+  return {
+    at: to,
+    centred,
+    note: name ? (first?.target.item ?? null) : null,
+    level: y.hits.length > 0,
+    guides: [...guidesOf('x', hits, [to.y, to.y]), ...guidesOf('y', y.hits, [to.x, to.x])],
+  };
 }
 
 /** Barlines this many units beside the view still bound the bars in it. */
@@ -297,21 +390,28 @@ function evenSpacing(staves: Staff[], own: Staff, lift: number): Target[] {
 
 /** Which targets a probe may snap to. */
 const ACCEPTS: Record<TargetKind, ProbeKind[]> = {
-  edge: ['edge', 'point'],
+  edge: ['edge', 'right', 'point'],
   centre: ['centre', 'point'],
   ref: ['ref', 'point'],
   line: ['ref', 'point'],
   level: ['ref', 'point'],
   column: ['centre', 'point'],
   bar: ['centre', 'point'],
+  barline: ['right'],
+  place: ['point'],
+  clear: ['point'],
   end: ['point'],
   spacing: ['point'],
 };
 
 /** Musical targets win over plain geometry when about as near. */
-const PRIORITY: Record<TargetKind, number> = { end: 0, spacing: 0, line: 1, level: 1, bar: 1, column: 2, ref: 2, centre: 3, edge: 4 };
+const PRIORITY: Record<TargetKind, number> = { place: 0, clear: 0, end: 0, spacing: 0, line: 1, level: 1, bar: 1, barline: 2, column: 2, ref: 2, centre: 3, edge: 4 };
 /** The targets of the music itself. */
-const MUSIC = new Set<TargetKind>(['line', 'level', 'column', 'bar', 'end', 'spacing']);
+const MUSIC = new Set<TargetKind>(['line', 'level', 'column', 'bar', 'barline', 'place', 'clear', 'end', 'spacing']);
+
+/** The height that belongs to a place across pulls from this many times as far as others: the lines and spaces of the staff are never far. */
+const HEIGHT_REACH = 1.5;
+
 
 /** A probe on a target. */
 interface Hit {
@@ -378,7 +478,9 @@ function guidesOf(axis: 'x' | 'y', hits: Hit[], span: [number, number]): Guide[]
  */
 export function snap(field: Field, probes: Probes, travel: Point, tolerance: number, axes: { x: boolean; y: boolean }, span: Box): { travel: Point; guides: Guide[] } {
   const sx = axes.x ? snapAxis(field.x, probes.x, travel.x, tolerance) : { offset: travel.x, hits: [] };
-  const sy = axes.y ? snapAxis(field.y, probes.y, travel.y, tolerance) : { offset: travel.y, hits: [] };
+  const heights = sx.hits.flatMap(({ target }) => target.height ?? []);
+  const there = axes.y ? snapAxis(heights, probes.y, travel.y, HEIGHT_REACH * tolerance) : null;
+  const sy = there?.hits.length ? there : axes.y ? snapAxis(field.y, probes.y, travel.y, tolerance) : { offset: travel.y, hits: [] };
   const moved = { x0: span.x0 + sx.offset, x1: span.x1 + sx.offset, y0: span.y0 + sy.offset, y1: span.y1 + sy.offset };
   return {
     travel: { x: sx.offset, y: sy.offset },
@@ -386,14 +488,15 @@ export function snap(field: Field, probes: Probes, travel: Point, tolerance: num
   };
 }
 
-/** The probes of items being moved: the edges and middle of their box, the primary item's reference point and centre. */
-export function moveProbes(f: ScoreFacts, item: number, span: Box): Probes {
+/** The probes of items being moved: the edges and middle of their box, the primary item's reference point and centre; of a text moved `alone` its right end as printed. */
+export function moveProbes(f: ScoreFacts, item: number, span: Box, alone = true): Probes {
   const a = anchorOf(f, item);
-  const centreX = a.code === 1 ? a.centre : (span.x0 + span.x1) / 2;
+  const text = alone && a.code === TEXT && !Number.isNaN(a.right);
+  const centreX = a.code === 1 || text ? a.centre : (span.x0 + span.x1) / 2;
   return {
     x: [
       { value: span.x0, kind: 'edge' },
-      { value: span.x1, kind: 'edge' },
+      { value: text ? a.right : span.x1, kind: text ? 'right' : 'edge' },
       { value: centreX, kind: 'centre' },
       { value: a.x, kind: 'ref' },
     ],

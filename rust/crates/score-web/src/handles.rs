@@ -12,6 +12,7 @@
 //! (engine units, origin at the paper's bottom-left corner, y up); turns
 //! are degrees clockwise, as SCORE's rotations are.
 
+use score_edit::command::line::default_curve;
 use score_edit::Draft;
 use score_format::MusFile;
 use score_render::codes::{self, barline, beam, line, note, slur, staff as staff_code};
@@ -124,8 +125,9 @@ enum Action {
     Rotate { centre: At, param: usize },
     /// A slur's curvature P7 across its chord and the peak's place P10 along
     /// it: `along` is the chord's direction as a unit vector, `length` its
-    /// length and `centre` where the peak was, from 0 to 1.
-    Curve { along: At, length: f64, step: f64, centre: f64 },
+    /// length, `centre` where the peak was, from 0 to 1, and `usual` the P7
+    /// CR gives a slur of that length, which the peak snaps onto.
+    Curve { along: At, length: f64, step: f64, centre: f64, usual: f64 },
     /// Parameter `param` by the travel up / `step` (a bracket's height).
     Lift { param: usize, step: f64 },
     /// A hairpin's opening P7.
@@ -421,7 +423,9 @@ fn slur_handles(doc: &Document<'_>, item: ItemRef<'_>, staff: &Staff, found: &mu
     } else {
         let along = At::new(chord.x / length, chord.y / length);
         let centre = if item.p(10) == 0.0 { 0.5 } else { f64::from(item.p(10)) };
-        (Action::Curve { along, length, step, centre }, "Curve")
+        let mut usual = Draft::of(item.item);
+        default_curve(&mut usual);
+        (Action::Curve { along, length, step, centre, usual: f64::from(usual.get(7)) }, "Curve")
     };
     let (turn, axis) = if bracket { (0.0, Axis::Y) } else { (-chord.y.atan2(chord.x).to_degrees(), Axis::Both) };
     found.handles.push(adjust(peak, axis, turn, label, action));
@@ -657,6 +661,8 @@ fn width_of(v: f32, sizes: &Sizes) -> (f32, f32, f32) {
 const MIN_SIZE: f64 = 0.05;
 /// The hairpin opening in scale steps that P7 = 0 and -1 stand for.
 const DEFAULT_OPENING: f64 = 2.3;
+/// A slur's curve snaps onto the usual one within this much of the tolerance.
+const USUAL_CURVE_PULL: f64 = 0.4;
 
 impl Handle {
     /// The parameters after the cursor travelled `travel` from the grab,
@@ -706,9 +712,13 @@ impl Handle {
                 let angle = if angle.round() == -180.0 { 180.0 } else { angle.round() };
                 Adjusted { values: vec![(*param, angle as f32)], readout: format!("Rotation {}°", num(angle)) }
             }
-            Action::Curve { along, length, step, centre } => {
+            Action::Curve { along, length, step, centre, usual } => {
                 let across = At::new(-along.y, along.x);
-                let p7 = rounded(f64::from(start.get(7)) + dot(d, across) / step, 0.1);
+                let height = f64::from(start.get(7)) + dot(d, across) / step;
+                // The curve CR gives a slur of this length is easy to hit, on either side.
+                let usual = usual.copysign(height);
+                let near = (height - usual).abs() * step <= USUAL_CURVE_PULL * travel.tolerance;
+                let p7 = if near { usual as f32 } else { rounded(height, 0.1) };
                 let mut values = vec![(7, p7)];
                 let mut peak = (centre + dot(d, *along) / length).clamp(0.1, 0.9);
                 if travel.constrain || ((peak - 0.5) * length).abs() <= travel.tolerance {
@@ -719,7 +729,8 @@ impl Handle {
                     values.push((10, stored));
                 }
                 let shape = if p7 < 0.0 { "steps, curving down" } else { "steps" };
-                let readout = format!("Curvature {} {shape} · peak at {} %", num(f64::from(p7)), num(peak * 100.0));
+                let usual = if near { ", as usual for its length" } else { "" };
+                let readout = format!("Curvature {} {shape}{usual} · peak at {} %", num(f64::from(p7)), num(peak * 100.0));
                 Adjusted { values, readout }
             }
             Action::Lift { param, step } => {
@@ -1168,6 +1179,22 @@ mod tests {
         assert!(values.iter().all(|(n, _)| *n != 10), "a small sideways slip keeps the peak centred: {values:?}");
         let values = drag(&file, 1, handle(&found, "Curve"), (30.0 * 150.0 * 0.2, 0.0));
         assert!((value(&values, 10) - 0.7).abs() < 0.011, "{values:?}");
+    }
+
+    #[test]
+    fn the_curve_snaps_onto_the_usual_one() {
+        // CR: 0.9 + 40 / 20 = 2.9, on the side the slur curves to.
+        let file = file_with(&[STAFF, &[5.0, 1.0, 10.0, 9.0, 9.0, 50.0, 5.0]]);
+        let found = handles(&file, 1);
+        let h = handle(&found, "Curve");
+        let start = Draft::of(&file.items[1]);
+        let pulled = |steps: f64, tolerance: f64| {
+            let from = At::new(0.0, 0.0);
+            let to = At::new(0.0, steps * STEP);
+            h.apply(&start, &Travel { from, to, constrain: false, tolerance }).values[0].1
+        };
+        assert_eq!((pulled(-2.0, 250.0), pulled(-2.0, 0.0), pulled(-1.0, 250.0)), (2.9, 3.0, 4.0));
+        assert_eq!(pulled(-7.8, 250.0), -2.9);
     }
 
     #[test]

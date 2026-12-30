@@ -10,7 +10,7 @@
 
 use score_render::staff::StaffTable;
 
-use crate::codes::{has_right_end, BARLINE, BEAM, LINE, NOTE, SLUR};
+use crate::codes::{has_right_end, BARLINE, BEAM, LINE, NOTE, REST, SLUR};
 use crate::num::{self, amod};
 use crate::params::Draft;
 
@@ -123,11 +123,18 @@ pub fn vertically_centred(slur: &Draft, targets: &[&Draft], staves: &StaffTable)
 /// the note nearest to it. `notes` are the staff's notes in file order, `step`
 /// is its step unit; nothing without a note.
 pub fn to_line_start(slur: &Draft, notes: &[&Draft], step: f32) -> Vec<(usize, f32)> {
-    let Some(first) = notes.iter().map(|n| n.get(3)).reduce(f32::min) else { return Vec::new() };
-    let gap = if slur.get(8) < -1.0 { (step * CNL_TIE_GAP).max(CNL_TIE_MIN) } else { step * CNL_GAP };
-    let mut pairs = vec![(3, first - gap)];
+    let Some(start) = line_start(slur, notes, step) else { return Vec::new() };
+    let mut pairs = vec![(3, start)];
     pairs.extend(last_nearest(notes, slur.get(6)).map(|x| (6, x)));
     pairs
+}
+
+/// Where CNL puts the slur's left end: a little before the first of `notes`;
+/// `None` without a note.
+fn line_start(slur: &Draft, notes: &[&Draft], step: f32) -> Option<f32> {
+    let first = notes.iter().map(|n| n.get(3)).reduce(f32::min)?;
+    let gap = if slur.get(8) < -1.0 { (step * CNL_TIE_GAP).max(CNL_TIE_MIN) } else { step * CNL_GAP };
+    Some(first - gap)
 }
 
 /// CNR: the slur's right end at the staff's last barline (or one spanning
@@ -135,20 +142,85 @@ pub fn to_line_start(slur: &Draft, notes: &[&Draft], step: f32) -> Vec<(usize, f
 /// `barlines` are those of all staves, `notes` the staff's notes in file order,
 /// `step` is the staff's step unit.
 pub fn to_line_end(slur: &Draft, barlines: &[&Draft], notes: &[&Draft], step: f32) -> Vec<(usize, f32)> {
+    let Some(end) = line_end(slur, barlines, step) else { return Vec::new() };
+    let mut pairs = vec![(6, end)];
+    pairs.extend(last_nearest(notes, slur.get(3)).map(|x| (3, x)));
+    pairs
+}
+
+/// Where CNR puts the slur's right end: at the last of `barlines` on its
+/// staff or spanning it; `None` without one.
+fn line_end(slur: &Draft, barlines: &[&Draft], step: f32) -> Option<f32> {
     let staff = slur.get(2).trunc();
     let reaching = |bar: &&&Draft| {
         let s = bar.get(2).trunc();
         staff == s || (bar.len() > 3 && s <= staff && staff <= s + bar.get(4) - 1.0)
     };
-    let Some(last) = barlines.iter().filter(reaching).map(|b| b.get(3)).reduce(f32::max) else { return Vec::new() };
-    let at = if slur.get(8) == -1.0 {
+    let last = barlines.iter().filter(reaching).map(|b| b.get(3)).reduce(f32::max)?;
+    Some(if slur.get(8) == -1.0 {
         ((f64::from(last) - f64::from(CNR_GAP)) - f64::from(step) * f64::from(CNR_STEP_GAP)) as f32
     } else {
         last
-    };
-    let mut pairs = vec![(6, at)];
-    pairs.extend(last_nearest(notes, slur.get(3)).map(|x| (3, x)));
-    pairs
+    })
+}
+
+/// One of the two ends of a slur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The left end, P3 and P4.
+    Start,
+    /// The right end, P6 and P5.
+    End,
+}
+
+/// A place an end of a slur belongs at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlurEnd {
+    pub side: Side,
+    /// The note or rest it is at, as an index of the items; `None` for the
+    /// start or end of the line.
+    pub item: Option<usize>,
+    /// P3 of a start, P6 of an end.
+    pub at: f32,
+    /// P4 or P5; `None` where the end may have any level.
+    pub level: Option<f32>,
+}
+
+/// Every place an end of `slur` belongs at among `items`, the items of the
+/// page: at the notes of its staff just clear of their heads and stems, as CV
+/// puts it (a tie at each note, a slur once for notes that sound together);
+/// at rests; before the first note as CNL, and at the last barline as CNR
+/// puts it. None for endings, which belong to barlines.
+pub fn slur_ends(slur: &Draft, items: &[Draft], staves: &StaffTable) -> Vec<SlurEnd> {
+    if slur.code() != SLUR || ending(slur).is_some() {
+        return Vec::new();
+    }
+    let (staff, below) = (slur.get(2) as i32, slur.get(7) < 0.0);
+    let on_staff: Vec<(usize, &Draft)> =
+        items.iter().enumerate().filter(|(_, d)| matches!(d.code(), NOTE | REST) && d.get(2) as i32 == staff).collect();
+    let notes: Vec<(usize, &Draft)> = on_staff.iter().copied().filter(|(_, d)| d.code() == NOTE).collect();
+    let chord = |x: f32| notes.iter().filter(move |(_, d)| d.get(3) == x);
+    let tie = matches!(slur.get(8), -2.0 | -3.0);
+    let places = on_staff.iter().filter_map(|&(i, d)| {
+        let x = d.get(3);
+        if d.code() == REST {
+            return Some((i, x, None));
+        }
+        if tie {
+            return Some((i, x, Some(tie_level(amod(d.get(4), 100.0).trunc() as i32, slur.get(7)))));
+        }
+        // The first of the notes at a place stands for them all.
+        let first = chord(x).next().is_some_and(|&(j, _)| j == i);
+        first.then(|| (i, x, clear_of(chord(x).map(|&(_, note)| note), below)))
+    });
+    let step = staves.get(staff).step as f32;
+    let barlines: Vec<&Draft> = items.iter().filter(|d| d.code() == BARLINE).collect();
+    let heads: Vec<&Draft> = notes.iter().map(|&(_, d)| d).collect();
+    let of_line = [(Side::Start, line_start(slur, &heads, step)), (Side::End, line_end(slur, &barlines, step))];
+    places
+        .flat_map(|(i, at, level)| [Side::Start, Side::End].map(|side| SlurEnd { side, item: Some(i), at, level }))
+        .chain(of_line.into_iter().filter_map(|(side, at)| Some(SlurEnd { side, item: None, at: at?, level: None })))
+        .collect()
 }
 
 /// The P3 of the note nearest `x` (the last of equal distances); `None` without
@@ -213,6 +285,13 @@ fn clearing_level(note: &Draft, below: bool) -> f32 {
     };
     let off = if note.get(4).abs() >= 100.0 { off * 0.6 } else { off };
     off + v
+}
+
+/// The level clear of all of `notes`, which stand at one place: above the
+/// highest or below the lowest, stems included; `None` without notes.
+fn clear_of<'a>(notes: impl Iterator<Item = &'a Draft>, below: bool) -> Option<f32> {
+    let level = notes.map(|note| clearing_level(note, below)).reduce(|a, b| if below { a.min(b) } else { a.max(b) })?;
+    Some(off_line(level, below))
 }
 
 /// The ends found, as indices of targets.
@@ -301,13 +380,11 @@ impl<'a> Search<'a> {
             }
             let x = note.get(3);
             let chord = self.targets.iter().enumerate().filter(|&(j, other)| {
-                j != end && other.code() == NOTE && other.get(3) == x && other.get(2).trunc() == staff
+                j == end || (other.code() == NOTE && other.get(3) == x && other.get(2).trunc() == staff)
             });
-            let level = chord.fold(clearing_level(note, below), |level, (_, other)| {
-                let v = clearing_level(other, below);
-                if below { level.min(v) } else { level.max(v) }
-            });
-            self.put((param, off_line(level, below)));
+            if let Some(level) = clear_of(chord.map(|(_, other)| *other), below) {
+                self.put((param, level));
+            }
         }
     }
 
@@ -471,6 +548,32 @@ mod tests {
         assert_eq!((clearing_level(&up, true), clearing_level(&down, false)), (4.0, 8.0));
         assert_eq!((clearing_level(&up, false), clearing_level(&down, true)), (STEM_CLEARANCE + 6.0, 6.0 - STEM_CLEARANCE));
         assert_eq!(clearing_level(&note(100.0, 106.0, 10.0), false), STEM_CLEARANCE * 0.6 + 6.0);
+    }
+
+    #[test]
+    fn slur_ends_are_where_the_words_put_them() {
+        let staves = StaffTable::default();
+        let rest = Draft::new(&[2.0, 1.0, 60.0, 0.0, 0.0, 0.0, 1.0]);
+        let elsewhere = Draft::new(&[1.0, 2.0, 50.0, 6.0, 10.0, 0.0, 1.0]);
+        let bar = Draft::new(&[14.0, 1.0, 100.0]);
+        // A chord at 20 with its stem down, a note at 80 with its stem up.
+        let items = [note(20.0, 6.0, 20.0), note(20.0, 9.0, 20.0), elsewhere, rest, note(80.0, 4.0, 10.0), bar];
+        let ends = |slur: &Draft, side: Side| -> Vec<(Option<usize>, f32, Option<f32>)> {
+            slur_ends(slur, &items, &staves).iter().filter(|e| e.side == side).map(|e| (e.item, e.at, e.level)).collect()
+        };
+        let above = slur(20.0, 80.0, 0.0);
+        let at_notes = [(Some(0), 20.0, Some(12.0)), (Some(3), 60.0, None), (Some(4), 80.0, Some(STEM_CLEARANCE + 4.0))];
+        assert_eq!(ends(&above, Side::Start)[..3], at_notes);
+        assert_eq!(ends(&above, Side::End)[..3], at_notes);
+        assert_eq!(ends(&above, Side::End)[3], (None, 100.0, None));
+        assert!(ends(&above, Side::Start)[3].1 < 20.0);
+        // CV agrees.
+        let targets: Vec<&Draft> = [&items[0], &items[1], &items[3], &items[4]].to_vec();
+        let fitted = vertically_centred(&above, &targets, &staves).unwrap();
+        assert_eq!(fitted, [(3, 20.0), (6, 80.0), (4, 12.0), (5, STEM_CLEARANCE + 4.0)]);
+        // A tie at each note of the chord; an ending nowhere.
+        assert_eq!(ends(&slur(20.0, 80.0, -2.0), Side::Start)[..2], [(Some(0), 20.0, Some(6.0 - 0.45 + 0.9)), (Some(1), 20.0, Some(10.0))]);
+        assert!(slur_ends(&slur(20.0, 80.0, 1.0), &items, &staves).is_empty());
     }
 
     #[test]
