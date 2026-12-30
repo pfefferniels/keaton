@@ -9,6 +9,7 @@ use score_render::page::{self, page_offset};
 use score_render::Document;
 use wasm_bindgen::prelude::*;
 
+use crate::placing::staff_right;
 use crate::Score;
 
 /// Numbers per item in [`anchors`].
@@ -49,13 +50,12 @@ pub fn staves(file: &MusFile) -> Vec<f32> {
         .filter_map(|staff| {
             let item = doc.item(staff.source?)?;
             let offset = page_offset(staff.number);
-            let right = if item.p(6) == 0.0 { 200.0 } else { item.p(6) };
             let (first, count) = drawn_lines(item.p(7));
             let bottom_line = (staff.bottom - f64::from(staff.level0)) / staff.scale_step();
             Some([
                 staff.number as f32,
                 (page::x(item.p(3)) + f64::from(offset.x)) as f32,
-                (page::x(right) + f64::from(offset.x)) as f32,
+                (page::x(staff_right(item)) + f64::from(offset.x)) as f32,
                 (f64::from(staff.level0) + f64::from(offset.y)) as f32,
                 staff.scale_step() as f32,
                 (bottom_line + f64::from(2 * first)) as f32,
@@ -68,13 +68,20 @@ pub fn staves(file: &MusFile) -> Vec<f32> {
 
 #[wasm_bindgen]
 impl Score {
-    /// [`anchors`]: six numbers per item (`Float32Array`).
+    /// What items line up by, six numbers per item in file order: code (P1),
+    /// staff (P2), the page x and y of its reference point, its level in
+    /// scale steps above its staff's P4 = 0, and the page x its centre lines
+    /// up by (the middle of a note's head, else the reference point's).
     #[wasm_bindgen(js_name = guideAnchors)]
     pub fn guide_anchors(&self) -> Vec<f32> {
         anchors(self.0.file())
     }
 
-    /// [`staves`]: seven numbers per defined staff (`Float32Array`).
+    /// Where the staves lie, seven numbers per staff item in force, by staff
+    /// number: that number, the page x of its left and right ends, the page
+    /// y of its P4 = 0 level, its scale step in page units, the level of its
+    /// lowest drawn line in scale steps, and how many lines it has, two steps
+    /// apart.
     #[wasm_bindgen(js_name = staffGeometry)]
     pub fn staff_geometry(&self) -> Vec<f32> {
         staves(self.0.file())

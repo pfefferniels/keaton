@@ -33,14 +33,19 @@ fn ranges(sources: impl Iterator<Item = Option<ItemId>>, items: usize) -> Vec<Ra
     (0..items).map(|i| owners.partition_point(|&o| o < i)..owners.partition_point(|&o| o <= i)).collect()
 }
 
+/// Where each of the page's `items` items lies in `list`, by item index.
 fn stretches(list: &DisplayList, items: usize) -> Vec<Stretch> {
     let shapes = ranges(list.shapes.iter().map(|s| s.source), items);
     let texts = ranges(list.texts.iter().map(|t| t.source), items);
     shapes.into_iter().zip(texts).map(|(shapes, texts)| Stretch { shapes, texts }).collect()
 }
 
-/// Draws the items at `indices` of `file` again in `page`, a full rendering
-/// of an earlier state of `file` with the same items.
+/// Draws the items at `indices` of `file` again in `page`; indices past the
+/// last item count for nothing.
+///
+/// # Preconditions
+/// `page` is a rendering of an earlier state of `file` with the same items
+/// in the same order.
 pub fn rerender(page: &mut DisplayList, file: &MusFile, indices: &[usize]) {
     let doc = score_render::Document::new(file);
     let spans = stretches(page, file.items.len());

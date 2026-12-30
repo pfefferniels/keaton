@@ -9,8 +9,10 @@ use wasm_bindgen::prelude::*;
 
 use crate::Score;
 
+/// What goes to paper.
 const PRINT: Options = Options { medium: Medium::Print, staff_numbers: false };
 
+/// The page as printed and the paper around it.
 fn print_list(file: &MusFile) -> (DisplayList, Viewport) {
     let doc = Document::with_options(file, PRINT);
     (render(&doc), Viewport::paper(doc.page.paper))
@@ -24,9 +26,10 @@ pub fn page_svg(file: &MusFile) -> String {
 
 #[wasm_bindgen]
 impl Score {
-    /// The printed page as an SVG document the size of the paper, for
-    /// export and print. Its text names the app's bundled faces first
-    /// (`web/src/svg-fonts.ts` embeds them in exported files).
+    /// The page as it prints, without staff numbers, as an SVG document the
+    /// size of the paper, for export and print. Its text names the app's
+    /// bundled faces first (`web/src/svg-fonts.ts` embeds them in exported
+    /// files).
     #[wasm_bindgen(js_name = exportSvg)]
     pub fn export_svg(&self) -> String {
         page_svg(self.0.file())

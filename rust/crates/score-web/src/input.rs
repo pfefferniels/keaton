@@ -3,12 +3,10 @@
 use score_format::{Item, MusFile};
 use score_input::notes::Clef;
 use score_input::{run_with_motives, InputError, Motives, Neighbours, Options, Passes, StaffArgs};
+use score_render::codes;
 use wasm_bindgen::prelude::*;
 
 use crate::Score;
-
-pub(crate) const CLEF_CODE: i32 = 3;
-pub(crate) const STAFF_CODE: i32 = 8;
 
 /// A failed pass, with the error's range in UTF-16 code units of that pass's
 /// text, as browser text fields count.
@@ -16,18 +14,22 @@ pub(crate) const STAFF_CODE: i32 = 8;
 pub struct PassError {
     /// 1 = notes … 5 = slurs.
     pub pass: usize,
+    /// Where the range starts, up to the length of the text.
     pub start: usize,
+    /// Where it ends, at or after `start`.
     pub end: usize,
+    /// The pass, the column and what is wrong there.
     pub message: String,
 }
 
-pub(crate) fn utf16_offset(text: &str, byte: usize) -> usize {
-    let byte = byte.min(text.len());
-    let boundary = (0..=byte).rev().find(|&b| text.is_char_boundary(b)).unwrap_or(0);
-    text[..boundary].encode_utf16().count()
+/// The UTF-16 code units of `text` before byte `byte`, not counting a
+/// character that the byte lies in; past the end, all of them.
+fn utf16_offset(text: &str, byte: usize) -> usize {
+    text[..text.floor_char_boundary(byte)].encode_utf16().count()
 }
 
-pub(crate) fn pass_error(texts: &[&str; 5], err: &InputError) -> PassError {
+/// `err` with its range as offsets into the text of its pass, one of `texts`.
+fn pass_error(texts: &[&str; 5], err: &InputError) -> PassError {
     let text = texts[err.pass.number() - 1];
     PassError {
         pass: err.pass.number(),
@@ -37,22 +39,24 @@ pub(crate) fn pass_error(texts: &[&str; 5], err: &InputError) -> PassError {
     }
 }
 
-pub(crate) fn on_staff(item: &Item, code: i32, staff: u8) -> bool {
+/// Whether `item` has code `code` and belongs to staff `staff`.
+fn on_staff(item: &Item, code: i32, staff: u8) -> bool {
     item.code() == code && item.param(2) == f32::from(staff)
 }
 
 /// What the engine takes from the score for a line of input: the staff's
-/// size (P5, 0 = 1), its right end (P6) clipping the range, and the clef of
-/// the last clef item on the staff.
-pub(crate) fn options(file: &MusFile, line: &InputLine) -> Options {
-    let staff = file.items.iter().find(|item| on_staff(item, STAFF_CODE, line.staff));
+/// size (P5, 0 = 1), its right end (P6) clipping the range, the clef of the
+/// staff's last clef item in the file (treble without one), and what its
+/// neighbours have.
+fn options(file: &MusFile, line: &InputLine) -> Options {
+    let staff = file.items.iter().find(|item| on_staff(item, codes::STAFF, line.staff));
     let size = staff.map(|s| s.param(5)).filter(|&p5| p5 != 0.0).unwrap_or(1.0);
     let right_end = staff.map(|s| s.param(6)).filter(|&p6| p6 > 0.0);
     let clef = file
         .items
         .iter()
         .rev()
-        .find(|item| on_staff(item, CLEF_CODE, line.staff))
+        .find(|item| on_staff(item, codes::CLEF, line.staff))
         .map_or(Clef::Treble, |clef| Clef::from_code(clef.param(5) as i32));
     Options {
         staff: line.staff,
@@ -67,13 +71,14 @@ pub(crate) fn options(file: &MusFile, line: &InputLine) -> Options {
 
 /// The items one line of input adds to `file`: the staff item `IN n` creates
 /// when staff n has none yet, then the line itself. Motives defined in the
-/// line are added to `motives`.
+/// line are added to `motives`. The error is that of the first pass that
+/// cannot be read; `motives` may have changed then.
 pub fn line_items(file: &MusFile, line: &InputLine, motives: &mut Motives) -> Result<Vec<Item>, PassError> {
     let texts = line.texts();
     let [notes, rhythms, marks, beams, slurs] = texts;
     let passes = Passes { notes, rhythms, marks, beams, slurs };
     let items = run_with_motives(&passes, &options(file, line), motives).map_err(|err| pass_error(&texts, &err))?;
-    let has_staff = file.items.iter().any(|item| on_staff(item, STAFF_CODE, line.staff));
+    let has_staff = file.items.iter().any(|item| on_staff(item, codes::STAFF, line.staff));
     let staff = (!has_staff).then(|| StaffArgs::on(line.staff).staff_item());
     Ok(staff.into_iter().chain(items).collect())
 }
@@ -82,15 +87,17 @@ pub fn line_items(file: &MusFile, line: &InputLine, motives: &mut Motives) -> Re
 /// rhythms, marks, beams, slurs, each ending with `;`) and where it goes.
 #[wasm_bindgen]
 pub struct InputLine {
-    pub(crate) passes: [String; 5],
-    pub(crate) staff: u8,
-    pub(crate) begin: f32,
-    pub(crate) end: f32,
+    passes: [String; 5],
+    staff: u8,
+    begin: f32,
+    end: f32,
 }
 
 #[wasm_bindgen]
 impl InputLine {
-    /// `passes` must hold five strings.
+    /// A line for staff `staff` (1 to 255) between `begin` and `end` in P3
+    /// spaces. A pass without anything is `";"`. Throws unless `passes` has
+    /// five strings.
     #[wasm_bindgen(constructor)]
     pub fn new(passes: Vec<String>, staff: u8, begin: f32, end: f32) -> Result<InputLine, JsError> {
         let passes: [String; 5] = passes.try_into().map_err(|_| JsError::new("five input passes expected"))?;
@@ -99,25 +106,32 @@ impl InputLine {
 }
 
 impl InputLine {
+    /// The texts of the passes in their order.
     pub fn texts(&self) -> [&str; 5] {
         self.passes.each_ref().map(String::as_str)
     }
 }
 
-/// The outcome of [`Score::check_input`]: the number of items the line
-/// would add, or the failing pass with the error's UTF-16 range in its text.
+/// What `checkInput` finds: the number of items the line would add, or the
+/// failing pass with the error's range in its text.
 #[wasm_bindgen]
 pub struct InputCheck {
+    /// The items the line would add, its staff included when missing; 0
+    /// after an error.
     pub items: usize,
-    /// 1 = notes … 5 = slurs; 0 = no error.
+    /// The failing pass, 1 = notes … 5 = slurs; 0 = no error.
     pub pass: usize,
+    /// Where the error starts in that pass's text, in UTF-16 units.
     pub start: usize,
+    /// Where it ends, exclusive; may equal `start`, as at the text's end.
     pub end: usize,
+    /// The pass, the column and what is wrong there; empty without an error.
     #[wasm_bindgen(getter_with_clone)]
     pub message: String,
 }
 
 impl From<Result<usize, PassError>> for InputCheck {
+    /// The number of items a line would add, or its error, for JavaScript.
     fn from(result: Result<usize, PassError>) -> Self {
         match result {
             Ok(items) => InputCheck { items, pass: 0, start: 0, end: 0, message: String::new() },
@@ -128,15 +142,15 @@ impl From<Result<usize, PassError>> for InputCheck {
 
 #[wasm_bindgen]
 impl Score {
-    /// The highest staff number with a staff item; WinScore's Input box
-    /// proposes the staff above it.
+    /// The highest staff number with a staff item, or `undefined` without
+    /// one; WinScore's Input box proposes the staff above it.
     #[wasm_bindgen(js_name = highestStaff)]
     pub fn highest_staff(&self) -> Option<i32> {
         score_render::Document::new(self.0.file()).staves.highest()
     }
 
-    /// Checks one line of five-pass input against this score without
-    /// changing it; see [`InputCheck`].
+    /// Checks one line of five-pass input against this score, its motives
+    /// included, without changing it.
     #[wasm_bindgen(js_name = checkInput)]
     pub fn check_input(&self, line: &InputLine) -> InputCheck {
         let mut motives = self.0.motives().clone();
@@ -178,6 +192,15 @@ mod tests {
     }
 
     #[test]
+    fn a_line_takes_the_staffs_size_and_last_clef() {
+        let score = file(&[&[8.0, 1.0, 0.0, 0.0, 0.5], &[3.0, 1.0, 2.0, 0.0, 1.0], &[8.0, 2.0], &[3.0, 1.0, 90.0, 0.0, 0.0]]);
+        let options = options(&score, &line(";", ";"));
+        assert_eq!((options.staff, options.size, options.begin, options.end), (1, 0.5, 2.0, 200.0));
+        assert_eq!(options.clef, Clef::Treble);
+        assert_eq!(options.staff_end, Options::default().staff_end);
+    }
+
+    #[test]
     fn the_staff_end_clips_the_range() {
         let short = file(&[&[8.0, 1.0, 0.0, 0.0, 0.0, 100.0]]);
         let items = line_items(&short, &line("C4/D/E/F;", "4/4/4/4;"), &mut Motives::new()).unwrap();
@@ -199,6 +222,13 @@ mod tests {
         let err = line_items(&file(&[]), &line("C4/D;", "4/Y;"), &mut Motives::new()).unwrap_err();
         assert_eq!(err.pass, 2);
         assert_eq!((err.start, err.end), (2, 3));
-        assert_eq!(utf16_offset("é/x", 3), 2);
+        let check = InputCheck::from(Err(err.clone()));
+        assert_eq!((check.items, check.pass, check.start, check.end, check.message), (0, 2, 2, 3, err.message));
+    }
+
+    #[test]
+    fn offsets_count_utf16_units() {
+        assert_eq!(["é/x", "𝄞/x"].map(|text| utf16_offset(text, text.len() - 1)), [2, 3]);
+        assert_eq!([0, 1, 2, 99].map(|byte| utf16_offset("é/x", byte)), [0, 0, 1, 3]);
     }
 }

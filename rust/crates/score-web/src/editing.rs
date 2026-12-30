@@ -2,7 +2,7 @@
 //!
 //! Items are named by their index in file order on this side of the API.
 //! Every action returns an [`Outcome`]: the name of the undo step it made
-//! ("Move", "R 5"), empty when it changed nothing, and what the engine would
+//! ("Move", "R 5"), empty when it changed no item, and what the engine would
 //! have reported, if anything. Call [`Score::render`] to see the result.
 
 use std::collections::HashMap;
@@ -19,9 +19,6 @@ use crate::input::{line_items, InputLine};
 use crate::placing;
 use crate::Score;
 
-fn indices(items: &[ItemId]) -> Vec<u32> {
-    items.iter().map(|id| id.0).collect()
-}
 
 /// The values given for each key, both in the order they first come.
 fn grouped<K: Copy + Eq + Hash, V>(pairs: impl Iterator<Item = (K, V)>) -> Vec<(K, Vec<V>)> {
@@ -46,21 +43,37 @@ fn clip_file(items: Vec<Item>) -> Vec<u8> {
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Outcome {
-    /// The undo step's name; empty when nothing changed.
+    /// The name of the undo step it made; empty when no item changed (the
+    /// selection may have).
     pub label: String,
-    /// What the engine would have reported, such as a line-up it gave up on.
+    /// What the engine would have reported, such as a line-up it gave up on;
+    /// `undefined` when it had nothing to say.
     pub message: Option<String>,
 }
 
 impl Score {
+    /// The last action, which made `change`, as the shell learns of it.
     fn outcome(&self, change: &Change) -> Outcome {
         Outcome { label: self.0.label(change).unwrap_or_default(), message: change.message.clone() }
     }
 
+    /// An action's outcome, or its error as a JavaScript exception.
     pub(crate) fn finish(&self, result: Result<Change, EditError>) -> Result<Outcome, JsError> {
         Ok(self.outcome(&result?))
     }
 
+    /// The outcome of ending a drag that made `change`: an empty one when it
+    /// was given up (not `commit`) and the items went back.
+    pub(crate) fn ended(&self, change: &Change, commit: bool) -> Outcome {
+        if commit {
+            self.outcome(change)
+        } else {
+            Outcome::default()
+        }
+    }
+
+    /// Copies of the items of the `.mus` file `bytes` at `place`, as one undo
+    /// step; an error for bytes that are none.
     fn paste(&mut self, bytes: &[u8], place: Placement) -> Result<Outcome, JsError> {
         let items = MusFile::parse(bytes)?.items;
         let result = self.0.editor_mut().paste(&items, place);
@@ -70,7 +83,8 @@ impl Score {
 
 #[wasm_bindgen]
 impl Score {
-    /// Selects items by index, the primary one last.
+    /// Selects the items at the indices `items`, the primary one last. An
+    /// index given twice counts once, one without an item not at all.
     pub fn select(&mut self, items: Vec<u32>) {
         let items: Vec<ItemId> = items.into_iter().map(ItemId).collect();
         self.0.select(&items);
@@ -78,10 +92,11 @@ impl Score {
 
     /// The selected item indices, in selection order.
     pub fn selection(&self) -> Vec<u32> {
-        indices(&self.0.selection())
+        self.0.selection().iter().map(|id| id.0).collect()
     }
 
-    /// Sets parameter `n` (1-based) of item `index`, selected or not.
+    /// Sets parameter `n` (1 to 45) of item `index`, selected or not. Throws
+    /// when there is no such item or parameter.
     #[wasm_bindgen(js_name = setParam)]
     pub fn set_param(&mut self, index: u32, n: usize, value: f32) -> Result<Outcome, JsError> {
         let id = self.0.id(ItemId(index))?;
@@ -89,7 +104,9 @@ impl Score {
         self.finish(result)
     }
 
-    /// Sets parameters `numbers` (1-based) of item `index` to `values`, as one undo step "Set `what`".
+    /// Sets parameters `numbers` (each 1 to 45) of item `index` to `values`,
+    /// as one undo step "Set `what`". Throws when there is no such item or
+    /// parameter, or not one value for each number.
     #[wasm_bindgen(js_name = setParams)]
     pub fn set_params(&mut self, index: u32, numbers: Vec<u32>, values: Vec<f32>, what: &str) -> Result<Outcome, JsError> {
         if numbers.len() != values.len() {
@@ -102,8 +119,11 @@ impl Score {
     }
 
     /// Sets parameters of several items as one undo step: change `i` sets
-    /// parameter `numbers[i]` (1-based) of item `indices[i]` to `values[i]`.
-    /// The step is called "Set `what`", with the number of items when several.
+    /// parameter `numbers[i]` (1 to 45) of item `indices[i]` to `values[i]`,
+    /// a later one for the same parameter prevailing. The step is called
+    /// "Set `what`", with the number of items when several ("Set Value of 12
+    /// items"). Throws when there is no such item or parameter, or the three
+    /// arrays differ in length.
     #[wasm_bindgen(js_name = setParamsOf)]
     pub fn set_params_of(
         &mut self,
@@ -122,34 +142,42 @@ impl Score {
         self.finish(result)
     }
 
-    /// Moves the selection by `dp3` P3 spaces and `dp4` scale steps.
+    /// Moves the selection by `dp3` P3 spaces to the right and `dp4` scale
+    /// steps up, the right ends of lines, slurs, beams and trills along.
     #[wasm_bindgen(js_name = moveSelection)]
     pub fn move_selection(&mut self, dp3: f32, dp4: f32) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().move_selection(dp3, dp4);
         self.finish(result)
     }
 
-    /// Moves the selection `delta` staves up (WinScore's `[` and `]`).
+    /// Moves the selection `delta` staves up, down when negative (WinScore's
+    /// `[` and `]`).
     #[wasm_bindgen(js_name = moveStaff)]
     pub fn move_staff(&mut self, delta: i32) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().move_staff(delta);
         self.finish(result)
     }
 
+    /// Deletes the selected items; nothing is selected afterwards.
     #[wasm_bindgen(js_name = deleteSelection)]
     pub fn delete_selection(&mut self) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().delete_selection();
         self.finish(result)
     }
 
-    /// A SCORE command line as typed in WinScore, e.g. `R 5`, `600 5`, `DE`, `TREB`.
+    /// Runs a SCORE command line as typed in WinScore, e.g. `R 5`, `600 5`,
+    /// `DE`, `TREB`: on the selection, without one on the page, or as the
+    /// answer to the question `prompt` tells. Throws for a word that is not
+    /// known or does not apply there, and for a number it needs and lacks.
     pub fn execute(&mut self, line: &str) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().execute(line);
         self.finish(result)
     }
 
-    /// Appends one line of five-pass input (and its staff, when missing) as
-    /// one undo step; the new items become the selection.
+    /// Appends the items of one line of five-pass input (and its staff, when
+    /// missing) as one undo step; they become the selection. Motives the line
+    /// defines are kept for later lines. Throws when a pass cannot be read;
+    /// `checkInput` says which and where.
     #[wasm_bindgen(js_name = insertInput)]
     pub fn insert_input(&mut self, line: &InputLine) -> Result<Outcome, JsError> {
         let mut motives = self.0.motives().clone();
@@ -161,8 +189,9 @@ impl Score {
         self.finish(result)
     }
 
-    /// The selected items in file order as a `.mus` file of their own, for
-    /// the clipboard (empty without a selection); PST pastes them as well.
+    /// The selected items in file order as the bytes of a `.mus` file of
+    /// their own, for the clipboard; empty without a selection. The command
+    /// PST pastes them as well.
     #[wasm_bindgen(js_name = copySelection)]
     pub fn copy_selection(&mut self) -> Vec<u8> {
         let items = self.0.editor_mut().copy_selection();
@@ -174,68 +203,80 @@ impl Score {
     }
 
     /// Deletes the selection as one undo step, keeping it for PST; take it
-    /// for the clipboard with [`Score::copy_selection`] first.
+    /// for the clipboard with `copySelection` first.
     #[wasm_bindgen(js_name = cutSelection)]
     pub fn cut_selection(&mut self) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().cut_selection();
         self.finish(result)
     }
 
-    /// Copies of the items in `bytes` (from [`Score::copy_selection`], of
-    /// this score or another) where they were copied from, as one undo step,
-    /// selected; where they would lie exactly on the same items, they move
-    /// ten P3 spaces to the right, as often as needed.
+    /// Pastes the items in `bytes` (from `copySelection`, of this score or
+    /// another) where they were copied from, as one undo step; the copies
+    /// become the selection. Where they would lie exactly on the same items,
+    /// they move ten P3 spaces to the right, as often as needed. Throws when
+    /// `bytes` is no `.mus` file.
+    ///
+    /// The time grows with the product of the items pasted and those there.
     #[wasm_bindgen(js_name = pasteInPlace)]
     pub fn paste_in_place(&mut self, bytes: &[u8]) -> Result<Outcome, JsError> {
         self.paste(bytes, Placement::InPlace)
     }
 
-    /// The same with their lowest staff on `staff` and their leftmost P3 at `p3`.
+    /// As `pasteInPlace`, with the lowest staff of the items on `staff` and
+    /// their leftmost P3 at `p3`.
     #[wasm_bindgen(js_name = pasteAt)]
     pub fn paste_at(&mut self, bytes: &[u8], staff: f32, p3: f32) -> Result<Outcome, JsError> {
         self.paste(bytes, Placement::At { staff, p3 })
     }
 
-    /// Copies of the selection ten P3 spaces to the right (further past
-    /// earlier copies), selected, without touching the clipboard.
+    /// Puts copies of the selection ten P3 spaces to the right, or further,
+    /// past earlier copies, as one undo step; they become the selection. What
+    /// PST pastes stays as it was.
     #[wasm_bindgen(js_name = duplicateSelection)]
     pub fn duplicate_selection(&mut self) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().duplicate_selection();
         self.finish(result)
     }
 
-    /// Starts dragging the selection, taken hold of at page point (`x`, `y`).
+    /// Starts dragging the selection, taken hold of at page point (`x`,
+    /// `y`); `dragToPoint` moves it and `dragEnd` ends the drag, which must
+    /// come before the next one begins. After the commands LFT and RGT only
+    /// that end of lines, slurs, beams and trills moves.
     #[wasm_bindgen(js_name = dragBeginAt)]
     pub fn drag_begin_at(&mut self, x: f64, y: f64) {
         self.0.editor_mut().drag_begin_at(x, y);
     }
 
     /// Moves the dragged selection with the cursor at page point (`x`, `y`),
-    /// keeping the grab offset, without an undo step. `constrain` is
-    /// WinScore's Shift rule: the move locks to the first dominant axis.
+    /// keeping the grab offset, without an undo step; nothing without a drag.
+    /// `constrain` is WinScore's Shift rule: the first call only notes where
+    /// the cursor is, the move locks to the axis it goes along most by the
+    /// second, and it follows in steps of at least 50 units. Notes, rests,
+    /// clefs, key signatures and meters keep to whole scale steps, staves and
+    /// barlines to their height.
     #[wasm_bindgen(js_name = dragToPoint)]
     pub fn drag_to_point(&mut self, x: f64, y: f64, constrain: bool) {
         self.0.editor_mut().drag_to_point(x, y, constrain);
     }
 
-    /// Ends a drag; `commit` keeps the new positions as one undo step.
+    /// Ends a drag: `commit` keeps the new positions as one undo step "Drag",
+    /// otherwise the items go back and the outcome is empty.
     #[wasm_bindgen(js_name = dragEnd)]
     pub fn drag_end(&mut self, commit: bool) -> Outcome {
         let change = self.0.editor_mut().drag_end(commit);
-        if commit {
-            self.outcome(&change)
-        } else {
-            Outcome::default()
-        }
+        self.ended(&change, commit)
     }
 
-    /// The question a group command (M, CO, DG, A, CPX …) is waiting to
-    /// have answered on the command bar, if any.
+    /// The question of a group command (M, CO, DG, A, CPX …) that waits for
+    /// an answer by `execute` or `drawBox`, or `undefined` when none does.
     pub fn prompt(&self) -> Option<String> {
         self.0.editor().prompt().map(str::to_owned)
     }
 
-    /// Replaces the characters of text item `index` (WinScore's Edit Text).
+    /// Replaces the characters of text item `index` (WinScore's Edit Text);
+    /// a `text` that does not begin with a font code (`_02`) keeps the
+    /// item's. A character SCORE has no spelling for becomes `?`. Throws when
+    /// item `index` is no text.
     #[wasm_bindgen(js_name = setText)]
     pub fn set_text(&mut self, index: u32, text: &str) -> Result<Outcome, JsError> {
         let id = self.0.id(ItemId(index))?;
@@ -243,23 +284,28 @@ impl Score {
         self.finish(result)
     }
 
-    /// New text items as quick entry `"text" p2 p3 …` makes them; `params`
-    /// are P2, P3, … (0 keeps the default), `/` divides the text into items.
+    /// Adds text items as quick entry `"text" p2 p3 …` makes them, as one
+    /// undo step; the last is selected. `params` are P2 to P11, of which 0
+    /// and those left out keep the default; a P3 of 1000 more centres the
+    /// text there. `/` divides the text into items.
     #[wasm_bindgen(js_name = insertText)]
     pub fn insert_text(&mut self, text: &str, params: Vec<f32>) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().insert_text(text, &params);
         self.finish(result)
     }
 
-    /// A code-9 item showing library symbol `number` on `staff` at P3, P4, selected.
+    /// Adds a code-9 item showing library symbol `number` on `staff` at P3
+    /// `p3` and P4 `p4`, as one undo step, and selects it. Symbols of the
+    /// music font (0 to 49) get the size they have in music, P6 = 0.25.
     #[wasm_bindgen(js_name = insertSymbol)]
     pub fn insert_symbol(&mut self, number: i32, staff: f32, p3: f32, p4: f32) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().insert_symbol(number, staff, p3, p4);
         self.finish(result)
     }
 
-    /// One new item with parameters P1, P2, … (`params`, at least P1 to
-    /// P4), placed by an insertion tool, selected; `label` names the undo step.
+    /// Adds one item with the parameters `params`, P1 first, as one undo step
+    /// `label`, and selects it. Throws without at least P1 to P4 and a code
+    /// from 1 up.
     #[wasm_bindgen(js_name = insertItem)]
     pub fn insert_item(&mut self, params: Vec<f32>, label: &str) -> Result<Outcome, JsError> {
         if params.len() < 4 || params[0] < 1.0 {
@@ -270,17 +316,19 @@ impl Score {
     }
 
     /// Number and P4 of a new staff whose middle line lies nearest page
-    /// point (`x`, `y`): the number above the highest on that side of the
-    /// page, moved from its default place by P4 scale steps (`Float32Array`
-    /// of two).
+    /// point (`x`, `y`). The number is that of the nearest place on SCORE's
+    /// default grid where it is free and keeps the numbers rising up the
+    /// page, else the one above the highest on that side of the page (below
+    /// the lowest for a staff under them all).
     #[wasm_bindgen(js_name = newStaffAt)]
     pub fn new_staff_at(&self, x: f64, y: f64) -> Vec<f32> {
         let (number, p4) = placing::new_staff_at(self.0.file(), x, y);
         vec![number as f32, p4]
     }
 
-    /// Staff, P3 and P4 of page point (`x`, `y`) on the nearest staff, for
-    /// placing new items (`Float32Array` of three, or `undefined` without staves).
+    /// Staff, P3 (to 0.01) and P4 (in whole steps) of page point (`x`, `y`)
+    /// on the nearest staff, for placing new items; `undefined` without a
+    /// staff on that side of the page.
     #[wasm_bindgen(js_name = placeAt)]
     pub fn place_at(&self, x: f64, y: f64) -> Option<Vec<f32>> {
         placing::place_at(self.0.file(), x, y).map(|place| vec![place.staff as f32, place.p3, place.p4])
@@ -289,15 +337,18 @@ impl Score {
     /// A box drawn on the page (corners in page coordinates), read as
     /// WinScore reads a mouse-drawn area: it answers a group command waiting
     /// for its area or destination, and otherwise selects the items inside.
+    /// A box less than 200 units wide takes the whole width of its staves.
+    /// Throws when the command cannot use the answer.
     #[wasm_bindgen(js_name = drawBox)]
     pub fn draw_box(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> Result<Outcome, JsError> {
         let result = self.0.editor_mut().draw_box(x0, y0, x1, y1);
         self.finish(result)
     }
 
-    /// The item a click at page point (`x`, `y`) means: the one whose drawn
-    /// outline lies within `tolerance` units, else the one whose reference
-    /// point WinScore would pick within `radius` units.
+    /// The index of the item a click at page point (`x`, `y`) means: the one
+    /// drawn nearest within `tolerance` units in the last rendering, else the
+    /// one whose reference point WinScore would pick within `radius` units,
+    /// else `undefined`.
     #[wasm_bindgen(js_name = itemAt)]
     pub fn item_at(&self, x: f64, y: f64, tolerance: f64, radius: f64) -> Option<u32> {
         let outline = self.0.hit(At::new(x, y), tolerance);
@@ -308,66 +359,78 @@ impl Score {
         outline.or_else(nearest).map(|id| id.0)
     }
 
-    /// Reverts the last step; returns its name, or `None` if there is none.
+    /// Reverts the last step, selecting what was selected before it; returns
+    /// its name, or `undefined` if there is none.
     pub fn undo(&mut self) -> Option<String> {
         self.0.editor_mut().undo()?;
         self.redo_label()
     }
 
+    /// Does the step undone last again, selecting what was selected after it;
+    /// returns its name, or `undefined` if there is none. A new step clears
+    /// what can be redone.
     pub fn redo(&mut self) -> Option<String> {
         self.0.editor_mut().redo()?;
         self.undo_label()
     }
 
-    /// A point in the history: the actions after it can be rolled back or
-    /// combined into one undo step (a command made of several actions).
+    /// The present point in the history: the actions after it can be taken
+    /// back with `rollback` or made one undo step with `combine`, for a
+    /// command made of several actions. Undoing past it makes it meaningless.
     pub fn mark(&self) -> u32 {
         self.0.editor().mark() as u32
     }
 
-    /// Reverts the actions after `mark`; they cannot be redone.
+    /// Reverts the actions after `mark` and forgets them: they cannot be redone.
     pub fn rollback(&mut self, mark: u32) {
         self.0.editor_mut().rollback(mark as usize);
     }
 
-    /// Makes the actions after `mark` one undo step called `label`; false when there are none.
+    /// Makes the actions after `mark` one undo step called `label`; false
+    /// when there are none.
     pub fn combine(&mut self, mark: u32, label: &str) -> bool {
         self.0.editor_mut().combine(mark as usize, label)
     }
 
-    /// Every item's identity in file order: it stays with the item when
-    /// items before it come or go, the file is sorted, or edits are undone.
+    /// A number for every item, in file order, that no other item of this
+    /// score has: it stays with the item when items before it come or go, the
+    /// file is sorted, or edits are undone. Files do not store it.
     pub fn keys(&self) -> Vec<f64> {
         let editor = self.0.editor();
         (0..self.0.items().len()).filter_map(|i| editor.id_at(i)).map(|id| id.0 as f64).collect()
     }
 
+    /// The name of the step `undo` would revert, or `undefined`.
     #[wasm_bindgen(js_name = undoLabel)]
     pub fn undo_label(&self) -> Option<String> {
         self.0.editor().undo_label().map(str::to_owned)
     }
 
+    /// The name of the step `redo` would do again, or `undefined`.
     #[wasm_bindgen(js_name = redoLabel)]
     pub fn redo_label(&self) -> Option<String> {
         self.0.editor().redo_label().map(str::to_owned)
     }
 }
 
-/// Whether `score-edit` handles a command line yet.
+/// Whether `execute` knows the command of `line` with something selected or
+/// without; its numbers are not checked.
 #[wasm_bindgen(js_name = commandSupported)]
 pub fn command_supported(line: &str) -> bool {
     score_edit::command::is_supported(line)
 }
 
 /// Whether `line` is a group or layout command (FLN, M, LJ …): it runs with
-/// nothing selected and asks for an area or staves.
+/// nothing selected and asks for an area or staves. Words that also act on
+/// selected items (FLI, D) are not.
 #[wasm_bindgen(js_name = groupCommand)]
 pub fn group_command(line: &str) -> bool {
     score_edit::command::is_group(line)
 }
 
-/// WinScore's edit words for selected items as JSON, `[[word, [codes…], meaning], …]`,
-/// e.g. `["NST", [1], "No stem (P5)"]`.
+/// WinScore's edit words for selected items as JSON, `[[word, [codes…],
+/// meaning], …]`, e.g. `["NST", [1], "No stem (P5)"]`; a word with several
+/// meanings comes once for each.
 #[wasm_bindgen(js_name = editWords)]
 pub fn edit_words() -> String {
     let rows: Vec<(&str, &[i32], &str)> = score_edit::command::item::entries().map(|e| (e.word, e.codes, e.meaning)).collect();
@@ -376,15 +439,17 @@ pub fn edit_words() -> String {
 
 /// P1, P2 (0, the staff is the caller's), P3, … that SCORE gives a new item
 /// of creation word `word` (NOTE, REST, TREB, SLUR, TIE, BEAM, CRH, OVA,
-/// KSIG+2, METER34, FER, BOX, …, any case); `undefined` for other words.
+/// KSIG+2, METER34, FER, BOX, …, any case), up to the last it sets;
+/// `undefined` for other words.
 #[wasm_bindgen(js_name = creationParams)]
 pub fn creation_params(word: &str) -> Option<Vec<f32>> {
     let draft = score_edit::command::create::template(&word.to_ascii_uppercase())?.place(0.0, &[]);
     Some((1..=draft.len()).map(|n| draft.get(n)).collect())
 }
 
-/// SCORE's creation words that stand alone, each with the parameters it
-/// gives a new item (P2 = 0), as JSON: `[["NOTE", [1, 0, 100, 1, 10, 0, 1]], …]`.
+/// SCORE's creation words that stand alone (without the numbered ones such as
+/// METER34), each with its `creationParams`, as JSON:
+/// `[["NOTE", [1, 0, 100, 1, 10, 0, 1]], …]`.
 #[wasm_bindgen(js_name = creationWords)]
 pub fn creation_words() -> String {
     let rows: Vec<(String, Vec<f32>)> = score_edit::command::create::words()
@@ -480,6 +545,17 @@ mod tests {
     }
 
     #[test]
+    fn values_for_several_items_are_one_step() {
+        let mut score = mozart();
+        let set = score.set_params_of(vec![12, 10, 12], vec![3, 3, 4], vec![50.0, 40.0, 5.0], "Place").unwrap_or_else(|_| panic!("set"));
+        assert_eq!(set.label, "Set Place of 2 items");
+        let place = |i: u32| score.item(i).map(|item| item.params()[2..4].to_vec()).unwrap();
+        assert_eq!((place(12), place(10)[0]), (vec![50.0, 5.0], 40.0));
+        assert_eq!(score.undo().as_deref(), Some("Set Place of 2 items"));
+        assert_eq!(score.undo_label(), None);
+    }
+
+    #[test]
     fn groups_keep_the_order_of_keys_and_values() {
         assert_eq!(grouped([(7, 'a'), (2, 'b'), (7, 'c')].into_iter()), [(7, vec!['a', 'c']), (2, vec!['b'])]);
     }
@@ -514,5 +590,9 @@ mod tests {
         assert!((score.0.item(ItemId(12)).unwrap().param(3) - (p3 + 2.0)).abs() < 0.01);
         assert_eq!(score.undo().as_deref(), Some("Drag"));
         assert_eq!(score.0.item(ItemId(12)).unwrap().param(3), p3);
+        score.drag_begin_at(5000.0, 5000.0);
+        score.drag_to_point(5300.0, 5000.0, false);
+        assert_eq!(score.drag_end(false), Outcome::default());
+        assert_eq!((score.0.item(ItemId(12)).unwrap().param(3), score.undo_label()), (p3, None));
     }
 }

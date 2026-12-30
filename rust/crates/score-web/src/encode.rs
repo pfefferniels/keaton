@@ -28,12 +28,15 @@ pub const FLAG_FILL: u32 = 1;
 /// A display list in the form the module describes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Encoded {
+    /// One record per shape.
     pub shapes: Vec<u32>,
+    /// x, y of the points the records count.
     pub coords: Vec<i32>,
+    /// The text runs as JSON.
     pub texts: String,
 }
 
-/// A text run as JavaScript reads it.
+/// A text run as JavaScript reads it, in the units of [`TextRun`].
 #[derive(Serialize)]
 struct RunRow<'a> {
     font: &'a str,
@@ -50,7 +53,7 @@ struct RunRow<'a> {
     source: Option<u32>,
 }
 
-/// One string of a run, from the origin (`x`, `y`).
+/// One string of a run, from the point (`x`, `y`) on its baseline.
 #[derive(Serialize)]
 struct StringRow<'a> {
     text: &'a str,

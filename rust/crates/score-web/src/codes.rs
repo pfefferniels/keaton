@@ -1,6 +1,7 @@
 //! Names of the item codes (P1), from the headings of Smith's WinScore help
 //! pages `code1` … `code18`.
 
+/// What items with P1 = `code` are, or `None` for a code SCORE does not have.
 pub fn code_name(code: i32) -> Option<&'static str> {
     Some(match code {
         1 => "Note",

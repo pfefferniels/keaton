@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 use crate::editing::Outcome;
 use crate::{EncodedList, Score, TEXT_CODE};
 
-/// A text as it would be drawn.
+/// A text as it would be drawn, from `typedText`.
 #[wasm_bindgen]
 pub struct TypedText {
     list: DisplayList,
@@ -22,26 +22,28 @@ pub struct TypedText {
 
 #[wasm_bindgen]
 impl TypedText {
-    /// What is drawn for it.
+    /// What is drawn for it; its source is the index of the item it is or
+    /// would become.
     pub fn list(&self) -> EncodedList {
         EncodedList::from(&self.list)
     }
 
     /// Where the text cursor stands before each UTF-16 unit of the text and
-    /// after the last: x, y pairs on the baseline (`Int32Array`), in page
-    /// coordinates like the strings of a text run.
+    /// after the last: x, y pairs on the baseline, in page coordinates like
+    /// the strings of a text run. The two units of a character outside the
+    /// basic plane share a place.
     #[wasm_bindgen(getter)]
     pub fn carets(&self) -> Vec<i32> {
         self.carets.at.iter().flat_map(|p| [p.x, p.y]).collect()
     }
 
-    /// The character height, as a text run's.
+    /// The character height in page units, as a text run's.
     #[wasm_bindgen(getter)]
     pub fn height(&self) -> f32 {
         self.carets.height
     }
 
-    /// The angle, as a text run's.
+    /// The angle in tenths of a degree clockwise, as a text run's.
     #[wasm_bindgen(getter)]
     pub fn escapement(&self) -> i32 {
         self.carets.escapement
@@ -52,6 +54,8 @@ impl TypedText {
 impl Score {
     /// Text item `index` with the characters `text`, or without an index a
     /// new text at `place` (staff, P3, P4), drawn without changing the score.
+    /// `undefined` when item `index` is no text. Without an index `place`
+    /// should have all three; with one it is not used.
     #[wasm_bindgen(js_name = typedText)]
     pub fn typed_text(&self, index: Option<u32>, place: Vec<f32>, text: &str) -> Option<TypedText> {
         let (characters, offsets) = encode_with_offsets(text);
@@ -76,8 +80,9 @@ impl Score {
     }
 
     /// Where every text item's line lies, seven numbers each: its index, x and
-    /// y of its start and of its end (as [`TypedText::carets`]), the character
-    /// height and the angle.
+    /// y of its start and of its end (as `TypedText.carets`), the character
+    /// height and the angle in tenths of a degree clockwise. The time grows
+    /// with the number of texts times that of items.
     #[wasm_bindgen(js_name = textLines)]
     pub fn text_lines(&self) -> Vec<f32> {
         let doc = Document::new(self.0.file());
@@ -94,7 +99,7 @@ impl Score {
 
     /// The font (nn of `_nn`, plus 100 for an outline font `__nn`) that text
     /// item `index` starts in when it has no font code there; without an
-    /// index, the font of a new text.
+    /// index, or an item with it, the font of a new text.
     #[wasm_bindgen(js_name = textFont)]
     pub fn text_font(&self, index: Option<u32>) -> i32 {
         let doc = Document::new(self.0.file());
@@ -102,8 +107,8 @@ impl Score {
         item.map_or(i32::from(self.0.editor().text_font()), |item| font_before(&doc, item).0)
     }
 
-    /// One new text item with the characters `text`, `/` and all, on `staff`
-    /// at P3, P4, selected.
+    /// Adds one text item with the characters `text`, `/` and all, on `staff`
+    /// at P3 `p3` and P4 `p4`, as one undo step, and selects it.
     #[wasm_bindgen(js_name = typeText)]
     pub fn type_text(&mut self, text: &str, staff: f32, p3: f32, p4: f32) -> Result<Outcome, JsError> {
         let result: Result<_, EditError> = self.0.editor_mut().type_text(text, staff, p3, p4);
@@ -111,7 +116,8 @@ impl Score {
     }
 }
 
-/// The text fonts as JSON, `[[number, family, bold, italic], …]`.
+/// The text fonts as JSON, `[[number, family, bold, italic], …]`, by number:
+/// the nn of the font code `_nn` that sets each.
 #[wasm_bindgen(js_name = textFonts)]
 pub fn text_fonts() -> String {
     let fonts = FontLibrary::bundled();
@@ -136,6 +142,7 @@ mod tests {
         Score::new(&std::fs::read(path).unwrap()).unwrap_or_else(|_| panic!("mozart.mus opens"))
     }
 
+    /// What the page has of `item`.
     fn page(score: &mut Score, item: u32) -> DisplayList {
         let list = score.0.render();
         let of = |source: Option<ItemId>| source == Some(ItemId(item));

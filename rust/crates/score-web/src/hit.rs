@@ -8,7 +8,8 @@
 
 use score_render::{DisplayList, ItemId, Point, Shape, ShapeKind, TextRun};
 
-/// A point of the page in engine units, unrounded.
+/// A point of the page in engine units, unrounded: from the paper's
+/// bottom-left corner, y up. Differences of points are kept in it too.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct At {
     pub x: f64,
@@ -16,6 +17,7 @@ pub struct At {
 }
 
 impl At {
+    /// The point (`x`, `y`).
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
@@ -27,13 +29,18 @@ impl From<Point> for At {
     }
 }
 
+/// An upright box on the page, its edges included; a single point is one
+/// without extent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Bounds {
+    /// The lower left corner.
     pub min: At,
+    /// The upper right corner.
     pub max: At,
 }
 
 impl Bounds {
+    /// The smallest box around `points`, or `None` without points.
     pub(crate) fn of(points: impl IntoIterator<Item = At>) -> Option<Self> {
         points.into_iter().fold(None, |bounds, p| {
             Some(match bounds {
@@ -46,10 +53,32 @@ impl Bounds {
         })
     }
 
-    fn area(&self) -> f64 {
-        (self.max.x - self.min.x) * (self.max.y - self.min.y)
+    /// The extent across.
+    pub(crate) fn width(&self) -> f64 {
+        self.max.x - self.min.x
     }
 
+    /// The extent up.
+    pub(crate) fn height(&self) -> f64 {
+        self.max.y - self.min.y
+    }
+
+    /// The point halfway across and up.
+    pub(crate) fn centre(&self) -> At {
+        At::new((self.min.x + self.max.x) / 2.0, (self.min.y + self.max.y) / 2.0)
+    }
+
+    /// The corners, anticlockwise from the lower left.
+    pub(crate) fn corners(&self) -> [At; 4] {
+        [self.min, At::new(self.max.x, self.min.y), self.max, At::new(self.min.x, self.max.y)]
+    }
+
+    /// The area, 0 for a point and an upright or level line.
+    fn area(&self) -> f64 {
+        self.width() * self.height()
+    }
+
+    /// How far `p` lies outside the box, 0 for a point in it.
     fn distance(&self, p: At) -> f64 {
         let dx = (self.min.x - p.x).max(p.x - self.max.x).max(0.0);
         let dy = (self.min.y - p.y).max(p.y - self.max.y).max(0.0);
@@ -57,13 +86,17 @@ impl Bounds {
     }
 }
 
+/// One element of the display list as an answer to a hit test.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Candidate {
     item: ItemId,
+    /// From the point asked about to the element.
     distance: f64,
+    /// Of the box around the element.
     area: f64,
 }
 
+/// The distance from `p` to the segment from `a` to `b`, which may be one point.
 fn segment_distance(p: At, a: At, b: At) -> f64 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let length_sq = dx * dx + dy * dy;
@@ -81,6 +114,8 @@ fn edges(path: &[Point], closed: bool) -> impl Iterator<Item = (At, At)> + '_ {
         .map(|(a, b)| (At::from(a), At::from(b)))
 }
 
+/// The distance from `p` to the nearest edge of `shape`, infinite when it has
+/// no points.
 fn outline_distance(p: At, shape: &Shape) -> f64 {
     let closed = shape.kind == ShapeKind::Fill;
     shape
@@ -102,6 +137,8 @@ fn inside(p: At, shape: &Shape) -> bool {
     crossings % 2 == 1
 }
 
+/// `shape` seen from `p`, at distance 0 inside a filled one; `None` without a
+/// source item or points.
 fn shape_candidate(p: At, shape: &Shape) -> Option<Candidate> {
     let item = shape.source?;
     let bounds = Bounds::of(shape.paths.iter().flatten().copied().map(At::from))?;
@@ -112,11 +149,12 @@ fn shape_candidate(p: At, shape: &Shape) -> Option<Candidate> {
 /// Ascent and descent of a character cell in em, roughly those of Times New
 /// Roman, for boxes around text.
 const CELL_ASCENT: f64 = 0.8;
+/// See [`CELL_ASCENT`].
 const CELL_DESCENT: f64 = 0.25;
 
-/// The box of a placed string: from its origin on the baseline (the engine's
-/// y + 96), one cell ascent up, one descent down,
-/// and one average width per character across. Rotation is ignored.
+/// The box of a placed string: from its `origin` on the baseline one cell
+/// ascent up, one descent down, and one average width per character across,
+/// at least one. Rotation is ignored.
 pub(crate) fn text_bounds(run: &TextRun, origin: Point, text: &str) -> Bounds {
     let height = f64::from(run.height);
     let advance = if run.width > 0.0 { f64::from(run.width) } else { height / 2.0 };
@@ -128,7 +166,7 @@ pub(crate) fn text_bounds(run: &TextRun, origin: Point, text: &str) -> Bounds {
     }
 }
 
-/// The box around everything a display list draws.
+/// The box around everything `list` draws, or `None` when it draws nothing.
 pub(crate) fn list_bounds(list: &DisplayList) -> Option<Bounds> {
     let shapes = list.shapes.iter().flat_map(|s| s.paths.iter().flatten().copied().map(At::from));
     let texts = list.texts.iter().flat_map(|run| {
@@ -140,6 +178,7 @@ pub(crate) fn list_bounds(list: &DisplayList) -> Option<Bounds> {
     Bounds::of(shapes.chain(texts))
 }
 
+/// The strings of `run` seen from `p`; none without a source item.
 fn text_candidates(p: At, run: &TextRun) -> impl Iterator<Item = Candidate> + '_ {
     run.source.into_iter().flat_map(move |item| {
         run.strings.iter().map(move |s| {
@@ -149,7 +188,9 @@ fn text_candidates(p: At, run: &TextRun) -> impl Iterator<Item = Candidate> + '_
     })
 }
 
-/// The item drawn nearest to `p`, if any element lies within `tolerance` units.
+/// The item drawn nearest to `p`, if any element lies within `tolerance`
+/// units; of elements equally near the one with the smaller box, then the
+/// one drawn first.
 pub fn hit_test(list: &DisplayList, p: At, tolerance: f64) -> Option<ItemId> {
     let shapes = list.shapes.iter().filter_map(|shape| shape_candidate(p, shape));
     let texts = list.texts.iter().flat_map(|run| text_candidates(p, run));
@@ -178,6 +219,20 @@ mod tests {
     }
 
     #[test]
+    fn distances_are_to_the_nearest_part() {
+        let (a, b) = (At::new(0.0, 0.0), At::new(10.0, 0.0));
+        assert_eq!(segment_distance(At::new(5.0, 3.0), a, b), 3.0);
+        assert_eq!(segment_distance(At::new(13.0, 4.0), a, b), 5.0);
+        assert_eq!(segment_distance(At::new(3.0, 4.0), a, a), 5.0);
+        let bounds = Bounds::of([b, At::new(4.0, 6.0), a]).unwrap();
+        assert_eq!((bounds.width(), bounds.height(), bounds.area()), (10.0, 6.0, 60.0));
+        assert_eq!(bounds.centre(), At::new(5.0, 3.0));
+        assert_eq!(bounds.corners(), [a, b, At::new(10.0, 6.0), At::new(0.0, 6.0)]);
+        assert_eq!([At::new(5.0, 6.0), At::new(13.0, 10.0)].map(|p| bounds.distance(p)), [0.0, 5.0]);
+        assert_eq!(Bounds::of([]), None);
+    }
+
+    #[test]
     fn even_odd_hole_is_outside() {
         let ring = fill(vec![rect(0, 0, 100, 100), rect(25, 25, 75, 75)], 1);
         assert!(inside(At::new(10.0, 10.0), &ring));
@@ -194,6 +249,12 @@ mod tests {
         assert_eq!(hit_test(&list, At::new(450.0, 5.0), 20.0), Some(ItemId(1)));
         assert_eq!(hit_test(&list, At::new(100.0, 5.0), 20.0), Some(ItemId(0)));
         assert_eq!(hit_test(&list, At::new(100.0, 200.0), 20.0), None);
+    }
+
+    #[test]
+    fn the_first_drawn_of_equals_wins() {
+        let list = DisplayList { shapes: vec![fill(vec![rect(0, 0, 10, 10)], 4), fill(vec![rect(0, 0, 10, 10)], 2)], texts: vec![] };
+        assert_eq!(hit_test(&list, At::new(5.0, 5.0), 1.0), Some(ItemId(4)));
     }
 
     #[test]

@@ -15,6 +15,7 @@ use score_web::{encode, guides, output, At, Document};
 struct Random(u64);
 
 impl Random {
+    /// Any number of 64 bits.
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -22,7 +23,7 @@ impl Random {
         z ^ (z >> 31)
     }
 
-    /// A number from 0 to `n` - 1.
+    /// A number from 0 to `n` - 1; `n` is at least 1.
     fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
@@ -32,6 +33,7 @@ impl Random {
         self.below(n) == 0
     }
 
+    /// One of `from`, which is not empty.
     fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
         &from[self.below(from.len())]
     }
@@ -45,6 +47,7 @@ const SPECIAL: [f32; 25] = [
 /// Values no program stores but a damaged file may hold.
 const ABSURD: [f32; 9] = [1e9, -1e9, 2_147_483_648.0, 1e20, -3e38, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e-40];
 
+/// A parameter value, often 0; one of [`ABSURD`] only with `absurd`.
 fn value(random: &mut Random, absurd: bool) -> f32 {
     match random.below(8) {
         0 if absurd => *random.pick(&ABSURD),
@@ -91,6 +94,7 @@ fn damaged(random: &mut Random, bytes: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// The repository's root.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }

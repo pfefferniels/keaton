@@ -1,6 +1,8 @@
 //! Parameter labels from the "parameter structure" headings of Smith's
 //! WinScore help pages `code1` … `code18`.
 
+/// What P`n` of items with P1 = `code` means, or `None` for a parameter the
+/// help does not name.
 pub fn param_name(code: i32, n: usize) -> Option<&'static str> {
     Some(match (code, n) {
         (1, 1) => "code number (1)",
