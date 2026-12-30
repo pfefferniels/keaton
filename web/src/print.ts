@@ -6,8 +6,7 @@
 // PDF saved from the print dialog has real paths and text.
 import type { Box } from './display';
 import { loadSvgFaces } from './svg-fonts';
-
-const UNITS_PER_INCH = 4000;
+import { inches } from './view';
 
 /** The page container outside the app root, which the host page may wrap. */
 function printRoot(): HTMLElement {
@@ -27,10 +26,10 @@ function setPageSize(widthIn: number, heightIn: number) {
   style.textContent = `@page { size: ${widthIn}in ${heightIn}in; margin: 0; }`;
 }
 
-/** Prints `pages`, each drawn as the score's exportSvg draws a page, one to a sheet of paper `paper`. */
+/** Prints `pages`, each drawn as the score's exportSvg draws a page, one to a sheet of paper `paper`; throws, printing nothing, when one of them is no SVG. */
 export async function printPages(pages: string[], paper: Box) {
-  const widthIn = (paper.x1 - paper.x0) / UNITS_PER_INCH;
-  const heightIn = (paper.y1 - paper.y0) / UNITS_PER_INCH;
+  const widthIn = inches(paper.x1 - paper.x0);
+  const heightIn = inches(paper.y1 - paper.y0);
   const drawn = pages.map((svg) => {
     const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
     if (parsed.documentElement.localName !== 'svg' || parsed.querySelector('parsererror')) {
@@ -44,12 +43,4 @@ export async function printPages(pages: string[], paper: Box) {
   printRoot().replaceChildren(...drawn);
   setPageSize(widthIn, heightIn);
   window.print();
-}
-
-/** Offers `text` as a file download. */
-export function download(text: string | Uint8Array<ArrayBuffer>, name: string, type: string) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = Object.assign(document.createElement('a'), { href: url, download: name });
-  link.click();
-  URL.revokeObjectURL(url);
 }

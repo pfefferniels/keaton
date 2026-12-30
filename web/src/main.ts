@@ -1,53 +1,55 @@
 import './style.css';
 import init, { codeName, commandSupported, creationParams, librarySymbols, paramName, Score, textFonts, type EncodedList } from './wasm/score_web.js';
 import { createPageView, type Scene } from './canvas';
-import { baseName, desktop } from './desktop';
 import { bindClipboard } from './clipboard';
-import { bounds, decode, elementsOf, EMPTY, itemBoxes, union, type Box, type DisplayList } from './display';
+import { showCommands } from './command-list';
 import { fontCodes, fontPrefix } from './commands';
-import type { Point } from './view';
-import { scoreEditor, type Change, type Editor, type Place } from './editor';
+import { desktop } from './desktop';
+import { bounds, decode, drawnBy, elementsOf, EMPTY, itemBoxes, union, type Box, type DisplayList } from './display';
+import { dialogOpen, element, isTextField, pixelRatio } from './dom';
+import type { Change, Editor, Place } from './editor';
+import { messageOf } from './errors';
+import { baseName, download, fetched, folderOf, fromBase64, withExtension } from './files';
 import { loadFaces } from './fonts';
+import type { Client } from './gestures';
 import { buildField, codeOf, moveProbes, paintGuides, snap, wantsForHandle, wantsForMove, type Field, type Guide, type Probes, type ScoreFacts } from './guides';
 import { cursorFor, decodeHandles, devicePoint, handleAt as handleUnder, paintHandles, paintPill, visibleHandles, type Handle, type HandleSet } from './handles';
+import { endsOf, factsOf, sketchOf } from './insertion';
+import { bindInteraction } from './interaction';
 import { formatParam, level, type Context } from './item-fields';
-import { bindInteraction, type Client } from './interaction';
-import { labelOf, MOD, type Action, type Menu } from './menu';
+import { LAST_PARAMETER, readSummaries } from './items';
+import { appCommand, zoomStep, type AppCommand } from './keys';
+import { memoEach, memoLast } from './memo';
+import { MOD, type Menu } from './menu';
 import { appMenus, type DialogKind } from './menus';
-import { bindPanelGrip, renderSelection, showingColours, type ItemDetails, type ItemSummary, type PanelHandlers } from './panel';
 import { createMcpServer, type McpHost } from './mcp';
-import { byName, createPageBar, folderOf, listed, nextName } from './pages';
+import { showMcpDialog } from './mcp-dialog';
+import { createPage, type Page } from './page';
+import { byName, createPageBar, listed, nextName, savedLine, shownAfterClosing } from './pages';
 import { paint, type Layer, type Overlay } from './paint';
-import { createPreview, type Sketch } from './preview';
-import { download, printPages } from './print';
+import { bindPanelGrip, renderSelection, showingColours, type ItemDetails, type PanelHandlers } from './panel';
+import { createPreview } from './preview';
+import { printPages } from './print';
 import { createQuestion } from './question';
+import { readStaves, stavesBox } from './staves';
 import { embedFonts } from './svg-fonts';
 import { createSymbolDialog } from './symbol-dialog';
 import { createTextDialog } from './text-dialog';
-import { covers, createTextEditor, type FontFace, type Target, type TextLine } from './text-edit';
+import { covers, createTextEditor, readLines, type FontFace, type Target } from './text-edit';
 import { createToolbar } from './toolbar';
-import { createTools, headWidthOf, type Facts, type Tool } from './tools';
-import { cssPerUnit, stepZoom, toDevice, ZOOM_LEVELS } from './view';
+import { createTools, type Tool } from './tools';
+import { frameOf, inches, stepZoom, toDevice, ZOOM_LEVELS, type Point } from './view';
 
+/** A score bundled with the app, by the title it is opened and listed under. */
 interface Sample {
   title: string;
   /** The `.mus` bytes as base64 text. */
   url: string;
+  /** Another name for it in links, as in `?sample=sample-mozart`. */
   case: string;
 }
 
-/** One page of the score: a .mus file of its own (pages.ts). */
-interface Page {
-  score: Score;
-  editor: Editor;
-  fileName: string;
-  /** Where the page's file is on disk, in the desktop app; null for a new page or a sample. */
-  path: string | null;
-  modified: boolean;
-  /** Where the view was when another page was shown: the zoom and the scroll offsets. */
-  view: { zoom: number; left: number; top: number } | null;
-}
-
+/** The app's state. */
 interface State {
   /** The open pages in their order; the window shows and edits one of them. */
   pages: Page[];
@@ -65,7 +67,7 @@ interface State {
   pasteAt: Point | null;
   /** The scrollable page area; kept while a drag is in progress. */
   extent: Box | null;
-  /** Whether the side panel (selected item, item list) is shown. */
+  /** Whether the side panel is shown. */
   panel: boolean;
   /** The handles of the selected item while it is the only one selected. */
   handles: HandleSet | null;
@@ -95,7 +97,9 @@ interface Drag {
   cursor: Point;
 }
 
+/** The desk around what is drawn, in engine units. */
 const MARGIN = 1000;
+/** An outline is under the pointer within this many CSS pixels. */
 const CLICK_TOLERANCE_PX = 4;
 /** Without an outline under the pointer, WinScore's nearest-reference-point rule applies within this radius. */
 const PICK_RADIUS_PX = 12;
@@ -109,6 +113,7 @@ const TOUCH_SNAP_PX = 10;
 const HANDLE_PX = 8;
 const TOUCH_HANDLE_PX = 22;
 
+/** The element of index.html with the id `id`. */
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const ui = {
@@ -151,6 +156,7 @@ const ui = {
   message: $<HTMLSpanElement>('message'),
 };
 
+/** Where the browser keeps whether the side panel is shown. */
 const PANEL_KEY = 'keaton.panel';
 /** The width below which the stylesheet lays the app out for a phone: the panel goes under the page. */
 const NARROW = '(max-width: 640px)';
@@ -191,13 +197,8 @@ const state: State = {
 };
 
 const view = createPageView(ui, showZoom);
-/** Names of the item codes P1 takes, looked up once each. */
-const codeNames = new Map<number, string>();
-
-function nameOf(code: number): string {
-  if (!codeNames.has(code)) codeNames.set(code, codeName(code) ?? `Code ${code}`);
-  return codeNames.get(code)!;
-}
+/** What an item of `code` (P1) is called. */
+const nameOf = memoEach((code: number) => codeName(code) ?? `Code ${code}`);
 view.onPaint(describeSelection);
 const symbolDialog = createSymbolDialog(ui.symbolDialog);
 const textDialog = createTextDialog(ui.textDialog);
@@ -223,14 +224,17 @@ const pageBar = createPageBar(ui.pagebar, ui.pageTabs, {
   },
   addPages: () => void chooseFiles(true),
 });
+/** The scores bundled with the app, once their list is read. */
 let samples: Sample[] = [];
 
+/** Shows `zoom` in the zoom list, among WinScore's steps. */
 function showZoom(zoom: number) {
   const rounded = Math.round(zoom);
   const options = [...new Set([...ZOOM_LEVELS, rounded])].sort((a, b) => a - b);
   ui.zoom.replaceChildren(...options.map((z) => new Option(`${z} %`, String(z), false, z === rounded)));
 }
 
+/** Says `text` in the status line. */
 function message(text: string, error = false) {
   ui.message.textContent = text;
   ui.message.classList.toggle('error', error);
@@ -259,6 +263,7 @@ function report(change: Change | null) {
   question.ask(asked, !touchScreen());
 }
 
+/** The display list score-web encoded, which is freed. */
 function decodeAndFree(encoded: EncodedList): DisplayList {
   try {
     return decode(encoded);
@@ -267,22 +272,26 @@ function decodeAndFree(encoded: EncodedList): DisplayList {
   }
 }
 
+/** The paper of the page shown; a large sheet while there is none. */
 function paperBox(): Box {
   const width = state.score?.paperWidth() ?? 34000;
   const height = state.score?.paperHeight() ?? 56000;
   return { x0: 0, y0: 0, x1: width, y1: height };
 }
 
+/** What can be scrolled to: the paper and all that is drawn, with the desk around it. */
 function extent(paper: Box): Box {
   const content = union(bounds(state.rust), paper) ?? paper;
   return { x0: content.x0 - MARGIN, y0: content.y0 - MARGIN, x1: content.x1 + MARGIN, y1: content.y1 + MARGIN };
 }
 
+/** The page as drawn; a text being typed in place of its item. */
 function layers(): Layer[] {
   const typed = textEditor.drawn;
   return typed ? [{ list: withoutTyped() }, { list: typed }] : [{ list: state.rust }];
 }
 
+/** The selected items of the page shown, by file index, the primary one last. */
 function selection(): number[] {
   return state.editor?.selection() ?? [];
 }
@@ -292,8 +301,8 @@ function primary(): number | null {
   return selection().at(-1) ?? null;
 }
 
+/** Whether fingers do the pointing. */
 const touchScreen = () => matchMedia(COARSE).matches;
-const dpr = () => window.devicePixelRatio || 1;
 
 /** Handles, guides and the readout over the page. */
 function overlays(): Overlay[] {
@@ -304,18 +313,18 @@ function overlays(): Overlay[] {
     drawn.push((ctx, t) => {
       const drag = state.drag;
       const active = drag?.handle ? { index: drag.handle.index, at: drag.at } : null;
-      if (state.handles) paintHandles(ctx, t, { set: state.handles, hover: drag ? null : state.hover, active, coarse: touchScreen(), dpr: dpr() });
+      if (state.handles) paintHandles(ctx, t, { set: state.handles, hover: drag ? null : state.hover, active, coarse: touchScreen(), dpr: pixelRatio() });
     });
   }
   if (state.drag) {
     drawn.push((ctx, t) => {
       const drag = state.drag;
       if (!drag) return;
-      paintGuides(ctx, t, drag.guides, dpr());
+      paintGuides(ctx, t, drag.guides, pixelRatio());
       if (drag.readout) {
         const p = toDevice(t, drag.cursor.x, drag.cursor.y);
-        const away = (touchScreen() ? 40 : 16) * dpr();
-        paintPill(ctx, drag.readout, { x: p.x + away, y: p.y + away }, dpr());
+        const away = (touchScreen() ? 40 : 16) * pixelRatio();
+        paintPill(ctx, drag.readout, { x: p.x + away, y: p.y + away }, pixelRatio());
       }
     });
   }
@@ -346,8 +355,10 @@ function refreshHandles() {
 
 const REDO_KEYS = MOD === '⌘' ? '⇧⌘Z' : 'Ctrl+Y';
 
+/** The window's title in the desktop app. */
 let shownTitle = '';
 
+/** Shows what is open, whether it is saved, what can be undone and what the controls can do. */
 function refreshStatus() {
   const page = state.page;
   const open = page !== null;
@@ -361,10 +372,7 @@ function refreshStatus() {
   ui.status.textContent = name;
   ui.docState.textContent = modified ? 'Unsaved changes' : '';
   ui.doc.title = modified ? `${name}: changed since it was opened or saved` : name;
-  pageBar.render(
-    state.pages.map((p) => ({ name: p.fileName, path: p.path, modified: p.modified })),
-    state.current,
-  );
+  pageBar.render(state.pages.map(tabOf), state.current);
   const undo = state.editor?.undoLabel() ?? null;
   const redo = state.editor?.redoLabel() ?? null;
   ui.undo.disabled = undo === null;
@@ -384,36 +392,34 @@ function refreshStatus() {
   ui.app.dataset.page = open ? String(state.current + 1) : '';
 }
 
-/** Highest parameter number an edit may set. */
-const MAX_PARAM = 45;
-
-/** The help's labels by item code, looked up once each. */
-const paramLabels = new Map<number, (string | null)[]>();
-
 /** The help's labels of P1 … up to the last one it describes for `code`. */
-function paramNames(code: number): (string | null)[] {
-  if (!paramLabels.has(code)) {
-    const names = Array.from({ length: MAX_PARAM }, (_, i) => paramName(code, i + 1) ?? null);
-    while (names.length > 0 && names.at(-1) === null) names.pop();
-    paramLabels.set(code, names);
-  }
-  return paramLabels.get(code)!;
+const paramNames = memoEach((code: number) => {
+  const names = Array.from({ length: LAST_PARAMETER }, (_, i) => paramName(code, i + 1) ?? null);
+  return names.slice(0, Math.max(0, ...names.map((name, i) => (name === null ? 0 : i + 1))));
+});
+
+/** The names of the library symbols, by number. */
+const symbolNames = memoLast(() => new Map(JSON.parse(librarySymbols()) as [number, string][]));
+
+/** What library symbol `n` is called; null for one without a name. */
+function symbolName(n: number): string | null {
+  return symbolNames().get(n)?.trim() || null;
 }
 
-let symbolNames: Map<number, string> | null = null;
-
-function symbolName(n: number): string | null {
-  symbolNames ??= new Map(JSON.parse(librarySymbols()) as [number, string][]);
-  return symbolNames.get(n)?.trim() || null;
+/** P1, P2, … of item `index` of `score`; none for no such item. */
+function paramsOf(score: Score | null, index: number): Float32Array {
+  const info = score?.item(index);
+  if (!info) return new Float32Array();
+  const params = info.params;
+  info.free();
+  return params;
 }
 
 /** P4 and P5 of the clef in force at item `index`. */
 function clefAt(score: Score, index: number): Context['clef'] {
   const clef = score.clefAt(index);
-  const info = clef === undefined ? undefined : score.item(clef);
-  if (!info) return null;
-  const params = info.params;
-  info.free();
+  if (clef === undefined) return null;
+  const params = paramsOf(score, clef);
   return { p4: params[3] ?? 0, p5: params[4] ?? 0 };
 }
 
@@ -431,7 +437,7 @@ function details(score: Score, index: number, alone: boolean): ItemDetails | nul
     return {
       index,
       code: info.code,
-      name: info.name ?? `Code ${info.code}`,
+      name: nameOf(info.code),
       staff: params[1] ?? 0,
       p3: params[2] ?? 0,
       params,
@@ -442,14 +448,6 @@ function details(score: Score, index: number, alone: boolean): ItemDetails | nul
   } finally {
     info.free();
   }
-}
-
-function itemSummaries(score: Score): ItemSummary[] {
-  const numbers = score.itemSummaries();
-  return Array.from({ length: numbers.length / 3 }, (_, index) => {
-    const [code = 0, staff = 0, p3 = 0] = numbers.subarray(3 * index, 3 * index + 3);
-    return { index, code, name: nameOf(code), staff, p3 };
-  });
 }
 
 /** Re-renders the parameter panel, keeping the keyboard in the field it was in. */
@@ -464,16 +462,19 @@ function refreshPanel() {
   if (field instanceof HTMLInputElement && field.type === 'text') field.select();
 }
 
+/** Paints the page as it is; `live` while a drag is in progress. */
 function redraw(live = false) {
   view.setScene(scene(live));
   if (!live) refreshStatus();
 }
 
+/** Paints the page again once the faces of its texts are there. */
 async function loadFontsAndRepaint() {
   await loadFaces(state.rust.texts);
   view.repaint();
 }
 
+/** Shows the selection as it is now. */
 function selectionChanged() {
   refreshHandles();
   refreshPanel();
@@ -489,6 +490,7 @@ function revealSelection() {
   if (box) view.reveal(box);
 }
 
+/** Selects items by file index, the primary one last; `reveal` scrolls them into view. */
 function select(items: number[], reveal = false) {
   state.editor?.select(items);
   selectionChanged();
@@ -501,7 +503,7 @@ function selectAll() {
   if (score) select(Array.from({ length: score.itemCount() }, (_, i) => i));
 }
 
-/** Re-renders after an edit; the panel follows once a drag is over. */
+/** Re-renders after an edit, `change` of which is what it did (null: nothing); the panel follows once a drag is over. */
 function edited(change: Change | null, live: boolean) {
   const score = state.score;
   if (!score) return;
@@ -509,7 +511,7 @@ function edited(change: Change | null, live: boolean) {
   if (live && state.drag && !state.drag.handle) state.drag.readout = moveReadout();
   if (!live) {
     refreshHandles();
-    if (state.page && change !== null) state.page.modified = true;
+    if (change !== null) state.page?.edited();
     refreshPanel();
     void loadFontsAndRepaint();
     report(change);
@@ -518,8 +520,9 @@ function edited(change: Change | null, live: boolean) {
   redraw(live);
 }
 
+/** Says what went wrong in the status line. */
 function failed(err: unknown) {
-  message(err instanceof Error ? err.message : String(err), true);
+  message(messageOf(err), true);
 }
 
 /** Runs an edit and shows its outcome; what it did, with a failure as its message. */
@@ -532,7 +535,7 @@ function edit(action: (editor: Editor) => Change | null): Change | null {
     return change;
   } catch (err) {
     failed(err);
-    return { label: '', message: err instanceof Error ? err.message : String(err) };
+    return { label: '', message: messageOf(err) };
   }
 }
 
@@ -553,10 +556,9 @@ function runArea(line: string) {
 /** Where a new item goes: at the selected item, else at the last click on the paper, else on the top staff at P3 100. */
 function placeForNew(): Place {
   const index = primary();
-  const info = index === null ? undefined : state.score?.item(index);
-  if (info) {
-    const [, staff = 1, p3 = 100, p4 = 0] = info.params;
-    info.free();
+  const params = index === null ? [] : paramsOf(state.score, index);
+  if (params.length > 0) {
+    const [, staff = 1, p3 = 100, p4 = 0] = params;
     return { staff, p3, p4 };
   }
   const clicked = state.lastPaper ? state.editor?.placeAt(state.lastPaper) : null;
@@ -582,6 +584,7 @@ function paste(items: Uint8Array) {
   revealSelection();
 }
 
+/** ⌘D: copies of the selection beside it. */
 function duplicate() {
   edit((editor) => editor.duplicateSelection());
   revealSelection();
@@ -589,16 +592,17 @@ function duplicate() {
 
 const clipboard = bindClipboard(
   {
-  ready: () => state.editor !== null,
-  hasSelection: () => selection().length > 0,
-  copy: () => copySelection(false),
-  cut: () => copySelection(true),
-  paste,
-  duplicate,
+    ready: () => state.editor !== null,
+    hasSelection: () => selection().length > 0,
+    copy: () => copySelection(false),
+    cut: () => copySelection(true),
+    paste,
+    duplicate,
   },
   desktop !== null,
 );
 
+/** Asks for a symbol or a text, and puts it where new items go. */
 async function openDialog(kind: DialogKind) {
   if (!state.editor) return;
   const place = placeForNew();
@@ -626,26 +630,23 @@ function typedItem(): number | null {
   return index < 0 ? null : index;
 }
 
-let pageWithout: { list: DisplayList; item: number | null; rest: DisplayList } | null = null;
+/** A rendering less what it draws of one item. */
+const without = memoLast((list: DisplayList, item: number) => drawnBy(list, (source) => source !== item));
 
-/** The page less the text item being edited, worked out once per rendering. */
+/** The page less the text item being edited. */
 function withoutTyped(): DisplayList {
   const item = typedItem();
-  if (item === null) return state.rust;
-  if (pageWithout?.list !== state.rust || pageWithout.item !== item) {
-    const { shapes, texts } = state.rust;
-    pageWithout = { list: state.rust, item, rest: { shapes: shapes.filter((s) => s.source !== item), texts: texts.filter((r) => r.source !== item) } };
-  }
-  return pageWithout.rest;
+  return item === null ? state.rust : without(state.rust, item);
 }
 
-let faces: FontFace[] | null = null;
+/** The faces of WinScore's fonts. */
+const faces = memoLast(() => (JSON.parse(textFonts()) as [number, string, boolean, boolean][]).map(([font, family, bold, italic]): FontFace => ({ font, family, bold, italic })));
 
 const textEditor = createTextEditor({
   stage: ui.stage,
   viewport: ui.viewport,
   bar: ui.toolOptions,
-  faces: () => (faces ??= (JSON.parse(textFonts()) as [number, string, boolean, boolean][]).map(([font, family, bold, italic]) => ({ font, family, bold, italic }))),
+  faces,
   transform: () => view.transform(),
   showBar: (controls) => toolbar.showInstead(controls),
   changed() {
@@ -713,28 +714,16 @@ function openItem(item: number | null, at: Client) {
   if (text !== null) openText(text, at);
 }
 
-let linesKnown: { list: DisplayList; lines: (TextLine & { item: number })[] } | null = null;
-
-/** The lines of the page's texts that are drawn, read once per rendering. */
-function textLines() {
-  if (linesKnown?.list !== state.rust) {
-    const fonts = new Map(state.rust.texts.map((run) => [run.source, run.font]));
-    const numbers = state.score?.textLines() ?? new Float32Array();
-    const lines = Array.from({ length: numbers.length / 7 }, (_, i) => {
-      const [item = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0, height = 0, escapement = 0] = numbers.subarray(7 * i, 7 * i + 7);
-      return { item, from: { x: x0, y: y0 }, to: { x: x1, y: y1 }, height, escapement, font: fonts.get(item) ?? '' };
-    });
-    linesKnown = { list: state.rust, lines: lines.filter((line) => fonts.has(line.item)) };
-  }
-  return linesKnown.lines;
-}
+/** The lines of the texts drawn in the rendering `list` of the page shown. */
+const textLines = memoLast((list: DisplayList) => readLines(state.score?.textLines() ?? new Float32Array(), new Map(list.texts.map((run) => [run.source, run.font]))));
 
 /** The text item under a client point: anywhere on its line, between its letters too. */
 function textAt(at: Client): number | null {
   const p = view.pageAt(at.x, at.y);
-  return textLines().find((line) => covers(line, p, view.unitsPerCss(CLICK_TOLERANCE_PX)))?.item ?? null;
+  return textLines(state.rust).find((line) => covers(line, p, view.unitsPerCss(CLICK_TOLERANCE_PX)))?.item ?? null;
 }
 
+/** What the side panel's controls do. */
 const handlers: PanelHandlers = {
   selectItems: (items) => select(items),
   run: (command) => {
@@ -762,8 +751,12 @@ async function mayDiscard(pages: Page[] = state.pages): Promise<boolean> {
   return desktop ? desktop.confirm(question, 'Discard') : window.confirm(question);
 }
 
-function makePage(score: Score, fileName: string, path: string | null = null): Page {
-  return { score, editor: scoreEditor(score), fileName, path, modified: false, view: null };
+/** The file name of a new score until it is saved under another. */
+const UNTITLED = 'untitled.mus';
+
+/** What the page bar and assistants see of a page. */
+function tabOf(page: Page) {
+  return { name: page.fileName, path: page.path, modified: page.modified };
 }
 
 /** Whether a drag, a box or an insertion is under way, which a change of page must not cut into. */
@@ -838,7 +831,7 @@ function openPages(pages: Page[], add = false) {
 
 /** One page, the score of `score`, in place of the pages open. */
 function openScore(score: Score, name: string) {
-  openPages([makePage(score, name)]);
+  openPages([createPage(score, name)]);
 }
 
 /** Closes page `index` (default the one shown), asking about its unsaved changes; the last page closed leaves the start screen. */
@@ -854,22 +847,16 @@ function removePage(page: Page) {
   const at = state.pages.indexOf(page);
   if (at < 0) return;
   textEditor.end(true);
-  const shown = state.page;
-  if (shown !== page) rememberView();
+  if (state.page !== page) rememberView();
   state.pages.splice(at, 1);
   page.score.free();
-  if (state.pages.length === 0) {
-    closeAll();
-    return;
-  }
-  showPage(shown === page ? Math.min(at, state.pages.length - 1) : state.pages.indexOf(shown!));
+  if (state.pages.length === 0) closeAll();
+  else showPage(shownAfterClosing(at, state.current, state.pages.length));
 }
 
-/** No score open: the start screen. */
+/** The start screen, once the last page is gone. */
 function closeAll() {
   preview.show(null);
-  state.pages.forEach((page) => page.score.free());
-  state.pages = [];
   state.current = 0;
   state.rust = EMPTY;
   state.handles = null;
@@ -880,9 +867,10 @@ function closeAll() {
   report(null);
 }
 
+/** A new score of one empty page, in place of the pages open. */
 async function newScore() {
   if (!(await mayDiscard())) return;
-  openScore(Score.empty(), 'untitled.mus');
+  openScore(Score.empty(), UNTITLED);
 }
 
 /** An empty page after the one shown, named by the next number (sonata01.mus → sonata02.mus); a new score when none is open. */
@@ -893,19 +881,18 @@ function newPage() {
     return;
   }
   if (busy()) return;
-  const name = nextName(page.fileName || 'untitled.mus', state.pages.map((p) => p.fileName));
-  openPages([makePage(page.score.blank(), name)], true);
+  const name = nextName(page.fileName || UNTITLED, state.pages.map((p) => p.fileName));
+  openPages([createPage(page.score.blank(), name)], true);
   message(`New page ${name}: it is saved as a file of its own`);
 }
 
+/** Opens a bundled score in place of the pages open. */
 async function openSample(sample: Sample) {
   if (!(await mayDiscard())) return;
   try {
-    const base64 = (await (await fetch(sample.url)).text()).trim();
-    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    openScore(new Score(bytes), sample.title);
+    openScore(new Score(fromBase64(await (await fetched(sample.url)).text())), sample.title);
   } catch (err) {
-    message(`Cannot open ${sample.title}: ${String(err)}`, true);
+    message(`Cannot open ${sample.title}: ${messageOf(err)}`, true);
   }
 }
 
@@ -936,9 +923,9 @@ async function openFiles(files: File[], add = false) {
   const failures: string[] = [];
   for (const file of [...files].sort((a, b) => byName(a.name, b.name))) {
     try {
-      pages.push(makePage(new Score(new Uint8Array(await file.arrayBuffer())), file.name));
+      pages.push(createPage(new Score(new Uint8Array(await file.arrayBuffer())), file.name));
     } catch (err) {
-      failures.push(`${file.name}: ${String(err)}`);
+      failures.push(`${file.name}: ${messageOf(err)}`);
     }
   }
   openPages(pages, add);
@@ -955,9 +942,9 @@ async function readPaths(paths: string[], add = false): Promise<number> {
   const failures: string[] = [];
   for (const path of wanted.filter((p) => !open.has(p))) {
     try {
-      pages.push(makePage(new Score(await desktop.read(path)), baseName(path), path));
+      pages.push(createPage(new Score(await desktop.read(path)), baseName(path), path));
     } catch (err) {
-      failures.push(`${baseName(path)}: ${String(err)}`);
+      failures.push(`${baseName(path)}: ${messageOf(err)}`);
     }
   }
   if (pages.length > 0) openPages(pages, add);
@@ -972,18 +959,20 @@ async function openPaths(paths: string[], add = false) {
     const opened = await readPaths(paths, add);
     if (opened > 1) message(`Opened ${opened} pages`);
   } catch (err) {
-    message(`Cannot open ${err instanceof Error ? err.message : String(err)}`, true);
+    message(`Cannot open ${messageOf(err)}`, true);
   }
 }
 
-/** The desktop app: writes `page` to `path`, which becomes its file. */
+/** The desktop app: writes `page` to `path`, which becomes its file. What is edited while it is written stays unsaved. */
 async function writePage(page: Page, path: string) {
   if (!desktop) throw new Error('No file to save to');
   textEditor.end(true);
-  await desktop.write(path, page.score.save() as Uint8Array<ArrayBuffer>);
+  if (!state.pages.includes(page)) throw new Error(`${page.fileName} was closed before it was saved`);
+  const { bytes, saved } = page.file();
+  await desktop.write(path, bytes);
+  saved();
   page.path = path;
   page.fileName = baseName(path);
-  page.modified = false;
   refreshStatus();
 }
 
@@ -995,14 +984,14 @@ function folderFor(page: Page): string | null {
 /** Saves `page`: in a browser as a download, in the desktop app to its file (`as`, or without one: where the save panel says). The path written (a name in a browser), or null. */
 async function savePage(page: Page, as = false): Promise<string | null> {
   textEditor.end(true);
-  const bytes = page.score.save() as Uint8Array<ArrayBuffer>;
   if (!desktop) {
+    const { bytes, saved } = page.file();
     download(bytes, page.fileName || 'score.mus', 'application/octet-stream');
-    page.modified = false;
+    saved();
     refreshStatus();
     return page.fileName;
   }
-  const path = !as && page.path ? page.path : await desktop.pickSave(page.fileName || 'untitled.mus', 'mus', 'SCORE file', folderFor(page));
+  const path = !as && page.path ? page.path : await desktop.pickSave(page.fileName || UNTITLED, 'mus', 'SCORE file', folderFor(page));
   if (!path) return null;
   await writePage(page, path);
   return path;
@@ -1045,25 +1034,22 @@ async function saveAll() {
     return;
   }
   const left = state.pages.filter((page) => page.modified).length;
-  message(`Saved ${saved.length ? listed(saved) : 'nothing'}${left ? `; ${left} ${left === 1 ? 'page has' : 'pages have'} unsaved changes still` : ''}`, left > 0);
-}
-
-/** The page's file name with another extension. */
-function exportName(extension: string): string {
-  return `${(state.page?.fileName || 'score').replace(/\.[^.]*$/, '')}.${extension}`;
+  message(savedLine(saved, left), left > 0);
 }
 
 /** The printed page as an SVG file, with the faces of its text embedded. */
 async function exportSvg() {
-  if (!state.score) return;
+  const { page } = state;
+  if (!page) return;
   textEditor.end(true);
+  const name = withExtension(page.fileName || 'score', 'svg');
   try {
-    const svg = await embedFonts(state.score.exportSvg());
+    const svg = await embedFonts(page.score.exportSvg());
     if (!desktop) {
-      download(svg, exportName('svg'), 'image/svg+xml');
+      download(svg, name, 'image/svg+xml');
       return;
     }
-    const path = await desktop.pickSave(exportName('svg'), 'svg', 'SVG image', folderFor(state.page!));
+    const path = await desktop.pickSave(name, 'svg', 'SVG image', folderFor(page));
     if (path) {
       await desktop.write(path, new TextEncoder().encode(svg));
       message(`Exported ${path}`);
@@ -1087,6 +1073,7 @@ async function print() {
   }
 }
 
+/** Shows or hides the side panel, and remembers it. */
 function setPanel(shown: boolean) {
   state.panel = shown;
   ui.panel.hidden = !shown || !state.score;
@@ -1100,7 +1087,7 @@ function setPanel(shown: boolean) {
 
 /** What the guides read from the score now. */
 function scoreFacts(editor: Editor): ScoreFacts {
-  return { anchors: editor.anchors(), staves: editor.staves(), boxes: itemBoxes(state.rust, state.score?.itemCount() ?? 0) };
+  return { anchors: editor.anchors(), staves: readStaves(editor.staves()), boxes: itemBoxes(state.rust, state.score?.itemCount() ?? 0) };
 }
 
 /** How near (page units) a guide pulls. */
@@ -1111,17 +1098,15 @@ function snapTolerance(): number {
 /** The handle of the selected item under a client position. */
 function handleAt(clientX: number, clientY: number, finger = false): Handle | null {
   if (!state.handles || state.editor?.prompt() != null || toolbar.tool) return null;
-  const radius = (finger || touchScreen() ? TOUCH_HANDLE_PX : HANDLE_PX) * dpr();
-  return handleUnder(state.handles, view.transform(), dpr(), view.deviceAt(clientX, clientY), radius);
+  const radius = (finger || touchScreen() ? TOUCH_HANDLE_PX : HANDLE_PX) * pixelRatio();
+  return handleUnder(state.handles, view.transform(), pixelRatio(), view.deviceAt(clientX, clientY), radius);
 }
 
 /** The primary item's place while it moves: its position, and its level where it moves up and down. */
 function moveReadout(): string {
   const index = primary();
-  const info = index === null ? undefined : state.score?.item(index);
-  if (!info) return '';
-  const [, , p3 = 0, p4 = 0] = info.params;
-  info.free();
+  if (index === null) return '';
+  const [, , p3 = 0, p4 = 0] = paramsOf(state.score, index);
   const shown = (v: number) => formatParam(Math.round(v * 100) / 100);
   return [`Position ${shown(p3)}`, ...(state.drag?.axes.y ? [`level ${shown(level(p4))}`] : [])].join(' · ');
 }
@@ -1134,6 +1119,7 @@ function handleAxes(h: Handle): { x: boolean; y: boolean } {
   return { x: square && h.axis === 'x', y: square && h.axis === 'y' };
 }
 
+/** Takes hold of handle `index` at a client position; false if it cannot be dragged. */
 function beginHandle(index: number, clientX: number, clientY: number): boolean {
   const set = state.handles;
   const editor = state.editor;
@@ -1172,6 +1158,7 @@ function snapped(drag: Drag, to: Point, free: boolean): Point {
   return travel;
 }
 
+/** Drags the handle held to a client position; `constrain` is Shift, `free` leaves the guides out. */
 function dragHandle(clientX: number, clientY: number, constrain: boolean, free: boolean) {
   const drag = state.drag;
   const editor = state.editor;
@@ -1182,12 +1169,14 @@ function dragHandle(clientX: number, clientY: number, constrain: boolean, free: 
   edited(null, true);
 }
 
+/** Lets go of the handle held: as one undo step, or with the item as it was. */
 function endHandle(commit: boolean) {
   const editor = state.editor;
   state.drag = null;
   if (editor) edit((ed) => ed.handleEnd(commit));
 }
 
+/** A move of the selection takes hold at page point `at`. */
 function beginMove(at: Point) {
   const editor = state.editor;
   const item = primary();
@@ -1202,6 +1191,7 @@ function beginMove(at: Point) {
   state.drag = { handle: null, from: at, field, probes: moveProbes(facts, item, span), span, axes: { x: true, y: vertical }, guides: [], readout: '', at, cursor: at };
 }
 
+/** Where the selection goes for the cursor at page point `at`: onto a guide nearby unless `free`. */
 function moveTo(at: Point, free: boolean): Point {
   const drag = state.drag;
   if (!drag || drag.handle) return at;
@@ -1209,20 +1199,11 @@ function moveTo(at: Point, free: boolean): Point {
   return { x: drag.from.x + travel.x, y: drag.from.y + travel.y };
 }
 
-let described: { list: DisplayList; items: string; box: Box | null } | null = null;
-
-/** The box around the selected items, worked out once per rendering and selection. */
-function selectionBox(): Box | null {
-  const items = selection();
-  const key = items.join(',');
-  if (described?.list !== state.rust || described.items !== key) {
-    const wanted = new Set(items);
-    const mine = (source: number | null) => source !== null && wanted.has(source);
-    const box = bounds({ shapes: state.rust.shapes.filter((s) => mine(s.source)), texts: state.rust.texts.filter((r) => mine(r.source)) });
-    described = { list: state.rust, items: key, box };
-  }
-  return described.box;
-}
+/** The box around the items of `list` whose numbers `items` lists, with commas between them. */
+const boxAround = memoLast((list: DisplayList, items: string) => {
+  const wanted = new Set<number | null>(items ? items.split(',').map(Number) : []);
+  return bounds(drawnBy(list, (source) => wanted.has(source)));
+});
 
 /**
  * Where the selection and its handles are on the screen, as data attributes
@@ -1231,17 +1212,18 @@ function selectionBox(): Box | null {
  * progress. For tests and the browser's inspector.
  */
 function describeSelection() {
-  const box = selectionBox();
+  const box = boxAround(state.rust, selection().join(','));
   const rect = box ? view.clientRect(box) : null;
   ui.viewport.dataset.selection = rect ? JSON.stringify({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }) : '';
   const set = state.handles;
   const t = view.transform();
-  const shown = set ? visibleHandles(set, t, dpr()) : [];
+  const ratio = pixelRatio();
+  const shown = set ? visibleHandles(set, t, ratio) : [];
   const origin = ui.viewport.getBoundingClientRect();
   ui.viewport.dataset.handles = JSON.stringify(
     shown.map((h) => {
-      const p = devicePoint(h, t, dpr());
-      return { kind: h.kind, label: h.label, x: origin.left + p.x / dpr(), y: origin.top + p.y / dpr() };
+      const p = devicePoint(h, t, ratio);
+      return { kind: h.kind, label: h.label, x: origin.left + p.x / ratio, y: origin.top + p.y / ratio };
     }),
   );
   ui.viewport.dataset.guides = JSON.stringify(state.drag?.guides.map((g) => ({ axis: g.axis, label: g.label ?? null, music: g.music })) ?? []);
@@ -1267,98 +1249,19 @@ function itemAt(clientX: number, clientY: number, coarse = false): number | null
 // ---------------------------------------------------------------------------
 // Insertion modes
 
-/** A staff's lines as score-web gives them (page units): its ends, level 0, one scale step, the lowest line's level and the number of lines. */
-interface StaffLines {
-  left: number;
-  right: number;
-  y0: number;
-  step: number;
-  lowest: number;
-  lines: number;
-}
+/** The staves and the items of the rendering `list` of the page shown. */
+const layout = memoLast((_list: DisplayList) => ({ staves: readStaves(state.editor?.staves() ?? new Float32Array()), items: readSummaries(state.score?.itemSummaries() ?? new Float32Array()) }));
 
-/** A normal staff's scale step, for a staff not made yet. */
-const NORMAL_STEP = 175;
-/** The levels of the bottom and the middle line of a five-line staff. */
-const BOTTOM_LINE = 3;
-const MIDDLE_LINE = 7;
-
-/**
- * The levels of the lines a staff's P7 asks for, as score-render reads it: 0
- * the five lines, n fewer than 100 that many from the bottom line, XYZ the
- * YZ lines from line X of five.
- */
-function staffLineLevels(p7: number): number[] {
-  const n = Math.trunc(p7);
-  const [first, count] = n <= 0 ? [0, 5] : n < 100 ? [0, n] : [Math.max(Math.trunc(n / 100) - 1, 0), n % 100];
-  return Array.from({ length: count }, (_, i) => BOTTOM_LINE + 2 * (first + i));
-}
-/** A clef's own P3 at the start of the line: clefs at or before it are in force from the start. */
-const CLEF_CODE = 3;
-
-let layoutKnown: { list: DisplayList; staves: Map<number, StaffLines>; clefs: Map<number, { p3: number; index: number }[]> } | null = null;
-
-/** The staves' lines and the clefs on them, read once per rendering. */
-function scoreLayout() {
-  if (layoutKnown?.list === state.rust) return layoutKnown;
-  const staves = new Map<number, StaffLines>();
-  const numbers = state.editor?.staves() ?? new Float32Array();
-  for (let i = 0; i + 7 <= numbers.length; i += 7) {
-    const [number = 0, left = 0, right = 0, y0 = 0, step = NORMAL_STEP, lowest = 3, lines = 5] = numbers.subarray(i, i + 7);
-    staves.set(number, { left, right, y0, step, lowest: Math.round(lowest), lines });
-  }
-  const clefs = new Map<number, { p3: number; index: number }[]>();
-  if (state.score) {
-    for (const { code, staff, p3, index } of itemSummaries(state.score)) {
-      if (code !== CLEF_CODE) continue;
-      clefs.set(staff, [...(clefs.get(staff) ?? []), { p3, index }].sort((a, b) => a.p3 - b.p3));
-    }
-  }
-  layoutKnown = { list: state.rust, staves, clefs };
-  return layoutKnown;
-}
-
-/** Page y of scale step `level` on a staff. */
-function levelY(staff: number, level: number): number {
-  const lines = scoreLayout().staves.get(staff);
-  return lines ? lines.y0 + level * lines.step : 0;
-}
-
-/** The scale step of page height `y` on a staff, which need not be the nearest one. */
-function levelOn(staff: number, y: number): number {
-  const lines = scoreLayout().staves.get(staff);
-  return lines ? Math.round((y - lines.y0) / lines.step) : 0;
-}
-
-/** The levels of a staff's bottom and top lines. */
-function outerLines(staff: number): [number, number] {
-  const lines = scoreLayout().staves.get(staff);
-  return lines ? [lines.lowest, lines.lowest + 2 * (lines.lines - 1)] : [3, 11];
-}
-
-/** What an insertion mode reads of the score. */
-const facts: Facts = {
+/** What the insertion modes read of the page shown. */
+const facts = factsOf({
+  staves: () => layout(state.rust).staves,
+  items: () => layout(state.rust).items,
+  params: (index) => paramsOf(state.score, index),
   creation(word) {
     const params = creationParams(word);
     return params ? Array.from(params) : null;
   },
-  clefAt(staff, p3) {
-    const found = (scoreLayout().clefs.get(staff) ?? []).filter((c) => c.p3 <= p3 + 0.5).at(-1);
-    const info = found ? state.score?.item(found.index) : undefined;
-    if (!info) return null;
-    const params = info.params;
-    info.free();
-    return { p4: params[3] ?? 0, p5: params[4] ?? 0 };
-  },
-  middle(staff) {
-    const [bottom, top] = outerLines(staff);
-    return (bottom + top) / 2;
-  },
-  headWidth(staff) {
-    return headWidthOf(scoreLayout().staves.get(staff)?.step ?? NORMAL_STEP);
-  },
-  lines: outerLines,
-};
+});
 
 const tools = createTools();
 const fonts = tools.find((t) => t.id === 'text')?.groups.find((g) => g.id === 'font');
@@ -1387,50 +1290,6 @@ const toolbar = createToolbar(ui.palette, ui.toolOptions, tools, {
   done: () => ui.viewport.focus(),
 });
 
-/** The ledger lines a note at `level` needs on a staff, as page y. */
-function ledgersAt(staff: number, level: number): number[] {
-  const [bottom, top] = outerLines(staff);
-  const ys: number[] = [];
-  for (let l = bottom - 2; l >= level; l -= 2) ys.push(levelY(staff, l));
-  for (let l = top + 2; l <= level; l += 2) ys.push(levelY(staff, l));
-  return ys;
-}
-
-/** What the preview draws for `tool` with the pointer at page point `at`, pressed at `from`. */
-function sketchFor(tool: Tool, at: Point, from: Point | null): Sketch | null {
-  const editor = state.editor;
-  if (!editor) return null;
-  const sketch = (more: Partial<Sketch> & Pick<Sketch, 'look' | 'from' | 'label'>): Sketch => ({ to: null, step: NORMAL_STEP, ledgers: [], lines: [], x0: 0, x1: 0, cursor: at, ...more });
-  if (tool.shape === 'staff') {
-    const { staff, p4 } = editor.newStaffAt(at);
-    const near = editor.placeAt(at);
-    const like = near ? scoreLayout().staves.get(near.staff) : undefined;
-    // The lines it will have (P7), about the middle line of five, which the click places.
-    const lines = staffLineLevels(tool.make({ staff, p3: 0, p4 }, null, facts)?.[6] ?? 0).map((level) => at.y + (level - MIDDLE_LINE) * NORMAL_STEP);
-    return sketch({ look: 'staff', from: at, lines, x0: like?.left ?? 2000, x1: like?.right ?? 32000, label: tool.describe({ staff, p3: 0, p4 }, facts) });
-  }
-  const here = editor.placeAt(at);
-  if (!here) return sketch({ look: 'mark', from: at, label: 'No staff here: add one first (F)' });
-  const step = scoreLayout().staves.get(here.staff)?.step ?? NORMAL_STEP;
-  const pressed = from ? editor.placeAt(from) : null;
-  if (tool.shape === 'span') {
-    const start = pressed ?? here;
-    const startAt = { x: (pressed ? from! : at).x, y: levelY(start.staff, start.p4) };
-    const end = pressed ? { x: at.x, y: levelY(start.staff, tool.level === 'both' ? levelOn(start.staff, at.y) : start.p4) } : null;
-    return sketch({ look: tool.look(start, facts), from: startAt, to: end, step, label: tool.describe(start, facts) });
-  }
-  if (tool.shape === 'reach') {
-    const start = pressed ?? here;
-    const [low, high] = [Math.min(start.staff, here.staff), Math.max(start.staff, here.staff)];
-    const x = (pressed ? from! : at).x;
-    const label = `${tool.describe({ ...start, staff: low }, facts)}${high > low ? ` to ${high}` : ''}`;
-    return sketch({ look: 'barline', from: { x, y: levelY(low, outerLines(low)[0]) }, to: { x, y: levelY(high, outerLines(high)[1]) }, step, label });
-  }
-  const level = tool.level === 'none' ? facts.middle(here.staff) : here.p4;
-  const ledgers = tool.look() === 'head' ? ledgersAt(here.staff, here.p4) : [];
-  return sketch({ look: tool.look(), from: { x: at.x, y: levelY(here.staff, level) }, step, ledgers, label: tool.describe(here, facts) });
-}
-
 /** The preview of the mode in force for the pointer at client point `at` (none: away), pressed at `from`. */
 function showPreview(at: Client | null, from: Client | null) {
   const tool = toolbar.tool;
@@ -1449,7 +1308,8 @@ function showPreview(at: Client | null, from: Client | null) {
     preview.show(null);
     return;
   }
-  preview.show(sketchFor(tool, view.pageAt(at.x, at.y), from ? view.pageAt(from.x, from.y) : null));
+  const page = { editor: state.editor!, staves: layout(state.rust).staves, facts };
+  preview.show(sketchOf(tool, page, view.pageAt(at.x, at.y), from ? view.pageAt(from.x, from.y) : null));
 }
 
 /** Puts the mode's new item on the page: pressed at client point `from`, released at `to`. */
@@ -1457,38 +1317,24 @@ function insert(from: Client, to: Client, dragged: boolean) {
   const tool = toolbar.tool;
   const editor = state.editor;
   if (!tool || !editor) return;
-  const down = view.pageAt(from.x, from.y);
   const up = view.pageAt(to.x, to.y);
   state.lastPaper = up;
   if (tool.shape === 'text') {
     const under = textAt(to);
     if (under !== null && openText(under, to)) return;
   }
-  let params: number[] | null;
-  if (tool.shape === 'staff') {
-    const { staff, p4 } = editor.newStaffAt(up);
-    params = tool.make({ staff, p3: 0, p4 }, null, facts);
-  } else {
-    // A span starts where the button went down; anything else goes where it came up.
-    const start = editor.placeAt(tool.shape === 'span' || tool.shape === 'reach' ? down : up);
-    if (!start) {
-      message('There is no staff to put it on: add one first (F, then click the paper)', true);
-      return;
-    }
-    if (tool.shape === 'text') {
-      typeText(tool, start);
-      return;
-    }
-    let end: Place | null = null;
-    if (dragged && tool.shape === 'span') {
-      const across = editor.placeAt(up);
-      end = { staff: start.staff, p3: across?.p3 ?? start.p3, p4: tool.level === 'both' ? levelOn(start.staff, up.y) : start.p4 };
-    } else if (dragged && tool.shape === 'reach') end = editor.placeAt(up);
-    params = tool.make(start, end, facts);
+  const ends = endsOf(tool, { editor, staves: layout(state.rust).staves }, view.pageAt(from.x, from.y), up, dragged);
+  if (!ends) {
+    message('There is no staff to put it on: add one first (F, then click the paper)', true);
+    return;
   }
+  if (tool.shape === 'text') {
+    typeText(tool, ends.from);
+    return;
+  }
+  const params = tool.make(ends.from, ends.to, facts);
   if (!params) return;
-  const made = params;
-  const change = edit((ed) => ed.insertItem(made, `Insert ${tool.noun()}`));
+  const change = edit((ed) => ed.insertItem(params, `Insert ${tool.noun()}`));
   if (change?.label) {
     tool.placed?.();
     showPreview(to, null);
@@ -1518,6 +1364,7 @@ function typeText(tool: Tool, place: Place) {
   textEditor.begin(target, null);
 }
 
+/** Takes the gestures on the page. */
 function bindPointer() {
   interaction = bindInteraction(ui.viewport, ui.band, {
     editor: () => state.editor,
@@ -1559,7 +1406,7 @@ function bindPointer() {
   ui.viewport.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'touch') pointer = { x: e.clientX, y: e.clientY };
     const p = view.pageAt(e.clientX, e.clientY);
-    ui.cursor.textContent = state.score ? `x ${Math.round(p.x)}  y ${Math.round(p.y)}  (${(p.x / 4000).toFixed(2)} in, ${(p.y / 4000).toFixed(2)} in)` : '';
+    ui.cursor.textContent = state.score ? `x ${Math.round(p.x)}  y ${Math.round(p.y)}  (${inches(p.x).toFixed(2)} in, ${inches(p.y).toFixed(2)} in)` : '';
   });
 }
 
@@ -1580,6 +1427,7 @@ function followVisualViewport() {
   visible.addEventListener('scroll', fit);
 }
 
+/** Opens the files dropped on the window. */
 function bindDrop() {
   const hint = (show: boolean) => (ui.dropHint.hidden = !show);
   window.addEventListener('dragover', (e) => {
@@ -1605,11 +1453,18 @@ function settleFocus() {
   if (!active || active === document.body || ui.app.querySelector('.appbar')!.contains(active)) ui.viewport.focus();
 }
 
-/** The editor's commands, as menus of entries: the `?` dialog lists them. */
-let menus: Menu[] = [];
+/** Zooms by one of WinScore's steps. */
+function zoomBy(step: 1 | -1) {
+  view.setZoom(stepZoom(view.zoom, step));
+}
 
-function bindMenus() {
-  menus = appMenus({
+/** Undoes or redoes a step of the page shown. */
+const undo = () => edit((editor) => editor.undo());
+const redo = () => edit((editor) => editor.redo());
+
+/** The editor's commands, as menus of entries: the `?` dialog lists them. */
+const menus = memoLast((): Menu[] =>
+  appMenus({
     hasScore: () => state.score !== null,
     hasSelection: () => selection().length > 0,
     run: runCommand,
@@ -1630,8 +1485,8 @@ function bindMenus() {
     desktop: desktop !== null,
     exportSvg: () => void exportSvg(),
     print: () => void print(),
-    undo: () => edit((editor) => editor.undo()),
-    redo: () => edit((editor) => editor.redo()),
+    undo,
+    redo,
     cut: clipboard.cut,
     copy: clipboard.copy,
     paste: clipboard.paste,
@@ -1640,116 +1495,70 @@ function bindMenus() {
     selectAll,
     undoLabel: () => state.editor?.undoLabel() ?? null,
     redoLabel: () => state.editor?.redoLabel() ?? null,
-    zoomIn: () => view.setZoom(stepZoom(view.zoom, 1)),
-    zoomOut: () => view.setZoom(stepZoom(view.zoom, -1)),
+    zoomIn: () => zoomBy(1),
+    zoomOut: () => zoomBy(-1),
     fitWidth: () => view.fitWidth(),
     actualSize: () => view.setZoom(100),
     panelShown: () => state.panel,
     togglePanel: () => setPanel(!state.panel),
     shortcuts: showShortcuts,
-    mcp: desktop ? () => void showMcp(desktop!) : undefined,
+    mcp: desktop ? () => void showMcp() : undefined,
     tools: () => tools,
     tool: () => toolbar.tool?.id ?? null,
     chooseTool: (id) => toolbar.choose(id),
-  });
-}
+  }),
+);
 
-/** The `?` dialog: every command of the menus as a button, as they are now, then keys and gestures. */
+/** The `?` dialog: every command of the menus, then keys and gestures. */
 function showShortcuts() {
-  if (ui.shortcuts.open) return;
-  ui.commandList.replaceChildren(...menus.map(commandSection));
-  ui.shortcuts.showModal();
-  // Opened on its Close button, the dialog would start scrolled to the end on a small screen.
-  ui.shortcuts.scrollTop = 0;
-}
-
-/** One menu's entries as buttons, which close the dialog and run them: a row of them as small ones after its name. */
-function commandSection(menu: Menu): HTMLElement {
-  const text = (className: string, textContent: string) => Object.assign(document.createElement('span'), { className, textContent });
-  const button = (action: Action, small = false) => {
-    const b = Object.assign(document.createElement('button'), { type: 'button', className: small ? 'command small' : 'command', title: action.title ?? '', disabled: !(action.enabled?.() ?? true) });
-    if (action.id) b.dataset.action = action.id;
-    if (action.checked) b.setAttribute('aria-pressed', String(action.checked()));
-    b.append(text('command-label', labelOf(action)), ...(action.hint && !small ? [text('command-hint', action.hint)] : []));
-    b.addEventListener('click', () => {
-      ui.shortcuts.close();
-      action.run();
-      settleFocus();
-    });
-    return b;
-  };
-  const items = menu.entries().flatMap((entry): HTMLElement[] => {
-    if (entry === 'separator') return [];
-    if ('heading' in entry) return [text('command-heading', entry.heading)];
-    if ('row' in entry) {
-      const row = Object.assign(document.createElement('div'), { className: 'command-row' });
-      row.append(text('command-row-label', entry.row), ...entry.actions.map((action) => button(action, true)));
-      return [row];
-    }
-    return [button(entry)];
-  });
-  const section = document.createElement('section');
-  section.append(Object.assign(document.createElement('h3'), { textContent: menu.label }), ...items);
-  return section;
-}
-
-function bindStart() {
-  ui.startNew.addEventListener('click', () => void newScore());
-  ui.startOpen.addEventListener('click', () => void chooseFiles());
+  showCommands(ui.shortcuts, ui.commandList, menus(), settleFocus);
 }
 
 /** Shortcuts that act on the whole app: open, save, print, help, the pages. */
 function onAppKey(e: KeyboardEvent) {
-  if (document.querySelector('dialog[open]')) return;
-  if (e.key === 'F1') {
-    e.preventDefault();
-    showShortcuts();
-    return;
-  }
-  // SCORE's NB and NX: the previous and the next page (not while a text is typed, which belongs to the page shown).
-  if ((e.key === 'F2' || e.key === 'F3') && !e.metaKey && !e.ctrlKey && !e.altKey && !textFocused()) {
-    e.preventDefault();
-    stepPage(e.key === 'F2' ? -1 : 1);
-    return;
-  }
-  const command = e.metaKey || e.ctrlKey;
-  if (!command) return;
-  if (e.altKey && !e.shiftKey && e.code === 'KeyS') {
-    e.preventDefault();
-    if (state.score) void saveAll();
-    return;
-  }
-  if (e.altKey) return;
-  const action = { o: () => void chooseFiles(), s: () => void save(), p: () => void print() }[e.key.toLowerCase()];
-  if (!action || e.shiftKey) return;
+  const command = appCommand(e);
+  const pages = command === 'previous-page' || command === 'next-page';
+  // A text that is typed belongs to the page shown, which stays.
+  if (!command || dialogOpen() || (pages && isTextField(document.activeElement))) return;
   e.preventDefault();
-  if (state.score || e.key.toLowerCase() === 'o') action();
+  // Without a score there is nothing to save or print.
+  if ((command === 'save' || command === 'save-all' || command === 'print') && !state.score) return;
+  const actions: Record<AppCommand, () => void> = {
+    help: showShortcuts,
+    'previous-page': () => stepPage(-1),
+    'next-page': () => stepPage(1),
+    open: () => void chooseFiles(),
+    save: () => void save(),
+    'save-all': () => void saveAll(),
+    print: () => void print(),
+  };
+  actions[command]();
 }
 
+/** Takes the controls of the app bar, the start screen and the panel, the keys, the page and dropped files. */
 function bindControls() {
   ui.file.addEventListener('change', () => {
     const files = [...(ui.file.files ?? [])];
     if (files.length > 0) void openFiles(files, chooserAdds);
     ui.file.value = '';
   });
-  ui.zoomIn.addEventListener('click', () => view.setZoom(stepZoom(view.zoom, 1)));
-  ui.zoomOut.addEventListener('click', () => view.setZoom(stepZoom(view.zoom, -1)));
+  ui.zoomIn.addEventListener('click', () => zoomBy(1));
+  ui.zoomOut.addEventListener('click', () => zoomBy(-1));
   ui.zoom.addEventListener('change', () => view.setZoom(Number(ui.zoom.value)));
   ui.fit.addEventListener('click', () => view.fitWidth());
-  ui.undo.addEventListener('click', () => edit((editor) => editor.undo()));
-  ui.redo.addEventListener('click', () => edit((editor) => editor.redo()));
+  ui.undo.addEventListener('click', undo);
+  ui.redo.addEventListener('click', redo);
   ui.togglePanel.addEventListener('click', () => setPanel(!state.panel));
   ui.help.addEventListener('click', showShortcuts);
   ui.app.querySelectorAll<HTMLButtonElement>('.appbar button').forEach((button) => button.addEventListener('click', settleFocus));
   if (MOD !== '⌘') ui.shortcuts.querySelectorAll('kbd.mod').forEach((k) => (k.textContent = 'Ctrl'));
   window.addEventListener('keydown', onAppKey);
   window.addEventListener('keydown', (e) => {
-    if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey) return;
-    if (e.key === '+' || e.key === '=') view.setZoom(stepZoom(view.zoom, 1));
-    if (e.key === '_') view.setZoom(stepZoom(view.zoom, -1));
+    const step = zoomStep(e);
+    if (step !== null && !isTextField(e.target)) zoomBy(step);
   });
-  bindMenus();
-  bindStart();
+  ui.startNew.addEventListener('click', () => void newScore());
+  ui.startOpen.addEventListener('click', () => void chooseFiles());
   bindPointer();
   bindDrop();
   bindPanelGrip(ui.panel, ui.panelGrip);
@@ -1774,20 +1583,16 @@ async function applyQuery() {
 
 /** A failure that leaves the app unusable, shown over the page area. */
 function fatal(title: string, err: unknown) {
-  const box = document.createElement('div');
-  box.className = 'fatal';
-  const heading = Object.assign(document.createElement('strong'), { textContent: title });
-  const detail = Object.assign(document.createElement('p'), { textContent: String(err) });
-  box.append(heading, detail);
-  ui.stage.append(box);
+  ui.stage.append(element('div', { className: 'fatal' }, [element('strong', {}, [title]), element('p', {}, [String(err)])]));
   message(`${title}: ${String(err)}`, true);
 }
 
+/** The scores bundled with the app; none, with a message, when their list cannot be read. */
 async function loadSamples(): Promise<Sample[]> {
   try {
-    return (await (await fetch('samples/index.json')).json()) as Sample[];
+    return (await (await fetched('samples/index.json')).json()) as Sample[];
   } catch (err) {
-    message(`Samples are not available: ${String(err)}`, true);
+    message(`Samples are not available: ${messageOf(err)}`, true);
     return [];
   }
 }
@@ -1800,42 +1605,25 @@ const MAX_RENDER_PX = 4000;
 /** Above and below the staves an image of some of them shows, in engine units (half an inch). */
 const RENDER_MARGIN = 2000;
 
-/** The staves with their bottom and top lines' heights on the page. */
-function staffLines() {
-  return [...scoreLayout().staves]
-    .map(([number, s]) => ({ number, lines: s.lines, bottom: s.y0 + s.lowest * s.step, top: s.y0 + (s.lowest + 2 * (s.lines - 1)) * s.step }))
-    .sort((a, b) => a.number - b.number);
-}
-
-/** The page, or staves `staves` of it, drawn as the window draws it, as a PNG (base64). */
+/** The page, or staves `staves` of it, drawn as the window draws it at `zoom` percent (smaller where it would be too large), as a PNG (base64); throws when there are no such staves. */
 async function renderPng(zoom: number, staves: [number, number] | null, withSelection: boolean) {
   await loadFaces(state.rust.texts);
   const paper = paperBox();
-  let box = paper;
-  if (staves) {
-    const [low, high] = [Math.min(...staves), Math.max(...staves)];
-    const shown = staffLines().filter((s) => s.number >= low && s.number <= high);
-    if (shown.length === 0) throw new Error(`There are no staves from ${low} to ${high}`);
-    const bottom = Math.min(...shown.map((s) => s.bottom));
-    const top = Math.max(...shown.map((s) => s.top));
-    box = { ...paper, y0: Math.max(paper.y0, bottom - RENDER_MARGIN), y1: Math.min(paper.y1, top + RENDER_MARGIN) };
-  }
-  let k = cssPerUnit(zoom);
-  k = Math.min(k, MAX_RENDER_PX / (box.x1 - box.x0), MAX_RENDER_PX / (box.y1 - box.y0));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round((box.x1 - box.x0) * k));
-  canvas.height = Math.max(1, Math.round((box.y1 - box.y0) * k));
-  const ctx = canvas.getContext('2d')!;
+  const box = staves ? stavesBox(paper, layout(state.rust).staves, staves, RENDER_MARGIN) : paper;
+  if (!box) throw new Error(`There are no staves from ${Math.min(...staves!)} to ${Math.max(...staves!)}`);
+  const { width, height, transform } = frameOf(box, zoom, MAX_RENDER_PX);
+  const canvas = element('canvas', { width, height });
   const highlights = withSelection ? selection().map((item) => ({ list: state.rust, item })) : [];
-  paint(ctx, { transform: { k, ox: -box.x0 * k, oy: box.y1 * k }, paper, layers: layers(), highlights });
-  return { data: canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, ''), width: canvas.width, height: canvas.height };
+  paint(canvas.getContext('2d')!, { transform, paper, layers: layers(), highlights });
+  return { data: canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, ''), width, height };
 }
 
+/** What assistants read and do of the window. */
 const mcpHost: McpHost = {
   score: () => state.score,
   editor: () => state.editor,
-  file: () => ({ name: state.page?.fileName ?? '', path: state.page?.path ?? null, modified: state.page?.modified ?? false }),
-  pages: () => state.pages.map((page) => ({ name: page.fileName, path: page.path, modified: page.modified })),
+  file: () => (state.page ? tabOf(state.page) : { name: '', path: null, modified: false }),
+  pages: () => state.pages.map(tabOf),
   current: () => state.current,
   showPage: goToPage,
   closePage(index) {
@@ -1860,8 +1648,8 @@ const mcpHost: McpHost = {
     return step;
   },
   select: (indices) => select(indices, true),
-  undo: () => edit((editor) => editor.undo())?.label || null,
-  redo: () => edit((editor) => editor.redo())?.label || null,
+  undo: () => undo()?.label || null,
+  redo: () => redo()?.label || null,
   facts,
   context(index) {
     const score = state.score;
@@ -1873,14 +1661,14 @@ const mcpHost: McpHost = {
   },
   nameOf,
   paramNames,
-  staves: staffLines,
+  staves: () => [...layout(state.rust).staves].sort((a, b) => a.number - b.number),
   paper() {
     const box = paperBox();
     return { width: box.x1 - box.x0, height: box.y1 - box.y0 };
   },
   render: renderPng,
   open: async (path, add) => void (await readPaths([path], add)),
-  newScore: (add) => (add && state.page ? newPage() : openScore(Score.empty(), 'untitled.mus')),
+  newScore: (add) => (add && state.page ? newPage() : openScore(Score.empty(), UNTITLED)),
   async save(path) {
     const page = state.page;
     const target = path ?? page?.path;
@@ -1892,6 +1680,7 @@ const mcpHost: McpHost = {
     const saved: string[] = [];
     const withoutFile: string[] = [];
     for (const page of state.pages.filter((p) => p.modified)) {
+      if (!state.pages.includes(page)) continue; // closed while another was written
       if (page.path) {
         await writePage(page, page.path);
         saved.push(page.path);
@@ -1913,37 +1702,14 @@ let scriptsAllowed = true;
 /** Answers MCP messages: the desktop app's clients, and tests through `window.keaton.mcp`. */
 const mcp = createMcpServer(mcpHost);
 
-/** The MCP dialog: whether assistants may control the window, and how to connect them. */
-async function showMcp(app: NonNullable<typeof desktop>) {
-  const dialog = ui.mcpDialog;
-  const enabled = dialog.querySelector<HTMLInputElement>('#mcp-enabled')!;
-  const scripts = dialog.querySelector<HTMLInputElement>('#mcp-scripts')!;
-  const fill = (status: Awaited<ReturnType<typeof app.mcpStatus>>) => {
-    enabled.checked = status.enabled;
-    scripts.checked = scriptsAllowed = status.scripts;
-    scripts.disabled = !status.enabled;
-    dialog.querySelector('#mcp-state')!.textContent = status.error
-      ? `Not available: ${status.error}`
-      : status.enabled
-        ? `Listening at ${status.url}`
-        : 'Off: assistants cannot reach Keaton.';
-    dialog.querySelector<HTMLInputElement>('#mcp-http')!.value = `claude mcp add --transport http --scope user keaton ${status.url}`;
-    dialog.querySelector<HTMLInputElement>('#mcp-stdio')!.value = `"${status.executable}" --mcp-stdio`;
-  };
-  fill(await app.mcpStatus());
-  enabled.onchange = async () => fill(await app.setMcpEnabled(enabled.checked));
-  scripts.onchange = async () => fill(await app.setMcpScripts(scripts.checked));
-  dialog.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
-    button.onclick = () => {
-      const field = dialog.querySelector<HTMLInputElement>(`#${button.dataset.copy}`)!;
-      field.select();
-      document.execCommand('copy');
-      void navigator.clipboard?.writeText(field.value).catch(() => {});
-      button.textContent = 'Copied';
-      setTimeout(() => (button.textContent = 'Copy'), 1500);
-    };
-  });
-  if (!dialog.open) dialog.showModal();
+/** The desktop app's MCP dialog. */
+async function showMcp() {
+  if (!desktop) return;
+  try {
+    await showMcpDialog(ui.mcpDialog, desktop, (allowed) => (scriptsAllowed = allowed));
+  } catch (err) {
+    failed(err);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1952,11 +1718,6 @@ async function showMcp(app: NonNullable<typeof desktop>) {
 /** Whether the page has started, so files opened from outside can be taken. */
 let started = false;
 
-function textFocused(): boolean {
-  const active = document.activeElement;
-  return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || (active instanceof HTMLElement && active.isContentEditable);
-}
-
 /** The files the system asked the desktop app to open (Finder, a drop): pages added to the score open, else opened together. */
 async function takeOpened() {
   if (!desktop || !started) return;
@@ -1964,10 +1725,10 @@ async function takeOpened() {
   if (paths.length > 0) await openPaths(paths, state.page !== null);
 }
 
-/** The menu bar's commands, files opened from outside and closing, in the desktop app. */
+/** Takes the menu bar's commands, files opened from outside and closing, in the desktop app. */
 function bindDesktop(app: NonNullable<typeof desktop>) {
   document.title = 'Keaton';
-  const zoom = (step: 1 | -1) => state.score && view.setZoom(stepZoom(view.zoom, step));
+  const textFocused = () => isTextField(document.activeElement);
   const commands: Record<string, () => void> = {
     new: () => void newScore(),
     open: () => void chooseFiles(),
@@ -1982,25 +1743,21 @@ function bindDesktop(app: NonNullable<typeof desktop>) {
     'export-svg': () => void exportSvg(),
     print: () => void print(),
     // In a text field, and in a text typed on the page, Undo and Redo are its own.
-    undo: () => (textEditor.active ? textEditor.undo() : textFocused() ? document.execCommand('undo') : edit((editor) => editor.undo())),
-    redo: () => (textEditor.active ? textEditor.redo() : textFocused() ? document.execCommand('redo') : edit((editor) => editor.redo())),
+    undo: () => (textEditor.active ? textEditor.undo() : textFocused() ? document.execCommand('undo') : undo()),
+    redo: () => (textEditor.active ? textEditor.redo() : textFocused() ? document.execCommand('redo') : redo()),
     duplicate: () => !textFocused() && duplicate(),
     delete: () => !textFocused() && selection().length > 0 && edit((editor) => editor.deleteSelection()),
-    'zoom-in': () => zoom(1),
-    'zoom-out': () => zoom(-1),
+    'zoom-in': () => state.score && zoomBy(1),
+    'zoom-out': () => state.score && zoomBy(-1),
     'actual-size': () => state.score && view.setZoom(100),
     fit: () => state.score && view.fitWidth(),
     panel: () => state.score && setPanel(!state.panel),
     shortcuts: showShortcuts,
-    mcp: () => void showMcp(app),
-    'default-app': () =>
-      void app.makeDefault().then(
-        (said) => message(said),
-        (err) => failed(err),
-      ),
+    mcp: () => void showMcp(),
+    'default-app': () => void app.makeDefault().then((said) => message(said), failed),
   };
   app.onMenu((id) => {
-    const modal = document.querySelector('dialog[open]');
+    const modal = dialogOpen();
     if (modal && id !== 'undo' && id !== 'redo' && id !== 'mcp') return;
     commands[id]?.();
     if (!modal) settleFocus();
@@ -2017,6 +1774,7 @@ function bindDesktop(app: NonNullable<typeof desktop>) {
   app.ready();
 }
 
+/** Starts the app: the desktop app's side, the WebAssembly module, the controls, then what the address asks for. */
 async function main() {
   if (desktop) bindDesktop(desktop);
   try {

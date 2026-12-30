@@ -18,14 +18,21 @@
 // fingers pinch to zoom; a long press adds or removes an item, and dragging
 // on from it draws a box; a double tap opens an item. While a group command
 // waits for its area, one finger draws the box and a tap answers it.
+import { dialogOpen, isField } from './dom';
 import type { Change, Editor } from './editor';
+import { distance, glideSpeed, picked, toggled, type Client, type Sample } from './gestures';
+import { pageCommand, withCommand } from './keys';
 import type { Point } from './view';
 
+/** What the gestures ask of the app. Positions are client pixels unless called page points. */
 export interface Hooks {
+  /** The editor of the page shown; null while no score is open. */
   editor(): Editor | null;
   /** The item under a client position, if any; `coarse` for a finger, which picks from further away. */
   itemAt(clientX: number, clientY: number, coarse?: boolean): number | null;
+  /** The page point under a client position. */
   pageAt(clientX: number, clientY: number): Point;
+  /** The zoom in percent. */
   zoom(): number;
   /** Zooms so that page point `at` lies under the client position (a pinch). */
   zoomAt(zoom: number, at: Point, clientX: number, clientY: number): void;
@@ -35,6 +42,7 @@ export interface Hooks {
   selectAll(): void;
   /** After an edit; `live` while a drag is still in progress. */
   edited(change: Change | null, live: boolean): void;
+  /** An edit could not be made. */
   failed(err: unknown): void;
   /** Runs a SCORE command line on the selection. */
   command(line: string): void;
@@ -52,11 +60,13 @@ export interface Hooks {
   handleBegin(handle: number, clientX: number, clientY: number): boolean;
   /** Drags the handle held; `constrain` is Shift, `free` (⌘/Ctrl) leaves the guides out. */
   handleTo(clientX: number, clientY: number, constrain: boolean, free: boolean): void;
+  /** Lets go of it: as one undo step, or (`commit` false) with the item as it was. */
   handleEnd(commit: boolean): void;
   /** A move of the selection takes hold at a page point. */
   moveBegin(at: Point): void;
   /** Where the selection goes for the cursor at `at`: onto a guide nearby unless `free`. */
   moveTo(at: Point, free: boolean): Point;
+  /** The move is over, one way or the other. */
   moveEnd(): void;
   /** The mouse or pen moved over the page with no gesture in progress. */
   hover(clientX: number, clientY: number): void;
@@ -68,65 +78,56 @@ export interface Hooks {
   insert(from: Client, to: Client, dragged: boolean): void;
 }
 
-/** A position in client pixels. */
-export interface Client {
-  x: number;
-  y: number;
-}
-
+/** The mouse moves this far before a press becomes a drag or a box. */
 const DRAG_THRESHOLD_PX = 4;
 /** A finger moves this far before a touch becomes a pan, drag or box. */
 const TOUCH_SLOP_PX = 8;
+/** A finger that rests this long is a long press; two taps within this time, at one place, are a double tap. */
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 350;
+const DOUBLE_TAP_PX = 3 * TOUCH_SLOP_PX;
 /** A pan glides on after the finger lifts, slowing with this time constant (as a native scroll does). */
 const GLIDE_MS = 325;
 
-/** WinScore's edit-mode keys: steps in P3 spaces and P4 scale steps. */
-const MOVES: Record<string, [number, number]> = {
-  ArrowLeft: [-1, 0],
-  ArrowRight: [1, 0],
-  ArrowUp: [0, 1],
-  ArrowDown: [0, -1],
-  PageUp: [0, 4],
-  PageDown: [0, -4],
-  Home: [-10, 0],
-  End: [10, 0],
-};
+/** A glide slower than this, in pixels a millisecond, has ended. */
+const GLIDE_END = 0.02;
+/** How many of a pan's last positions are kept for the speed it glides on with. */
+const PAN_SAMPLES = 8;
 
-/** A finger's position at a time, for the speed a pan glides on with. */
-interface Sample {
-  x: number;
-  y: number;
-  t: number;
-}
-
+/** What the pointer or the fingers are doing; `x` and `y` where it began. */
 type Gesture =
+  /** The mouse button went down on an item, which stayed or became selected (`onItem`). */
   | { kind: 'press'; x: number; y: number; onItem: boolean }
   /** A press in an insertion mode, from where it went down. */
   | { kind: 'insert'; x: number; y: number }
+  /** The selection moves. */
   | { kind: 'drag' }
+  /** One of its handles moves. */
   | { kind: 'handle' }
+  /** A box over the page, `drawn` once it is more than a click. */
   | { kind: 'box'; x: number; y: number; drawn: boolean }
+  /** The page moves, from where it was scrolled to; `samples` of a finger. */
   | { kind: 'pan'; x: number; y: number; left: number; top: number; samples?: Sample[] }
   /** A finger down that has not moved yet; `held` after a long press. */
   | { kind: 'touch'; x: number; y: number; hit: number | null; handle: number | null; onSelected: boolean; held: boolean; timer: number }
+  /** Two fingers, from their distance and the zoom then; `at` the page point between them. */
   | { kind: 'pinch'; distance: number; zoom: number; at: Point };
 
 type Touch = Extract<Gesture, { kind: 'touch' }>;
 type BoxGesture = Extract<Gesture, { kind: 'box' }>;
-
-function isTyping(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
-}
 
 /** A slider or a colour picker: a field with no typing of its own to undo. */
 function isPicker(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement && (target.type === 'range' || target.type === 'color');
 }
 
-/** Shows the box being drawn, in client coordinates, over `band`'s offset parent. */
-function showBand(band: HTMLElement, from: { x: number; y: number }, to: { x: number; y: number } | null) {
+/** The client position of `e`. */
+function clientOf(e: PointerEvent): Client {
+  return { x: e.clientX, y: e.clientY };
+}
+
+/** Shows the box being drawn between client positions with `band`; `to` null hides it. */
+function showBand(band: HTMLElement, from: Client, to: Client | null) {
   band.hidden = to === null;
   if (!to) return;
   const origin = (band.offsetParent ?? document.body).getBoundingClientRect();
@@ -138,19 +139,24 @@ function showBand(band: HTMLElement, from: { x: number; y: number }, to: { x: nu
   });
 }
 
+/** Takes the gestures and keys of the page in `viewport`, a box drawn shown with `band`, for as long as the page lives. `busy` is whether a gesture is in progress. */
 export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks: Hooks): { busy(): boolean } {
   let gesture: Gesture | null = null;
+  /** Where the selection or the handle held goes at the next frame. */
   let pending: { at: Point; constrain: boolean; free: boolean } | null = null;
   let pendingHandle: { x: number; y: number; constrain: boolean; free: boolean } | null = null;
   /** Fingers on the page, by pointer id. */
-  const touches = new Map<number, { x: number; y: number }>();
+  const touches = new Map<number, Client>();
   /** The finger a one-finger touch gesture follows. */
   let finger = -1;
+  /** The kind of pointer that was pressed last (PointerEvent.pointerType). */
   let lastPointer = '';
   let lastTap: Sample | null = null;
+  /** The animation frames asked for, 0 for none. */
   let glide = 0;
   let pinchFrame = 0;
 
+  /** Runs an edit and shows its outcome. */
   const run = (action: (editor: Editor) => Change | null) => {
     const editor = hooks.editor();
     if (!editor) return;
@@ -161,6 +167,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     }
   };
 
+  /** Moves the selection to where the last pointer event put it. */
   const flushDrag = () => {
     const editor = hooks.editor();
     if (!pending || !editor) return;
@@ -169,6 +176,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     hooks.edited(null, true);
   };
 
+  /** Ends a move, if one is in progress. */
   const endDrag = (commit: boolean) => {
     if (gesture?.kind !== 'drag') return;
     flushDrag();
@@ -192,6 +200,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     gesture = { kind: 'drag' };
   };
 
+  /** Drags the handle to where the last pointer event put it. */
   const flushHandle = () => {
     if (!pendingHandle) return;
     const { x, y, constrain, free } = pendingHandle;
@@ -206,6 +215,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     if (!scheduled) requestAnimationFrame(flushHandle);
   };
 
+  /** Ends a handle's drag, if one is in progress. */
   const endHandle = (commit: boolean) => {
     if (gesture?.kind !== 'handle') return;
     if (commit) flushHandle();
@@ -214,22 +224,31 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     hooks.handleEnd(commit);
   };
 
+  /** Selects `items` and tells the app; they are returned. */
   const select = (editor: Editor, items: number[]) => {
     editor.select(items);
     hooks.selected();
     return items;
   };
 
-  /** Selects `hit` as a plain click does: alone, or as the primary item if it is already selected. */
-  const pick = (editor: Editor, hit: number) => {
-    const current = editor.selection();
-    return select(editor, current.includes(hit) ? [...current.filter((i) => i !== hit), hit] : [hit]);
+  const pick = (editor: Editor, hit: number) => select(editor, picked(editor.selection(), hit));
+  const toggle = (editor: Editor, hit: number) => select(editor, toggled(editor.selection(), hit));
+
+  /** Selects nothing, if anything is selected. */
+  const deselect = (editor: Editor) => {
+    if (editor.selection().length > 0) select(editor, []);
   };
 
-  /** Shift-click: adds `hit` to the selection or takes it out. */
-  const toggle = (editor: Editor, hit: number) => {
-    const current = editor.selection();
-    return select(editor, current.includes(hit) ? current.filter((i) => i !== hit) : [...current, hit]);
+  /** Moves the page with a pan. */
+  const panTo = (pan: Extract<Gesture, { kind: 'pan' }>, at: Client) => {
+    viewport.scrollLeft = pan.left - (at.x - pan.x);
+    viewport.scrollTop = pan.top - (at.y - pan.y);
+  };
+
+  /** Draws a box on to `at`, once that is `slop` away from where it began. */
+  const boxTo = (box: BoxGesture, at: Client, slop: number) => {
+    box.drawn ||= distance(box, at) >= slop;
+    if (box.drawn) showBand(band, box, at);
   };
 
   /** A box drawn with the mouse or a finger is finished; a click answers a waiting group command too (WinScore reads it as a thin box). */
@@ -246,17 +265,17 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       return;
     }
     const editor = hooks.editor();
-    const panning = e.button === 1 || (e.button === 0 && (e.ctrlKey || e.metaKey));
+    const panning = e.button === 1 || (e.button === 0 && withCommand(e));
     if (panning) {
       e.preventDefault();
-      gesture = { kind: 'pan', x: e.clientX, y: e.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+      gesture = { kind: 'pan', ...clientOf(e), left: viewport.scrollLeft, top: viewport.scrollTop };
       viewport.setPointerCapture(e.pointerId);
       return;
     }
     if (e.button !== 0 || !editor) return;
     if (hooks.inserting() && editor.prompt() === null) {
-      gesture = { kind: 'insert', x: e.clientX, y: e.clientY };
-      hooks.insertPreview({ x: e.clientX, y: e.clientY }, { x: e.clientX, y: e.clientY });
+      gesture = { kind: 'insert', ...clientOf(e) };
+      hooks.insertPreview(clientOf(e), clientOf(e));
       viewport.setPointerCapture(e.pointerId);
       return;
     }
@@ -268,17 +287,13 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       return;
     }
     const hit = editor.prompt() === null ? hooks.itemAt(e.clientX, e.clientY) : null;
-    const current = editor.selection();
     if (hit === null) {
-      if (!e.shiftKey && current.length > 0 && editor.prompt() === null) {
-        editor.select([]);
-        hooks.selected();
-      }
+      if (!e.shiftKey && editor.prompt() === null) deselect(editor);
       hooks.clickedPaper(hooks.pageAt(e.clientX, e.clientY));
-      gesture = { kind: 'box', x: e.clientX, y: e.clientY, drawn: false };
+      gesture = { kind: 'box', ...clientOf(e), drawn: false };
     } else {
       const next = e.shiftKey ? toggle(editor, hit) : pick(editor, hit);
-      gesture = { kind: 'press', x: e.clientX, y: e.clientY, onItem: next.includes(hit) };
+      gesture = { kind: 'press', ...clientOf(e), onItem: next.includes(hit) };
     }
     viewport.setPointerCapture(e.pointerId);
   });
@@ -289,35 +304,34 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       return;
     }
     if (!gesture) {
-      if (hooks.inserting()) hooks.insertPreview({ x: e.clientX, y: e.clientY }, null);
+      if (hooks.inserting()) hooks.insertPreview(clientOf(e), null);
       else hooks.hover(e.clientX, e.clientY);
       return;
     }
     if (gesture.kind === 'insert') {
-      hooks.insertPreview({ x: e.clientX, y: e.clientY }, { x: gesture.x, y: gesture.y });
+      hooks.insertPreview(clientOf(e), { x: gesture.x, y: gesture.y });
       return;
     }
     if (gesture.kind === 'handle') {
-      handleTo(e.clientX, e.clientY, e.shiftKey, e.metaKey || e.ctrlKey);
+      handleTo(e.clientX, e.clientY, e.shiftKey, withCommand(e));
       return;
     }
     if (gesture.kind === 'pan') {
-      viewport.scrollLeft = gesture.left - (e.clientX - gesture.x);
-      viewport.scrollTop = gesture.top - (e.clientY - gesture.y);
+      panTo(gesture, clientOf(e));
       return;
     }
     if (gesture.kind === 'box') {
-      gesture.drawn ||= Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) >= DRAG_THRESHOLD_PX;
-      if (gesture.drawn) showBand(band, gesture, { x: e.clientX, y: e.clientY });
+      boxTo(gesture, clientOf(e), DRAG_THRESHOLD_PX);
       return;
     }
     if (gesture.kind === 'press') {
-      if (!gesture.onItem || Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < DRAG_THRESHOLD_PX) return;
+      if (!gesture.onItem || distance(gesture, clientOf(e)) < DRAG_THRESHOLD_PX) return;
       beginDrag(gesture.x, gesture.y);
     }
-    if (gesture.kind === 'drag') dragTo(e.clientX, e.clientY, e.shiftKey, e.metaKey || e.ctrlKey);
+    if (gesture.kind === 'drag') dragTo(e.clientX, e.clientY, e.shiftKey, withCommand(e));
   });
 
+  /** The button or the finger came up: the gesture takes its effect. */
   const release = (e: PointerEvent) => {
     if (e.pointerType === 'touch') {
       touchUp(e);
@@ -326,8 +340,8 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     if (gesture?.kind === 'insert') {
       const from = { x: gesture.x, y: gesture.y };
       gesture = null;
-      hooks.insert(from, { x: e.clientX, y: e.clientY }, Math.hypot(e.clientX - from.x, e.clientY - from.y) >= DRAG_THRESHOLD_PX);
-      hooks.insertPreview({ x: e.clientX, y: e.clientY }, null);
+      hooks.insert(from, clientOf(e), distance(from, clientOf(e)) >= DRAG_THRESHOLD_PX);
+      hooks.insertPreview(clientOf(e), null);
       return;
     }
     if (gesture?.kind === 'drag') endDrag(true);
@@ -359,19 +373,17 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
   // which swallows the click of the next tap anywhere (a tap that stops a fling is not a click).
   viewport.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
 
+  /** Ends a glide where it is. */
   const stopGlide = () => {
     cancelAnimationFrame(glide);
     glide = 0;
   };
 
-  /** Lets a touch pan run on after the finger lifts, at the speed of its last tenth of a second. */
+  /** Lets a touch pan run on after the finger lifts, slowing down. */
   const startGlide = (samples: Sample[], now: number) => {
-    const last = samples.at(-1);
-    const first = samples.find((s) => last && last.t - s.t <= 100);
-    if (!first || !last || last.t - first.t < 10 || now - last.t > 60) return;
-    let vx = (last.x - first.x) / (last.t - first.t);
-    let vy = (last.y - first.y) / (last.t - first.t);
-    if (Math.hypot(vx, vy) < 0.2) return;
+    const speed = glideSpeed(samples, now);
+    if (!speed) return;
+    let { x: vx, y: vy } = speed;
     let time = performance.now();
     const step = (frame: number) => {
       const dt = Math.min(50, frame - time);
@@ -381,12 +393,13 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
       const decay = Math.exp(-dt / GLIDE_MS);
       vx *= decay;
       vy *= decay;
-      glide = Math.hypot(vx, vy) > 0.02 ? requestAnimationFrame(step) : 0;
+      glide = Math.hypot(vx, vy) > GLIDE_END ? requestAnimationFrame(step) : 0;
     };
     glide = requestAnimationFrame(step);
   };
 
-  const panFrom = (id: number, at: { x: number; y: number }, t: number): Gesture => {
+  /** A pan by the finger `id`, from `at`. */
+  const panFrom = (id: number, at: Client, t: number): Gesture => {
     finger = id;
     return { kind: 'pan', x: at.x, y: at.y, left: viewport.scrollLeft, top: viewport.scrollTop, samples: [{ ...at, t }] };
   };
@@ -394,7 +407,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
   /** The first two fingers: their distance and the point between them. */
   const twoFingers = () => {
     const [a, b] = Array.from(touches.values());
-    return { distance: Math.max(1, Math.hypot(b!.x - a!.x, b!.y - a!.y)), x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 };
+    return { distance: Math.max(1, distance(a!, b!)), x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 };
   };
 
   /** Two fingers on the page: the page point between them stays between them as they move apart or together. */
@@ -403,6 +416,7 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     gesture = { kind: 'pinch', distance: start.distance, zoom: hooks.zoom(), at: hooks.pageAt(start.x, start.y) };
   };
 
+  /** Zooms to where the two fingers are now. */
   const pinchTo = () => {
     pinchFrame = 0;
     if (gesture?.kind !== 'pinch' || touches.size < 2) return;
@@ -416,11 +430,12 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     if (gesture?.kind === 'box') showBand(band, gesture, null);
   };
 
+  /** A finger came down: the first begins a touch (or a box, for a group command), the second a pinch. */
   const touchDown = (e: PointerEvent) => {
     // A pen or mouse gesture in progress keeps the page to itself.
     if (gesture && touches.size === 0) return;
     stopGlide();
-    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    touches.set(e.pointerId, clientOf(e));
     viewport.setPointerCapture(e.pointerId);
     if (touches.size === 2 && gesture?.kind !== 'drag' && gesture?.kind !== 'handle') {
       abandon();
@@ -431,13 +446,13 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     finger = e.pointerId;
     const editor = hooks.editor();
     if (editor?.prompt() != null) {
-      gesture = { kind: 'box', x: e.clientX, y: e.clientY, drawn: false };
+      gesture = { kind: 'box', ...clientOf(e), drawn: false };
       return;
     }
     const hit = editor ? hooks.itemAt(e.clientX, e.clientY, true) : null;
     const handle = editor ? hooks.handleAt(e.clientX, e.clientY, true) : null;
     const onSelected = hit !== null && editor!.selection().includes(hit);
-    const touch: Touch = { kind: 'touch', x: e.clientX, y: e.clientY, hit, handle, onSelected, held: false, timer: 0 };
+    const touch: Touch = { kind: 'touch', ...clientOf(e), hit, handle, onSelected, held: false, timer: 0 };
     touch.timer = window.setTimeout(() => {
       if (gesture !== touch || !editor) return;
       touch.held = true;
@@ -447,18 +462,18 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     gesture = touch;
   };
 
+  /** A finger moved: a touch becomes the gesture it moved into. */
   const touchMove = (e: PointerEvent) => {
-    const at = touches.get(e.pointerId);
-    if (!at || !gesture) return;
-    at.x = e.clientX;
-    at.y = e.clientY;
+    if (!touches.has(e.pointerId) || !gesture) return;
+    const at = clientOf(e);
+    touches.set(e.pointerId, at);
     if (gesture.kind === 'pinch') {
       if (pinchFrame === 0) pinchFrame = requestAnimationFrame(pinchTo);
       return;
     }
     if (e.pointerId !== finger) return;
     if (gesture.kind === 'touch') {
-      if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < TOUCH_SLOP_PX) return;
+      if (distance(gesture, at) < TOUCH_SLOP_PX) return;
       clearTimeout(gesture.timer);
       if (gesture.held) gesture = { kind: 'box', x: gesture.x, y: gesture.y, drawn: true };
       else if (gesture.handle !== null && hooks.handleBegin(gesture.handle, gesture.x, gesture.y)) gesture = { kind: 'handle' };
@@ -467,43 +482,37 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     }
     if (gesture.kind === 'handle') handleTo(e.clientX, e.clientY, false, false);
     else if (gesture.kind === 'pan') {
-      viewport.scrollLeft = gesture.left - (e.clientX - gesture.x);
-      viewport.scrollTop = gesture.top - (e.clientY - gesture.y);
-      gesture.samples?.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
-      if ((gesture.samples?.length ?? 0) > 8) gesture.samples!.shift();
-    } else if (gesture.kind === 'box') {
-      gesture.drawn ||= Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) >= TOUCH_SLOP_PX;
-      if (gesture.drawn) showBand(band, gesture, { x: e.clientX, y: e.clientY });
-    } else if (gesture.kind === 'drag') dragTo(e.clientX, e.clientY, false, false);
+      panTo(gesture, at);
+      gesture.samples = [...(gesture.samples ?? []), { ...at, t: e.timeStamp }].slice(-PAN_SAMPLES);
+    } else if (gesture.kind === 'box') boxTo(gesture, at, TOUCH_SLOP_PX);
+    else if (gesture.kind === 'drag') dragTo(e.clientX, e.clientY, false, false);
   };
 
+  /** A finger that came down and up in place: selects, puts a new item there, or opens what a second tap follows on. */
   const tap = (touch: Touch, e: PointerEvent) => {
     const editor = hooks.editor();
     if (!editor) return;
     // In an insertion mode a tap puts the new item there.
     if (hooks.inserting() && editor.prompt() === null) {
-      const at = { x: e.clientX, y: e.clientY };
-      hooks.insert(at, at, false);
+      hooks.insert(clientOf(e), clientOf(e), false);
       return;
     }
     // A tap on a handle keeps the selection it belongs to.
     if (touch.handle !== null) return;
     const previous = lastTap;
-    lastTap = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    lastTap = { ...clientOf(e), t: e.timeStamp };
     hooks.clicked(hooks.pageAt(e.clientX, e.clientY));
     if (touch.hit === null) {
-      if (editor.selection().length > 0) {
-        editor.select([]);
-        hooks.selected();
-      }
+      deselect(editor);
       hooks.clickedPaper(hooks.pageAt(e.clientX, e.clientY));
     } else pick(editor, touch.hit);
-    if (previous && e.timeStamp - previous.t < DOUBLE_TAP_MS && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 3 * TOUCH_SLOP_PX) {
+    if (previous && e.timeStamp - previous.t < DOUBLE_TAP_MS && distance(previous, clientOf(e)) < DOUBLE_TAP_PX) {
       lastTap = null;
       hooks.open(touch.hit, e.clientX, e.clientY);
     }
   };
 
+  /** A finger lifted: its gesture takes its effect; the one left of a pinch pans on. */
   const touchUp = (e: PointerEvent) => {
     if (!touches.delete(e.pointerId) || !gesture) return;
     if (gesture.kind === 'pinch') {
@@ -526,63 +535,63 @@ export function bindInteraction(viewport: HTMLElement, band: HTMLElement, hooks:
     gesture = null;
   };
 
+  /** Escape: cancels the gesture in progress, else deselects. */
+  const escape = () => {
+    switch (gesture?.kind) {
+      case 'drag':
+        return endDrag(false);
+      case 'handle':
+        return endHandle(false);
+      case 'box':
+        showBand(band, gesture, null);
+        gesture = null;
+        return;
+      case 'insert':
+        gesture = null;
+        hooks.insertPreview(null, null);
+        return;
+      default: {
+        const editor = hooks.editor();
+        if (editor) deselect(editor);
+      }
+    }
+  };
+
   window.addEventListener('keydown', (e) => {
-    const command = e.metaKey || e.ctrlKey;
-    const undoes = command && ['z', 'y'].includes(e.key.toLowerCase());
-    if ((isTyping(e.target) && !(undoes && isPicker(e.target))) || document.querySelector('dialog[open]')) return;
-    if (e.key === 'Escape' && gesture?.kind === 'drag') {
-      endDrag(false);
+    const command = pageCommand(e);
+    if (!command || dialogOpen()) return;
+    const history = command.kind === 'undo' || command.kind === 'redo';
+    if (isField(e.target) && !(history && isPicker(e.target))) return;
+    if (command.kind === 'escape') {
+      escape();
       return;
     }
-    if (e.key === 'Escape' && gesture?.kind === 'handle') {
-      endHandle(false);
-      return;
-    }
-    if (e.key === 'Escape' && gesture?.kind === 'box') {
-      showBand(band, gesture, null);
-      gesture = null;
-      return;
-    }
-    if (e.key === 'Escape' && gesture?.kind === 'insert') {
-      gesture = null;
-      hooks.insertPreview(null, null);
-      return;
-    }
-    if (command && e.key.toLowerCase() === 'z') {
+    if (history) {
       e.preventDefault();
-      run((editor) => (e.shiftKey ? editor.redo() : editor.undo()));
+      run((editor) => (command.kind === 'undo' ? editor.undo() : editor.redo()));
       return;
     }
-    if (command && e.key.toLowerCase() === 'y') {
-      e.preventDefault();
-      run((editor) => editor.redo());
-      return;
-    }
-    if (command && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
-      if (!hooks.editor()) return;
+    const editor = hooks.editor();
+    if (command.kind === 'select-all') {
+      if (!editor) return;
       // Not the browser's select-all of the page's text; a drag in progress keeps what it moves.
       e.preventDefault();
       if (!gesture) hooks.selectAll();
       return;
     }
-    const editor = hooks.editor();
-    if (!editor || editor.selection().length === 0 || command) return;
-    const move = MOVES[e.key];
-    if (move) {
-      e.preventDefault();
-      run((ed) => ed.moveSelection(move[0], move[1]));
-    } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      e.preventDefault();
-      run((ed) => ed.deleteSelection());
-    } else if (e.key === '[' || e.key === ']') {
-      run((ed) => ed.moveStaff(e.key === '[' ? 1 : -1));
-    } else if (e.key === 'Enter') {
-      // WinScore: Enter ends the edit and moves on to the next item.
-      e.preventDefault();
-      hooks.command(e.shiftKey ? 'B' : 'NEX');
-    } else if (e.key === 'Escape') {
-      editor.select([]);
-      hooks.selected();
+    if (!editor || editor.selection().length === 0) return;
+    e.preventDefault();
+    switch (command.kind) {
+      case 'move':
+        return run((ed) => ed.moveSelection(...command.by));
+      case 'staff':
+        return run((ed) => ed.moveStaff(command.by));
+      case 'delete':
+        return run((ed) => ed.deleteSelection());
+      case 'next':
+        return hooks.command('NEX');
+      case 'previous':
+        return hooks.command('B');
     }
   });
 

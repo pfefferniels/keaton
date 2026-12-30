@@ -5,6 +5,8 @@
 // carries the ones it uses as WOFF2 data, so it shows them wherever it is
 // opened. Without them a viewer takes the next family in the stack.
 
+import { fetched, toBase64 } from './files';
+
 /** A face as a text run of the SVG asks for it. */
 interface Wanted {
   family: string;
@@ -29,6 +31,7 @@ function firstFamily(stack: string): string {
   return (stack.split(',')[0] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2');
 }
 
+/** A CSS font-weight as a number: 400 for `normal` and what is not known. */
 function weightOf(value: string): number {
   if (value === 'bold') return 700;
   return Number(value) || 400;
@@ -75,18 +78,16 @@ function faceRules(): FaceRule[] {
   return rules;
 }
 
+/** Whether `rule` gives the face asked for. */
 function matches(rule: FaceRule, face: Wanted): boolean {
   const [low, high] = rule.weights;
   return rule.family === face.family && (rule.style === 'italic') === face.italic && low <= face.weight && face.weight <= high;
 }
 
+/** The font file at `url` as a data URL; throws when it cannot be fetched. */
 async function dataUrl(url: string): Promise<string> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  let binary = '';
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return `data:font/woff2;base64,${btoa(binary)}`;
+  const bytes = new Uint8Array(await (await fetched(url)).arrayBuffer());
+  return `data:font/woff2;base64,${toBase64(bytes)}`;
 }
 
 /**

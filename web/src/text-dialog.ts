@@ -1,26 +1,20 @@
 // Text items (code 16): a dialog that creates them, as SCORE's quick entry
 // `"text" staff P3 P4` does. A font from WinScore's font menu goes in front
 // of the text as its `_NN` code. Typing on the page is text-edit.ts.
-import { fontCodes, fontPrefix } from './commands';
+import { fontCodes, fontPrefix, withFont } from './commands';
 import type { Place } from './editor';
 
+/** A text as the dialog asks for it. */
 export interface NewText {
   text: string;
   /** P2, P3, P4. */
   params: number[];
 }
 
+/** The dialog for a new text. */
 export interface TextDialog {
   /** Asks for a new text at `place`; resolves with it, or null when cancelled. */
   create(place: Place): Promise<NewText | null>;
-}
-
-/** A leading font code `_NN`, as SCORE reads it. */
-const FONT_CODE = /^_\d\d/;
-
-/** `text` in font `code` (−1 leaves it as typed). */
-export function withFont(text: string, code: number): string {
-  return code < 0 ? text : fontPrefix(code) + text.replace(FONT_CODE, '');
 }
 
 /** Fills a font menu: "as typed" first, then WinScore's fonts by number. */
@@ -28,6 +22,7 @@ export function fillFontMenu(select: HTMLSelectElement, label = 'Font as typed')
   select.replaceChildren(new Option(label, '-1'), ...fontCodes().map((f) => new Option(`${fontPrefix(f.code)} ${f.name}`, String(f.code))));
 }
 
+/** The text dialog in `dialog`, whose fields it finds by their ids. */
 export function createTextDialog(dialog: HTMLDialogElement): TextDialog {
   const field = <T extends HTMLElement>(id: string) => dialog.querySelector<T>(`#${id}`)!;
   const text = field<HTMLInputElement>('text-value');

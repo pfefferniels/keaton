@@ -3,22 +3,22 @@
 // Several selected items are edited together: a setting shows their value where they agree
 // and "Mixed" where they do not, and a change sets it in every one of them
 // as one undo step.
-import { fillFontMenu } from './text-dialog';
+import { splitFont } from './commands';
+import { element } from './dom';
 import { choose, formatParam, isSet, reader, sameValue, sharedSections } from './item-fields';
+import type { Summary } from './items';
+import { fillFontMenu } from './text-dialog';
 import type { Change, ChoiceSetting, ColourSetting, Context, NumberSetting, P, PairSetting, Section, Setting } from './item-fields';
 
-export interface ItemSummary {
-  index: number;
-  code: number;
+/** What the panel shows of a selected item. */
+export interface ItemDetails extends Summary {
+  /** What its kind is called. */
   name: string;
-  staff: number;
-  p3: number;
-}
-
-export interface ItemDetails extends ItemSummary {
+  /** P1, P2, … */
   params: Float32Array;
   /** What its settings read from the rest of the score. */
   context: Context;
+  /** A text item's characters, null for any other. */
   text: string | null;
   /** Whether the Rust renderer drew anything for this item; asked only when it is selected alone. */
   drawn?: boolean;
@@ -27,6 +27,7 @@ export interface ItemDetails extends ItemSummary {
 /** The changes to one item, by index. */
 export type ItemChanges = [index: number, changes: Change[]];
 
+/** What the panel asks of the app. */
 export interface PanelHandlers {
   /** Selects these items, the last one primary. */
   selectItems(items: number[]): void;
@@ -40,17 +41,6 @@ export interface PanelHandlers {
   setText(index: number, text: string): void;
   /** Gives text items one of WinScore's fonts (`_NN`). */
   setFont(items: number[], code: number): void;
-}
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Record<string, string | number | boolean> = {},
-  children: (Node | string)[] = [],
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  Object.assign(node, props);
-  node.append(...children);
-  return node;
 }
 
 /** A selected item with its parameters as the settings read them. */
@@ -291,6 +281,7 @@ function settingRow(s: Setting, members: Member[], of: number, handlers: PanelHa
   return [label, body];
 }
 
+/** Where the browser keeps `unfoldedTitles`. */
 const UNFOLDED_KEY = 'keaton.unfolded';
 
 /** The titles of the groups left unfolded, for every item that has them. */
@@ -302,6 +293,7 @@ function unfoldedTitles(): Set<string> {
   }
 }
 
+/** Keeps whether the group `title` is open. */
 function rememberUnfolded(title: string, open: boolean) {
   const titles = unfoldedTitles();
   if (open) titles.add(title);
@@ -350,9 +342,8 @@ function fontMenu(items: number[], handlers: PanelHandlers): HTMLSelectElement {
 
 /** The characters of a text item, editable, and a font menu for it, which shows the font code the text starts with. */
 function textEditor(item: ItemDetails, stored: string, handlers: PanelHandlers): HTMLElement {
-  const code = /^_\d\d/.exec(stored)?.[0] ?? '';
   // Without a font code of its own what is typed keeps the item's font.
-  const text = stored.slice(code.length);
+  const { font: code, characters: text } = splitFont(stored);
   const input = element('input', { type: 'text', value: text, id: 'item-text', spellcheck: false, title: 'The text; Enter sets it' });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && input.value !== text) handlers.setText(item.index, input.value);
@@ -394,6 +385,7 @@ function actions(handlers: PanelHandlers): HTMLElement {
 
 const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>';
 
+/** What the panel says when there is nothing to show. */
 function emptyState(title: string, text: string): HTMLElement[] {
   return [element('h2', {}, [title]), element('p', { className: 'muted hint' }, [text])];
 }
@@ -423,7 +415,7 @@ function selectionHead(members: Member[], step: HTMLElement, handlers: PanelHand
   return [head, row];
 }
 
-/** The panel for the selected items, the primary one last. */
+/** Fills `section` with the panel for the selected items `items`, the primary one last; without a score or a selection with what to do for one. */
 export function renderSelection(section: HTMLElement, items: ItemDetails[], handlers: PanelHandlers, hasScore = true) {
   if (!hasScore) {
     section.replaceChildren(...emptyState('No score open', 'Start a new score or open one from the start screen.'));
@@ -437,8 +429,8 @@ export function renderSelection(section: HTMLElement, items: ItemDetails[], hand
       ...emptyState(
         'Nothing selected',
         touch
-          ? 'Tap an item on the page or in the list below. A long press adds to the selection; a long press and a drag select what is inside a box.'
-          : 'Click an item on the page or in the list below. Shift-click adds to the selection; dragging over empty paper selects what is inside.',
+          ? 'Tap an item on the page. A long press adds to the selection; a long press and a drag select what is inside a box.'
+          : 'Click an item on the page. Shift-click adds to the selection; dragging over empty paper selects what is inside.',
       ),
     );
     return;

@@ -6,9 +6,10 @@
 // SCORE's font codes (`_02`) do not show: every character has its font, set
 // by the bar above the page or ⌘B and ⌘I. A code typed out becomes the font.
 import { fontCodes, fontPrefix } from './commands';
-import type { Box, DisplayList } from './display';
+import { CELL_ASCENT, CELL_DESCENT, type Box, type DisplayList } from './display';
+import { dialogOpen, element, pixelRatio } from './dom';
 import { ascent } from './fonts';
-import type { Client } from './interaction';
+import type { Client } from './gestures';
 import { MOD } from './menu';
 import { toDevice, toPage, type Point, type Transform } from './view';
 
@@ -19,8 +20,10 @@ export interface Styled {
   fonts: number[];
 }
 
+/** A font code wherever a character may stand: `_nn`, or `__nn` for an outline font. */
 const FONT_CODE = /_(_?)(\d\d)/y;
 
+/** The font code of `font`. */
 const codeOf = (font: number) => (font >= 100 ? '_' : '') + fontPrefix(font % 100);
 
 /** Reads SCORE's font codes out of `coded`, which starts in `font`; `last` is the font it ends in. */
@@ -76,6 +79,7 @@ export interface FontFace {
   italic: boolean;
 }
 
+/** What a face has besides its family. */
 type Style = 'bold' | 'italic';
 
 /** A text drawn as typed so far. */
@@ -98,10 +102,18 @@ export interface TextLine {
   font: string;
 }
 
-/** A character cell's reach above and below the baseline, in em, as display.ts has it. */
-const ABOVE = 0.8;
-const BELOW = 0.25;
+/** Numbers per line in score-web's encoding. */
+const LINE_WORDS = 7;
 
+/** The lines of texts in score-web's `numbers` (Score.textLines), seven to a line: the item, the ends' x and y, the height, the escapement. `fonts` are the fonts of the items drawn; the others are left out. */
+export function readLines(numbers: Float32Array, fonts: Map<number | null, string>): (TextLine & { item: number })[] {
+  return Array.from({ length: Math.floor(numbers.length / LINE_WORDS) }, (_, i) => {
+    const [item = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0, height = 0, escapement = 0] = numbers.subarray(LINE_WORDS * i, LINE_WORDS * (i + 1));
+    return { item, from: { x: x0, y: y0 }, to: { x: x1, y: y1 }, height, escapement, font: fonts.get(item) ?? '' };
+  }).filter((line) => fonts.has(line.item));
+}
+
+/** The angle of a line in radians, clockwise. */
 const angleOf = (line: Pick<TextLine, 'escapement'>) => (line.escapement / 10) * (Math.PI / 180);
 
 /** How far page point `at` lies along `line` from its start, and above its baseline; paint.ts turns glyphs about a point an ascent above that. */
@@ -116,7 +128,22 @@ function onLine(line: TextLine, at: Point): { along: number; above: number } {
 export function covers(line: TextLine, at: Point, slack: number): boolean {
   const { along, above } = onLine(line, at);
   const length = Math.hypot(line.to.x - line.from.x, line.to.y - line.from.y);
-  return along >= -slack && along <= length + slack && above >= -BELOW * line.height - slack && above <= ABOVE * line.height + slack;
+  return along >= -slack && along <= length + slack && above >= -CELL_DESCENT * line.height - slack && above <= CELL_ASCENT * line.height + slack;
+}
+
+/** What `c` belongs to in a text: a word, a gap between words or the signs around them; null for no character. */
+function sortOf(c: string | undefined): 'word' | 'space' | 'sign' | null {
+  if (c === undefined) return null;
+  return /[\p{L}\p{N}\p{M}'’]/u.test(c) ? 'word' : /\s/.test(c) ? 'space' : 'sign';
+}
+
+/** Where the word at caret `i` of `text` starts and ends, as a double click selects it: the word after the caret, else what is before it. */
+export function wordAt(text: string, i: number): [from: number, to: number] {
+  const sort = sortOf(text[i]) === 'word' || i === 0 ? sortOf(text[i]) : sortOf(text[i - 1]);
+  let [from, to] = [i, i];
+  while (from > 0 && sortOf(text[from - 1]) === sort) from--;
+  while (to < text.length && sortOf(text[to]) === sort) to++;
+  return [from, to];
 }
 
 /** What is edited. */
@@ -131,7 +158,9 @@ export interface Target {
   done(coded: string | null, font: number): void;
 }
 
+/** The editor of one text at a time. */
 export interface TextEditor {
+  /** Whether a text is being edited. */
   readonly active: boolean;
   /** The text as typed so far, to be drawn in place of its item. */
   readonly drawn: DisplayList | null;
@@ -141,18 +170,24 @@ export interface TextEditor {
   end(keep: boolean): void;
   /** Draws the text again after the score changed around it. */
   refresh(): void;
+  /** Undoes and redoes within the text. */
   undo(): void;
   redo(): void;
   /** Puts the cursor and the selection where the text is now (scroll, zoom). */
   follow(): void;
 }
 
+/** Where texts are edited, and what that asks of the app. */
 export interface TextEditHooks {
+  /** Takes the field and the cursor, over the page. */
   stage: HTMLElement;
+  /** Has the pointer on the page. */
   viewport: HTMLElement;
   /** The bar above the page, whose controls do not end the editing. */
   bar: HTMLElement;
+  /** The faces of WinScore's fonts. */
   faces(): FontFace[];
+  /** The transform of the page now. */
   transform(): Transform;
   /** Shows the bar's controls while a text is edited; null puts the mode's own back. */
   showBar(controls: Node[] | null): void;
@@ -166,25 +201,31 @@ export interface TextEditHooks {
 
 /** The pointer takes the text from this far around it, in CSS pixels. */
 const REACH_PX = 5;
+/** Presses at one place within this time are double and triple clicks. */
 const MULTI_CLICK_MS = 400;
 /** Typing without a pause this long is one step of undo. */
 const PAUSE_MS = 800;
 
+/** The text at a step of its undo, with the selection then. */
 interface Snapshot extends Styled {
   start: number;
   end: number;
 }
 
+/** The editing of one text. */
 interface Session {
   target: Target;
+  /** The field that has the keyboard; the cursor and the selection as they are shown. */
   input: HTMLInputElement;
   caret: HTMLElement;
   range: HTMLElement;
+  /** The text now. */
   value: Styled;
   /** The coded text at the start, and as last drawn with its characters' places in it. */
   before: string;
   coded: string;
   at: number[];
+  /** The text as last drawn. */
   typed: Typed;
   /** The font of an empty text. */
   font: number;
@@ -192,6 +233,7 @@ interface Session {
   pen: { at: number; font: number } | null;
   /** The selection the last change left, which its undo step remembers. */
   selected: { start: number; end: number };
+  /** The steps to undo and to redo, the nearest last. */
   past: Snapshot[];
   future: Snapshot[];
   /** The last change, which the next one joins if it is alike and follows at once. */
@@ -202,14 +244,16 @@ interface Session {
   click: { x: number; y: number; time: number; count: number };
   /** Whether the bar has the pointer or the keyboard for a moment. */
   inBar: boolean;
+  /** Keeps the cursor in view when the page's part of the window changes. */
   resized: ResizeObserver;
 }
 
+/** Whether shortcuts go with ⌘ alone, or with Ctrl alone. */
 const isMac = MOD === '⌘';
 
+/** The text editor of the page `hooks` gives. */
 export function createTextEditor(hooks: TextEditHooks): TextEditor {
   let session: Session | null = null;
-  const dpr = () => window.devicePixelRatio || 1;
 
   // -------------------------------------------------------------------------
   // Where things are
@@ -220,6 +264,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     return { x: s.typed.carets[2 * n]!, y: s.typed.carets[2 * n + 1]! };
   };
 
+  /** The text's line on the page. */
   const lineOf = (s: Session): TextLine => ({
     from: caretAt(s, 0),
     to: caretAt(s, s.value.text.length),
@@ -234,37 +279,42 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     return (to.x - from.x) * Math.cos(angleOf(s.typed)) - (to.y - from.y) * Math.sin(angleOf(s.typed));
   };
 
+  /** The page point under a client position. */
   const pageAt = (at: Client) => {
     const origin = hooks.stage.getBoundingClientRect();
-    return toPage(hooks.transform(), (at.x - origin.left) * dpr(), (at.y - origin.top) * dpr());
+    return toPage(hooks.transform(), (at.x - origin.left) * pixelRatio(), (at.y - origin.top) * pixelRatio());
   };
 
-  const contains = (s: Session, at: Client) => covers(lineOf(s), pageAt(at), (REACH_PX * dpr()) / hooks.transform().k);
+  /** Whether the pointer at `at` is on the text. */
+  const contains = (s: Session, at: Client) => covers(lineOf(s), pageAt(at), (REACH_PX * pixelRatio()) / hooks.transform().k);
 
+  /** The caret nearest to client point `at`. */
   const nearest = (s: Session, at: Client) => {
     const x = onLine(lineOf(s), pageAt(at)).along;
     const distances = s.at.map((_, i) => Math.abs(along(s, i) - x));
     return distances.indexOf(Math.min(...distances));
   };
 
+  /** What is selected in the field. */
   const selection = (s: Session) => ({ start: s.input.selectionStart ?? 0, end: s.input.selectionEnd ?? 0 });
 
+  /** `TextEditor.follow`. */
   const follow = () => {
     const s = session;
     if (!s) return;
     const { start, end } = selection(s);
     const t = hooks.transform();
-    const scale = t.k / dpr();
-    const [above, height] = [ABOVE * s.typed.height * scale, (ABOVE + BELOW) * s.typed.height * scale];
+    const scale = t.k / pixelRatio();
+    const [above, height] = [CELL_ASCENT * s.typed.height * scale, (CELL_ASCENT + CELL_DESCENT) * s.typed.height * scale];
     const drop = ascent(lineOf(s)) * scale;
     const onStage = (i: number) => {
       const p = toDevice(t, caretAt(s, i).x, caretAt(s, i).y);
-      return { x: p.x / dpr(), y: p.y / dpr() };
+      return { x: p.x / pixelRatio(), y: p.y / pixelRatio() };
     };
-    const put = (element: HTMLElement, i: number) => {
+    const put = (mark: HTMLElement, i: number) => {
       const p = onStage(i);
-      element.style.transform = `translate(${p.x}px, ${p.y - drop}px) rotate(${angleOf(s.typed)}rad) translate(0, ${drop - above}px)`;
-      element.style.height = `${height}px`;
+      mark.style.transform = `translate(${p.x}px, ${p.y - drop}px) rotate(${angleOf(s.typed)}rad) translate(0, ${drop - above}px)`;
+      mark.style.height = `${height}px`;
     };
     const cursor = s.input.selectionDirection === 'backward' ? start : end;
     put(s.caret, cursor);
@@ -283,7 +333,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     if (!s) return;
     const { x, y } = caretAt(s, selection(s).end);
     const { height } = s.typed;
-    hooks.reveal({ x0: x - height / 4, x1: x + height / 4, y0: y - BELOW * height, y1: y + ABOVE * height });
+    hooks.reveal({ x0: x - height / 4, x1: x + height / 4, y0: y - CELL_DESCENT * height, y1: y + CELL_ASCENT * height });
   };
 
   // -------------------------------------------------------------------------
@@ -297,6 +347,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     return [s.value.fonts[start - 1] ?? s.value.fonts[0] ?? s.font];
   };
 
+  /** The face of a font, if WinScore has it. */
   const faceOf = (font: number) => hooks.faces().find((f) => f.font === font % 100);
 
   /** `font` with or without `style`, where its family has that face. */
@@ -327,6 +378,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     showFonts(s);
   };
 
+  /** Sets `style` where the selection is not all in it, else takes it off. */
   const toggle = (style: Style) => {
     const s = session;
     if (!s) return;
@@ -334,11 +386,10 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     setFonts((f) => styled(f, style, on));
   };
 
-  const fontMenu = document.createElement('select');
-  fontMenu.id = 'type-font';
-  fontMenu.title = 'Font';
+  const fontMenu = element('select', { id: 'type-font', title: 'Font' });
+  /** The bar's button for `style`. */
   const styleButton = (style: Style, label: string, title: string) => {
-    const button = Object.assign(document.createElement('button'), { type: 'button', textContent: label, title, className: `style-${style}` });
+    const button = element('button', { type: 'button', textContent: label, title, className: `style-${style}` });
     // The keyboard stays with the text.
     button.addEventListener('mousedown', (e) => e.preventDefault());
     button.addEventListener('click', () => {
@@ -364,17 +415,11 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     if (s && e.relatedTarget && e.relatedTarget !== s.input && !hooks.bar.contains(e.relatedTarget as Node)) end(true);
   });
 
-  const node = (tag: string, className: string, ...children: (Node | string)[]) => {
-    const made = document.createElement(tag);
-    made.className = className;
-    made.append(...children);
-    return made;
-  };
   const controls = [
-    node('span', 'tool-name', 'Text'),
-    node('span', 'tool-group', node('span', 'tool-group-label', 'Font'), fontMenu),
-    node('span', 'segmented', styles.bold, styles.italic),
-    node('span', 'tool-hint', 'Enter or a click elsewhere ends · Esc cancels'),
+    element('span', { className: 'tool-name' }, ['Text']),
+    element('span', { className: 'tool-group' }, [element('span', { className: 'tool-group-label' }, ['Font']), fontMenu]),
+    element('span', { className: 'segmented' }, [styles.bold, styles.italic]),
+    element('span', { className: 'tool-hint' }, ['Enter or a click elsewhere ends · Esc cancels']),
   ];
 
   /** The bar says the font at the cursor or of the selection. */
@@ -394,6 +439,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
   // -------------------------------------------------------------------------
   // Changes
 
+  /** Draws the text as it is now; one whose place is gone ends unchanged. */
   const draw = (s: Session) => {
     const { coded, at } = writeCodes(s.value, s.font);
     const typed = s.target.draw(coded);
@@ -415,6 +461,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     s.last = { kind, time: now };
   };
 
+  /** Goes back to the last step of `from`, the text as it is becoming one of `to`. */
   const restore = (from: Snapshot[], to: Snapshot[]) => {
     const s = session;
     const step = from.pop();
@@ -432,6 +479,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
   const undo = () => session && restore(session.past, session.future);
   const redo = () => session && restore(session.future, session.past);
 
+  /** Takes what the field holds after an input event of `kind`: what was put in gets the font at the cursor, and a font code typed out sets it. */
   const typedInto = (s: Session, kind: string, composing: boolean) => {
     const cursor = s.input.selectionEnd ?? s.input.value.length;
     const { start, end: finish } = s.selected;
@@ -456,6 +504,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     if (session) showFonts(s);
   };
 
+  /** The cursor or the selection moved. */
   const onSelection = () => {
     const s = session;
     if (!s || document.activeElement !== s.input) return;
@@ -486,17 +535,10 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     onSelection();
   };
 
-  const wordAt = (text: string, i: number): [number, number] => {
-    const kind = (c: string | undefined) => (c === undefined ? null : /[\p{L}\p{N}\p{M}'’]/u.test(c) ? 'word' : /\s/.test(c) ? 'space' : 'sign');
-    const wanted = kind(text[i]) === 'word' || i === 0 ? kind(text[i]) : kind(text[i - 1]);
-    let [from, to] = [i, i];
-    while (from > 0 && kind(text[from - 1]) === wanted) from--;
-    while (to < text.length && kind(text[to]) === wanted) to++;
-    return [from, to];
-  };
-
+  /** Whether an event is the page's, not of the app around it. */
   const onPage = (e: Event) => hooks.viewport.contains(e.target as Node);
 
+  /** A press in the text places the cursor or selects; one elsewhere ends the editing, except on the bar or to move the page. */
   const onPointerDown = (e: PointerEvent) => {
     const s = session;
     if (!s) return;
@@ -526,6 +568,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     }
   };
 
+  /** The pointer selects while it is down, and shows that it is over the text while it is not. */
   const onPointerMove = (e: PointerEvent) => {
     const s = session;
     if (!s) return;
@@ -540,6 +583,7 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     } else if (hooks.viewport.style.cursor === 'text') hooks.viewport.style.cursor = '';
   };
 
+  /** The press is over. */
   const onPointerUp = (e: PointerEvent) => {
     if (!session || session.press === null) return;
     e.stopPropagation();
@@ -550,10 +594,12 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
   const onMouseDown = (e: MouseEvent) => {
     if (session && onPage(e)) e.preventDefault();
   };
+  /** A double click selects a word here; it opens no item. */
   const onDoubleClick = (e: MouseEvent) => {
     if (session && onPage(e)) e.stopPropagation();
   };
 
+  /** The text's own keys; what the field knows itself goes on to it. */
   const onKey = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     const command = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
@@ -573,9 +619,10 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
 
   /** Keys typed after the bar let go of the keyboard belong to the text. */
   const onStrayKey = () => {
-    if (session && document.activeElement === document.body && !document.querySelector('dialog[open]')) session.input.focus();
+    if (session && document.activeElement === document.body && !dialogOpen()) session.input.focus();
   };
 
+  /** The document's events while a text is edited, taken before the page's own. */
   const listeners: [string, (e: never) => void][] = [
     ['pointerdown', onPointerDown],
     ['pointermove', onPointerMove],
@@ -587,20 +634,21 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     ['keydown', onStrayKey],
   ];
 
+  /** `TextEditor.begin`. */
   const begin = (target: Target, at: Client | null) => {
     end(true);
     const value = parseCodes(target.text, target.font);
     const { coded, at: places } = writeCodes(value, target.font);
     const typed = target.draw(coded);
     if (!typed) return;
-    const input = Object.assign(document.createElement('input'), { className: 'type-input', value: value.text, spellcheck: false, autocomplete: 'off', autocapitalize: 'off' });
+    const input = element('input', { className: 'type-input', value: value.text, spellcheck: false, autocomplete: 'off', autocapitalize: 'off' });
     input.setAttribute('autocorrect', 'off');
     input.setAttribute('aria-label', 'Text');
     const s: Session = {
       target,
       input,
-      caret: node('div', 'type-caret'),
-      range: node('div', 'type-range'),
+      caret: element('div', { className: 'type-caret' }),
+      range: element('div', { className: 'type-range' }),
       value: { text: value.text, fonts: value.fonts },
       before: coded,
       coded,
@@ -653,13 +701,14 @@ export function createTextEditor(hooks: TextEditHooks): TextEditor {
     s.resized.observe(hooks.stage);
   };
 
+  /** `TextEditor.end`. */
   const end = (keep: boolean) => {
     const s = session;
     if (!s) return;
     session = null;
     s.resized.disconnect();
     listeners.forEach(([type, listener]) => document.removeEventListener(type, listener as EventListener, true));
-    [s.input, s.caret, s.range].forEach((element) => element.remove());
+    [s.input, s.caret, s.range].forEach((part) => part.remove());
     if (hooks.viewport.style.cursor === 'text') hooks.viewport.style.cursor = '';
     const blank = s.value.text.trim() === '';
     const changed = keep && s.coded !== s.before && !(blank && s.target.text === '');

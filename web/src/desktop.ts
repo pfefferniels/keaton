@@ -7,6 +7,7 @@
 // print panel.
 // In a browser `desktop` is null, and the page downloads and asks as before.
 
+/** What the app uses of `window.__TAURI__`. */
 interface Tauri {
   core: {
     invoke<T>(command: string, args?: unknown, options?: { headers: Record<string, string> }): Promise<T>;
@@ -29,6 +30,7 @@ export interface McpStatus {
   scripts: boolean;
 }
 
+/** The desktop app's side of the page. What asks the app throws when the app cannot do it (a file that cannot be read, say). */
 export interface Desktop {
   /** Asks for .mus files to open, starting in `folder` if given; their paths, none when cancelled. */
   pickOpen(folder?: string | null): Promise<string[]>;
@@ -63,6 +65,7 @@ export interface Desktop {
   makeDefault(): Promise<string>;
 }
 
+/** `Desktop` by the commands and events of the app (desktop/src-tauri). */
 function bridge(tauri: Tauri): Desktop {
   const invoke = tauri.core.invoke;
   const listen = <T>(event: string, handler: (payload: T) => void) => void tauri.event.listen<T>(event, (e) => handler(e.payload));
@@ -92,9 +95,5 @@ function bridge(tauri: Tauri): Desktop {
 
 const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__;
 
+/** The desktop app the page runs in; null in a browser. */
 export const desktop: Desktop | null = tauri ? bridge(tauri) : null;
-
-/** The file name of a path, either kind of slash. */
-export function baseName(path: string): string {
-  return path.split(/[\\/]/).pop() || path;
-}

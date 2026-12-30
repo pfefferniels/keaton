@@ -5,8 +5,10 @@
 // again, V or Escape go back to selecting. In a mode, 1 … 9 pick from its
 // first row of options (for notes and rests the value, from the 64th to the
 // breve) and . sets a dot or takes it off.
+import { dialogOpen, element, isField } from './dom';
 import { SELECT, type Group, type Tool } from './tools';
 
+/** What the toolbar asks of the app. */
 export interface ToolbarHooks {
   /** Whether a score is open, so a mode can be chosen. */
   ready(): boolean;
@@ -22,6 +24,7 @@ export interface ToolbarHooks {
   done(): void;
 }
 
+/** The palette and the options bar. */
 export interface Toolbar {
   /** The insertion mode in force; null while selecting. */
   readonly tool: Tool | null;
@@ -33,20 +36,41 @@ export interface Toolbar {
   setVisible(shown: boolean): void;
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  Object.assign(node, props);
-  node.append(...children);
-  return node;
-}
-
-function isField(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
-}
-
 /** The key as the button shows it. */
 const keyName = (key: string) => key.toUpperCase();
 
+/** The first row of buttons of a mode, which the keys 1 … 9 pick from. */
+const digitGroup = (t: Tool) => t.groups.find((g) => g.kind === 'buttons');
+
+/** What a key does to the modes: chooses one (null: selecting), or sets an option of the one in force. */
+export type ToolKey = { choose: string | null } | { set: Group; value: string };
+
+/** What `key` (as KeyboardEvent.key names it) does with the modes `tools` while `tool` is in force; null when it is not the toolbar's. */
+export function toolKey(key: string, tool: Tool | null, tools: Tool[]): ToolKey | null {
+  const pressed = key.length === 1 ? key.toLowerCase() : key;
+  if ((pressed === 'Escape' && tool) || pressed === SELECT.key) return { choose: null };
+  const chosen = tools.find((t) => t.key === pressed);
+  if (chosen) return { choose: chosen === tool ? null : chosen.id };
+  if (!tool) return null;
+  if (/^[1-9]$/.test(pressed)) {
+    const group = digitGroup(tool);
+    const option = group?.options[Number(pressed) - 1];
+    return group && option ? { set: group, value: option.value } : null;
+  }
+  const dots = pressed === '.' ? tool.groups.find((g) => g.id === 'dots') : undefined;
+  return dots ? { set: dots, value: dots.value === '0' ? '1' : '0' } : null;
+}
+
+/** What to do with the pointer in a mode, for the options bar. */
+const HINTS: Record<Tool['shape'], string> = {
+  span: 'Drag from start to end',
+  reach: 'Click a staff, or drag across the staves it joins',
+  text: 'Click and type',
+  staff: 'Click at its height',
+  point: 'Click on a staff',
+};
+
+/** The toolbar of the modes `tools`: the palette in `toolRow`, their options in `options`. It starts out selecting. */
 export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools: Tool[], hooks: ToolbarHooks): Toolbar {
   let tool: Tool | null = null;
   let instead: Node[] | null = null;
@@ -55,39 +79,39 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
   toolRow.setAttribute('aria-orientation', 'vertical');
   options.setAttribute('aria-label', 'Options of the mode');
 
+  /** The palette's button for a mode. */
   const toolButton = (id: string, key: string, label: string, title: string, icon: string) => {
-    const button = el('button', { type: 'button', className: 'tool', title: `${title} (${keyName(key)})` });
+    const button = element('button', { type: 'button', className: 'tool', title: `${title} (${keyName(key)})` });
     button.dataset.tool = id;
     button.setAttribute('aria-label', label);
     button.innerHTML = icon;
-    button.append(el('kbd', { textContent: keyName(key) }));
+    button.append(element('kbd', { textContent: keyName(key) }));
     button.addEventListener('click', () => {
       choose(id === tool?.id ? null : id);
       hooks.done();
     });
     return button;
   };
-  toolRow.append(toolButton(SELECT.id, SELECT.key, SELECT.label, SELECT.title, SELECT.icon), el('span', { className: 'tool-sep' }));
+  toolRow.append(toolButton(SELECT.id, SELECT.key, SELECT.label, SELECT.title, SELECT.icon), element('span', { className: 'tool-sep' }));
   tools.forEach((t) => toolRow.append(toolButton(t.id, t.key, t.label, t.title, t.icon)));
 
-  /** The first row of buttons, which the keys 1 … 9 pick from. */
-  const digitGroup = (t: Tool) => t.groups.find((g) => g.kind === 'buttons');
-
+  /** Sets an option of mode `t`. */
   const set = (t: Tool, g: Group, value: string) => {
     g.value = value;
     renderOptions();
     hooks.optionChanged(t);
   };
 
+  /** The control of option `g` of mode `t`. */
   function control(t: Tool, g: Group): HTMLElement {
     const first = g === digitGroup(t);
     if (g.kind === 'buttons') {
-      const row = el('span', { className: 'segmented' });
+      const row = element('span', { className: 'segmented' });
       row.setAttribute('role', 'group');
       row.setAttribute('aria-label', g.label);
       g.options.forEach((o, i) => {
         const digit = first && i < 9 ? ` (${i + 1})` : '';
-        const button = el('button', { type: 'button', title: `${o.title ?? o.label}${digit}` });
+        const button = element('button', { type: 'button', title: `${o.title ?? o.label}${digit}` });
         button.dataset.option = `${g.id}:${o.value}`;
         if (o.icon) {
           button.innerHTML = o.icon;
@@ -104,7 +128,7 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
       return row;
     }
     if (g.kind === 'select') {
-      const select = el('select', { title: g.label });
+      const select = element('select', { title: g.label });
       select.dataset.option = g.id;
       select.append(...g.options.map((o) => new Option(o.label, o.value, false, o.value === g.value)));
       select.addEventListener('change', () => {
@@ -114,7 +138,7 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
       return select;
     }
     if (g.kind === 'number') {
-      const input = el('input', { type: 'number', min: '1', step: '1', value: g.value, title: g.label });
+      const input = element('input', { type: 'number', min: '1', step: '1', value: g.value, title: g.label });
       input.dataset.option = g.id;
       input.addEventListener('change', () => set(t, g, input.value));
       input.addEventListener('keydown', (e) => {
@@ -123,7 +147,7 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
       });
       return input;
     }
-    const button = el('button', { type: 'button', className: 'choose', textContent: g.options[0] ? `${g.options[0].label} · Choose…` : 'Choose…' });
+    const button = element('button', { type: 'button', className: 'choose', textContent: g.options[0] ? `${g.options[0].label} · Choose…` : 'Choose…' });
     button.dataset.option = g.id;
     button.addEventListener('click', () => void pick(t, g));
     return button;
@@ -139,6 +163,7 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
     hooks.done();
   }
 
+  /** Draws the options bar anew. */
   function renderOptions() {
     if (instead) {
       options.replaceChildren(...instead);
@@ -146,28 +171,20 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
     }
     if (!tool) {
       options.replaceChildren(
-        el('span', { className: 'tool-name', textContent: 'Select' }),
-        el('span', { className: 'tool-hint', textContent: 'Click an item to edit it, drag a box for several. The buttons at the left, or their keys, choose what a click puts on the page.' }),
+        element('span', { className: 'tool-name', textContent: 'Select' }),
+        element('span', { className: 'tool-hint', textContent: 'Click an item to edit it, drag a box for several. The buttons at the left, or their keys, choose what a click puts on the page.' }),
       );
       return;
     }
     const t = tool;
     options.replaceChildren(
-      el('span', { className: 'tool-name', textContent: t.label }),
-      ...t.groups.map((g) => el('span', { className: 'tool-group' }, el('span', { className: 'tool-group-label', textContent: g.label }), control(t, g))),
-      el('span', { className: 'tool-hint', textContent: hintOf(t) }),
+      element('span', { className: 'tool-name', textContent: t.label }),
+      ...t.groups.map((g) => element('span', { className: 'tool-group' }, [element('span', { className: 'tool-group-label', textContent: g.label }), control(t, g)])),
+      element('span', { className: 'tool-hint', textContent: `${HINTS[t.shape]} · Esc ends` }),
     );
   }
 
-  const hintOf = (t: Tool) =>
-    ({
-      span: 'Drag from start to end',
-      reach: 'Click a staff, or drag across the staves it joins',
-      text: 'Click and type',
-      staff: 'Click at its height',
-      point: 'Click on a staff',
-    })[t.shape] + ' · Esc ends';
-
+  /** `Toolbar.choose`. */
   function choose(id: string | null) {
     const next = id === null || id === SELECT.id ? null : (tools.find((t) => t.id === id) ?? null);
     if (next === tool) return;
@@ -184,42 +201,14 @@ export function createToolbar(toolRow: HTMLElement, options: HTMLElement, tools:
   window.addEventListener(
     'keydown',
     (e) => {
-      if (!hooks.ready() || isField(e.target) || document.querySelector('dialog[open]') || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (hooks.busy()) return;
-      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (key === 'Escape' && tool) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        choose(null);
-        return;
-      }
-      if (key === SELECT.key) {
-        e.preventDefault();
-        choose(null);
-        return;
-      }
-      const chosen = tools.find((t) => t.key === key);
-      if (chosen) {
-        e.preventDefault();
-        choose(chosen === tool ? null : chosen.id);
-        return;
-      }
-      if (!tool) return;
-      const t = tool;
-      if (/^[1-9]$/.test(key)) {
-        const g = digitGroup(t);
-        const option = g?.options[Number(key) - 1];
-        if (g && option) {
-          e.preventDefault();
-          set(t, g, option.value);
-        }
-      } else if (key === '.') {
-        const g = t.groups.find((x) => x.id === 'dots');
-        if (g) {
-          e.preventDefault();
-          set(t, g, g.value === '0' ? '1' : '0');
-        }
-      }
+      if (!hooks.ready() || isField(e.target) || dialogOpen() || e.metaKey || e.ctrlKey || e.altKey || hooks.busy()) return;
+      const action = toolKey(e.key, tool, tools);
+      if (!action) return;
+      e.preventDefault();
+      // Escape ends the mode only: the page's own would deselect too.
+      if (e.key === 'Escape') e.stopImmediatePropagation();
+      if ('choose' in action) choose(action.choose);
+      else if (tool) set(tool, action.set, action.value);
     },
     true,
   );

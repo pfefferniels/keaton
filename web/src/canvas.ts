@@ -2,31 +2,38 @@
 // whose content div has the size of the zoomed page. Scrolling and zooming
 // repaint the canvas; nothing is drawn outside the visible area.
 import type { Box } from './display';
-import { paint, type Highlight, type Layer, type Overlay } from './paint';
-import { contentSize, cssPerUnit, toDevice, toPage, transform, type Point, type Transform } from './view';
+import { pixelRatio } from './dom';
+import { paint, type Scene as Painted } from './paint';
+import { contentSize, cssPerUnit, toDevice, toPage, transform, zoomToFit, type Point, type Transform } from './view';
 
-export interface Scene {
-  layers: Layer[];
-  paper: Box;
+/** What the page view shows. */
+export interface Scene extends Omit<Painted, 'transform'> {
+  /** The part of the page that can be scrolled to. */
   extent: Box;
-  highlights: Highlight[];
-  overlays?: Overlay[];
 }
 
+/** The elements the page view is made of. */
 export interface Elements {
+  /** Holds the others, and gives the page view its size. */
   stage: HTMLElement;
+  /** Scrolls, and takes the pointer. */
   viewport: HTMLElement;
+  /** Takes the size of the zoomed page in the viewport, which gives it its scroll bars. */
   content: HTMLElement;
   canvas: HTMLCanvasElement;
 }
 
+/** The page view: its zoom and scroll, and where things of the page are on the screen. */
 export interface PageView {
+  /** In percent; 100 is physical size. */
   readonly zoom: number;
+  /** Shows `scene` at the next frame, at the zoom and scroll as they are. */
   setScene(scene: Scene): void;
-  /** Zooms keeping the page point under (`clientX`, `clientY`) in place; default the viewport centre. */
+  /** Zooms, between 5 and 3200 %, keeping the page point under (`clientX`, `clientY`) in place; default the viewport centre. */
   setZoom(zoom: number, anchor?: { clientX: number; clientY: number }): void;
   /** Zooms and scrolls so that page point `at` lies under (`clientX`, `clientY`), as a pinch moves it. */
   zoomAt(zoom: number, at: Point, anchor: { clientX: number; clientY: number }): void;
+  /** Zooms so that the page fills the viewport's width, and scrolls to its top. */
   fitWidth(): void;
   /** Scrolls so that page y `top` is at the top of the viewport. */
   scrollToTop(top: number): void;
@@ -44,13 +51,20 @@ export interface PageView {
   transform(): Transform;
   /** Device pixels of the canvas under a client position. */
   deviceAt(clientX: number, clientY: number): Point;
+  /** Paints the scene again at the next frame, once however often it is asked. */
   repaint(): void;
   /** Calls `listener` after every paint, for things placed over the page. */
   onPaint(listener: () => void): void;
 }
 
+/** What is shown before the first scene: a large sheet. */
 const EMPTY_BOX: Box = { x0: 0, y0: 0, x1: 34000, y1: 56000 };
 
+/** Zoom stays between these, in percent. */
+const LEAST_ZOOM = 5;
+const MOST_ZOOM = 3200;
+
+/** The page view in `el`, at 100 % and empty; `onZoom` hears every change of the zoom. Throws where the browser has no canvas. */
 export function createPageView(el: Elements, onZoom: (zoom: number) => void): PageView {
   const ctx = el.canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Canvas 2D is not available');
@@ -58,8 +72,6 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
   let zoom = 100;
   let frame = 0;
   const painted: (() => void)[] = [];
-
-  const dpr = () => window.devicePixelRatio || 1;
 
   /** Centering offsets when the page is smaller than the viewport. */
   const offsets = () => {
@@ -77,9 +89,10 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
       ...offsets(),
       scrollLeft: el.viewport.scrollLeft,
       scrollTop: el.viewport.scrollTop,
-      dpr: dpr(),
+      dpr: pixelRatio(),
     });
 
+  /** Gives the content the size of the zoomed page. */
   const layout = () => {
     const size = contentSize(zoom, scene.extent);
     el.content.style.width = `${size.width}px`;
@@ -90,7 +103,7 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
     frame = 0;
     const width = el.viewport.clientWidth;
     const height = el.viewport.clientHeight;
-    const ratio = dpr();
+    const ratio = pixelRatio();
     const deviceWidth = Math.round(width * ratio);
     const deviceHeight = Math.round(height * ratio);
     if (el.canvas.width !== deviceWidth || el.canvas.height !== deviceHeight) {
@@ -99,13 +112,7 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
       el.canvas.style.width = `${width}px`;
       el.canvas.style.height = `${height}px`;
     }
-    paint(ctx, {
-      transform: currentTransform(),
-      paper: scene.paper,
-      layers: scene.layers,
-      highlights: scene.highlights,
-      overlays: scene.overlays,
-    });
+    paint(ctx, { ...scene, transform: currentTransform() });
     painted.forEach((listener) => listener());
   };
 
@@ -120,13 +127,13 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
 
   const pageAt = (clientX: number, clientY: number): Point => {
     const p = clientToViewport(clientX, clientY);
-    const ratio = dpr();
+    const ratio = pixelRatio();
     return toPage(currentTransform(), p.x * ratio, p.y * ratio);
   };
 
   const clientRect = (box: Box): DOMRect => {
     const t = currentTransform();
-    const ratio = dpr();
+    const ratio = pixelRatio();
     const origin = el.viewport.getBoundingClientRect();
     const a = toDevice(t, box.x0, box.y1);
     const b = toDevice(t, box.x1, box.y0);
@@ -134,7 +141,7 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
   };
 
   const zoomAt = (next: number, fixed: Point, client: { clientX: number; clientY: number }) => {
-    zoom = Math.min(3200, Math.max(5, next));
+    zoom = Math.min(MOST_ZOOM, Math.max(LEAST_ZOOM, next));
     layout();
     const { left, top } = offsets();
     const s = cssPerUnit(zoom);
@@ -152,9 +159,7 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
   };
 
   const fitWidth = () => {
-    const width = el.viewport.clientWidth - 2;
-    const extentInches = (scene.extent.x1 - scene.extent.x0) / 4000;
-    setZoom(Math.floor((width / (extentInches * 96)) * 100));
+    setZoom(zoomToFit(scene.extent.x1 - scene.extent.x0, el.viewport.clientWidth - 2));
     el.viewport.scrollTop = 0;
   };
 
@@ -206,7 +211,7 @@ export function createPageView(el: Elements, onZoom: (zoom: number) => void): Pa
     transform: currentTransform,
     deviceAt(clientX: number, clientY: number) {
       const p = clientToViewport(clientX, clientY);
-      return { x: p.x * dpr(), y: p.y * dpr() };
+      return { x: p.x * pixelRatio(), y: p.y * pixelRatio() };
     },
     visibleBox() {
       const rect = el.viewport.getBoundingClientRect();

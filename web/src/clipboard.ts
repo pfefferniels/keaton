@@ -5,9 +5,14 @@
 // score pastes them too. Form fields, dialogs and text selected on the page
 // keep the browser's own copy and paste.
 
+import { dialogOpen, isField } from './dom';
+import { fromBase64, toBase64 } from './files';
+import { withCommand } from './keys';
+
 /** How copied items start on the system clipboard, before the base64 of their .mus file. */
 const MARKER = 'keaton-items:';
 
+/** What the clipboard asks of the app. */
 export interface ClipboardHooks {
   /** Whether a score is open to copy from and paste into. */
   ready(): boolean;
@@ -21,25 +26,26 @@ export interface ClipboardHooks {
   duplicate(): void;
 }
 
+/** The clipboard's commands of the menus. */
 export interface Clipboard {
   copy(): void;
   cut(): void;
   /** Pastes what was copied last in this tab (Edit ▸ Paste cannot read the system clipboard without asking). */
   paste(): void;
+  /** Whether something was copied in this tab. */
   readonly full: boolean;
 }
 
-function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
+/** `items` as text for the system clipboard. */
+export function itemsText(items: Uint8Array): string {
+  return MARKER + toBase64(items);
 }
 
-/** Items copied in this app, possibly in another tab; null for any other text. */
-function itemsIn(text: string): Uint8Array | null {
+/** The items in `text` from the system clipboard, copied in this app, possibly in another tab; null for any other text. */
+export function itemsIn(text: string): Uint8Array | null {
   if (!text.startsWith(MARKER)) return null;
   try {
-    return Uint8Array.from(atob(text.slice(MARKER.length).trim()), (c) => c.charCodeAt(0));
+    return fromBase64(text.slice(MARKER.length));
   } catch {
     return null;
   }
@@ -47,16 +53,15 @@ function itemsIn(text: string): Uint8Array | null {
 
 /** Whether the keys and the clipboard belong to the page rather than a field, a dialog or selected text. */
 function pageHasKeys(target: EventTarget | null): boolean {
-  const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
-  const editable = target instanceof HTMLElement && target.isContentEditable;
   // Text selected in the page itself. What stays selected inside a field that was left (a value
   // typed in the side panel, say) is no such text: its selection is collapsed, though it still reads as text.
   const selection = document.getSelection();
   const selectedText = selection && !selection.isCollapsed ? selection.toString() : '';
-  return !field && !editable && selectedText === '' && document.querySelector('dialog[open]') === null;
+  return !isField(target) && selectedText === '' && !dialogOpen();
 }
 
 /**
+ * Takes the clipboard's keys and events for the items of the page.
  * `pasteKey`: ⌘V pastes what was copied here at once. A web view without an
  * editable place to paste into may not pass the key on to a paste event (the
  * desktop app's), which a browser does.
@@ -70,7 +75,7 @@ export function bindClipboard(hooks: ClipboardHooks, pasteKey = false): Clipboar
   const keep = (items: Uint8Array): boolean => {
     if (items.length === 0) return false;
     copied = items;
-    const written = navigator.clipboard?.writeText(MARKER + toBase64(items));
+    const written = navigator.clipboard?.writeText(itemsText(items));
     if (written) {
       writing += 1;
       // Without the system clipboard the items can still be pasted in this tab.
@@ -81,7 +86,7 @@ export function bindClipboard(hooks: ClipboardHooks, pasteKey = false): Clipboar
   };
 
   window.addEventListener('keydown', (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || !pageHasKeys(e.target) || !hooks.ready()) return;
+    if (!withCommand(e) || e.altKey || e.shiftKey || !pageHasKeys(e.target) || !hooks.ready()) return;
     const key = e.key.toLowerCase();
     if ((key === 'c' && keep(hooks.copy())) || (key === 'x' && keep(hooks.cut()))) e.preventDefault();
     else if (key === 'd') {
@@ -102,12 +107,13 @@ export function bindClipboard(hooks: ClipboardHooks, pasteKey = false): Clipboar
   document.addEventListener('beforecopy', (e) => offer(e, hooks.hasSelection));
   document.addEventListener('beforecut', (e) => offer(e, hooks.hasSelection));
   document.addEventListener('beforepaste', (e) => offer(e, () => copied !== null));
+  /** Copies or cuts the selected items with a clipboard event of the browser's. */
   const take = (e: ClipboardEvent, cut: boolean) => {
     if (!pageHasKeys(e.target) || !hooks.ready() || !hooks.hasSelection()) return;
     const items = cut ? hooks.cut() : hooks.copy();
     if (!keep(items)) return;
     e.preventDefault();
-    e.clipboardData?.setData('text/plain', MARKER + toBase64(items));
+    e.clipboardData?.setData('text/plain', itemsText(items));
   };
   document.addEventListener('copy', (e) => take(e, false));
   document.addEventListener('cut', (e) => take(e, true));

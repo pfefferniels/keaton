@@ -7,9 +7,12 @@
 // the item's own (curvature, opening, hook, stem, a staff's place, spacing).
 import { toDevice, type Point, type Transform } from './view';
 
+/** What a handle does: an end of the item, its size, its rotation, a shape of its own. */
 export type HandleKind = 'end' | 'scale' | 'rotate' | 'adjust';
+/** The ways a handle moves in the item's frame. */
 export type Axis = 'both' | 'x' | 'y';
 
+/** One handle of an item. */
 export interface Handle {
   /** Its number for the editor's handleBegin. */
   index: number;
@@ -25,6 +28,7 @@ export interface Handle {
   follows: boolean;
 }
 
+/** The handles of one item. */
 export interface HandleSet {
   item: number;
   /** Corners of the item's frame, turned with it. */
@@ -32,11 +36,13 @@ export interface HandleSet {
   handles: Handle[];
 }
 
+/** The JSON of score-web's `Score.handles`. */
 interface Encoded {
   frame: [number, number][] | null;
   handles: { kind: HandleKind; x: number; y: number; axis: Axis; turn: number; label: string; follows: boolean }[];
 }
 
+/** The handles of item `item` from score-web's `json`, numbered as it lists them. */
 export function decodeHandles(item: number, json: string): HandleSet {
   const encoded = JSON.parse(json) as Encoded;
   return {
@@ -46,6 +52,7 @@ export function decodeHandles(item: number, json: string): HandleSet {
   };
 }
 
+/** Ends, sizes and rotation; the item's own shapes; the frame; labels. */
 const ACCENT = '#2563eb';
 const ADJUST = '#f59e0b';
 const FRAME = 'rgb(37 99 235 / 0.55)';
@@ -124,15 +131,19 @@ export function cursorFor(h: Handle, set: HandleSet): string {
   return 'move';
 }
 
+/** The handles as they are now. */
 export interface HandleLook {
   set: HandleSet;
+  /** The number of the one under the pointer, which names itself. */
   hover: number | null;
   /** The handle being dragged and where it is now (page point); only it is drawn. */
   active: { index: number; at: Point } | null;
+  /** Drawn larger, for a finger. */
   coarse: boolean;
   dpr: number;
 }
 
+/** Traces the shape of a handle of `kind` about device point `p`, half as wide as `r` says. */
 function shapePath(ctx: CanvasRenderingContext2D, kind: HandleKind, p: Point, r: number) {
   ctx.beginPath();
   if (kind === 'scale') ctx.rect(Math.round(p.x - r) + 0.5, Math.round(p.y - r) + 0.5, Math.round(2 * r), Math.round(2 * r));
@@ -153,6 +164,7 @@ function rotateGlyph(ctx: CanvasRenderingContext2D, p: Point, r: number) {
   ctx.stroke();
 }
 
+/** Paints the handles, their frame and the name of the one under the pointer; of a drag only the handle held. */
 export function paintHandles(ctx: CanvasRenderingContext2D, t: Transform, look: HandleLook) {
   const { set, dpr } = look;
   const r = (look.coarse ? COARSE_SIZE_PX : SIZE_PX) * dpr;

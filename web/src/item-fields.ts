@@ -7,6 +7,7 @@
 // has must be reached by some setting (scripts/check-fields.mjs sees to it);
 // what is seldom needed sits in groups that start folded.
 import { fontCodes } from './commands';
+import { BOTTOM_LINE, MIDDLE_LINE, TOP_LINE } from './staves';
 
 /** Parameter n (1-based) of the item; unset parameters read as 0. */
 export type P = (n: number) => number;
@@ -553,6 +554,7 @@ export function noteName(lvl: number, accidental: number, clef: Context['clef'])
   return pitchName((n) => (n === 4 ? lvl : n === 5 ? accidental : 0), { clef, symbolName: () => null, exact: () => 0 });
 }
 
+/** The accidentals of P5's units digit as SCORE's music input writes them. */
 const INPUT_SIGNS = ['', 'F', 'S', 'N', 'FF', 'SS'];
 
 /** A note's pitch as SCORE's music input writes it (FS4, BF3, read in the clef in force), its accidental as shown; quarter tones aside. */
@@ -561,35 +563,48 @@ export function inputName(p: P, ctx: Context): string {
   return `${LETTERS[((step % 7) + 7) % 7]}${INPUT_SIGNS[digit(p(5), 1)] ?? ''}${Math.floor(step / 7)}`;
 }
 
+/** The accidentals of P5's units digit, by name. */
+export const ACCIDENTAL_NAMES = ['none', 'flat', 'sharp', 'natural', 'double flat', 'double sharp'] as const;
+
+/** The accidentals of P5's units digit as they are typed. */
 const ACCIDENTAL_WORDS: Record<string, number> = { '': 0, b: 1, '♭': 1, '#': 2, '♯': 2, s: 2, n: 3, '♮': 3, bb: 4, '♭♭': 4, '##': 5, x: 5, '♯♯': 5, ss: 5 };
+
+/** What a pitch name says: its letter (0 C … 6 B), the accidental as P5's units digit, and the octave, if it has one; null for any other text. */
+function readPitch(text: string): { letter: number; accidental: number; octave: number | null } | null {
+  const match = /^\s*([a-g])\s*(bb|b|♭♭|♭|##|#|♯♯|♯|x|ss|s|n|♮)?\s*(-?\d)?\s*$/i.exec(text);
+  if (!match) return null;
+  const [, letter = '', accidental = '', octave] = match;
+  return {
+    letter: LETTERS.indexOf(letter.toUpperCase()),
+    accidental: ACCIDENTAL_WORDS[accidental.toLowerCase()] ?? 0,
+    octave: octave === undefined ? null : Number(octave),
+  };
+}
+
+/** The level of diatonic step `step` (7 to an octave, C0 at 0) in the clef in force. */
+const levelOf = (step: number, ctx: Context) => step - 27 + clefShift(ctx);
 
 /** "F#4", "Bb3", "c5", or a letter alone for the nearest one: P4 and the accidental in P5. */
 function parsePitch(text: string, p: P, ctx: Context): Change[] | null {
-  const match = /^\s*([a-g])\s*(bb|b|♭♭|♭|##|#|♯♯|♯|x|ss|s|n|♮)?\s*(-?\d)?\s*$/i.exec(text);
-  if (!match) return null;
-  const accidental = ACCIDENTAL_WORDS[(match[2] ?? '').toLowerCase()] ?? 0;
-  const letter = LETTERS.indexOf(match[1]!.toUpperCase());
+  const pitch = readPitch(text);
+  if (!pitch) return null;
+  const { letter, accidental, octave } = pitch;
   const current = stepOf(level(p(4)), ctx);
-  let step: number;
-  if (match[3] !== undefined) step = 7 * Number(match[3]) + letter;
-  else {
-    const below = current - (((current - letter) % 7) + 7) % 7;
-    step = current - below <= 3 ? below : below + 7;
-  }
-  const lvl = step - 27 + clefShift(ctx);
+  const below = current - (((current - letter) % 7) + 7) % 7;
+  const nearest = current - below <= 3 ? below : below + 7;
+  const step = octave === null ? nearest : 7 * octave + letter;
   return [
-    [4, atLevel(lvl, isSmall(p(4)))],
+    [4, atLevel(levelOf(step, ctx), isSmall(p(4)))],
     [5, withDigit(p(5), 1, accidental)],
   ];
 }
 
 /** The level and accidental (P5's units digit) of a pitch named with its octave, "F#4", "Bb3", "C5", in clef `clef`; null when it cannot be read. */
 export function pitchLevel(text: string, clef: Context['clef']): { level: number; accidental: number } | null {
-  const match = /^\s*([a-g])\s*(bb|b|♭♭|♭|##|#|♯♯|♯|x|ss|s|n|♮)?\s*(-?\d)\s*$/i.exec(text);
-  if (!match) return null;
-  const accidental = ACCIDENTAL_WORDS[(match[2] ?? '').toLowerCase()] ?? 0;
-  const step = 7 * Number(match[3]) + LETTERS.indexOf(match[1]!.toUpperCase());
-  return { level: step - 27 + clefShift({ clef, symbolName: () => null, exact: () => 0 }), accidental };
+  const pitch = readPitch(text);
+  if (!pitch || pitch.octave === null) return null;
+  const { letter, accidental, octave } = pitch;
+  return { level: levelOf(7 * octave + letter, { clef, symbolName: () => null, exact: () => 0 }), accidental };
 }
 
 const ORDINALS = ['', '1st', '2nd', '3rd', '4th'];
@@ -597,12 +612,12 @@ const ORDINALS = ['', '1st', '2nd', '3rd', '4th'];
 /** Where a level lies on a five-line staff, e.g. "middle line", "2 ledger lines below". */
 export function staffPlace(lvl: number): string {
   const l = Math.round(lvl);
-  if (l === 3) return 'bottom line';
-  if (l === 7) return 'middle line';
-  if (l === 11) return 'top line';
-  if (l > 3 && l < 11) return (l - 3) % 2 === 0 ? `${ORDINALS[(l - 3) / 2 + 1]} line` : `${ORDINALS[(l - 2) / 2]} space`;
-  const beyond = l < 3 ? 3 - l : l - 11;
-  const side = l < 3 ? 'below' : 'above';
+  if (l === BOTTOM_LINE) return 'bottom line';
+  if (l === MIDDLE_LINE) return 'middle line';
+  if (l === TOP_LINE) return 'top line';
+  if (l > BOTTOM_LINE && l < TOP_LINE) return (l - BOTTOM_LINE) % 2 === 0 ? `${ORDINALS[(l - BOTTOM_LINE) / 2 + 1]} line` : `${ORDINALS[(l - BOTTOM_LINE + 1) / 2]} space`;
+  const beyond = l < BOTTOM_LINE ? BOTTOM_LINE - l : l - TOP_LINE;
+  const side = l < BOTTOM_LINE ? 'below' : 'above';
   const lines = Math.floor(beyond / 2);
   const plural = lines === 1 ? '' : 's';
   if (beyond % 2 === 0) return `${lines} ledger line${plural} ${side}`;
@@ -3275,7 +3290,6 @@ const keyCount = (p: P) => (Math.abs(p(5)) >= 100 ? Math.sign(p(5)) * (Math.abs(
 const IRREGULAR = [8, 9, 10, 11, 12, 13, 16];
 const isIrregular = (p: P) => Math.trunc(p(8)) !== 0;
 const keyClef = (p: P): Context['clef'] => ({ p4: 0, p5: p(6) % 100 });
-const MIDDLE_LINE = 7;
 
 function irregularText(p: P): string {
   const values = IRREGULAR.map((n) => Math.trunc(p(n)));

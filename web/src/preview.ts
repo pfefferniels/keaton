@@ -2,10 +2,12 @@
 // so that following the pointer repaints only it: where the new item would
 // go (a note head with its ledger lines, a slur's arc from where the drag
 // began, a new staff's lines …) in the accent colour, and what it would be.
+import { pixelRatio } from './dom';
 import { paintPill } from './handles';
 import type { Look } from './tools';
 import { toDevice, type Point, type Transform } from './view';
 
+/** What an insertion mode would put on the page. */
 export interface Sketch {
   look: Look;
   /** Where it starts, at its level (page coordinates). */
@@ -20,6 +22,7 @@ export interface Sketch {
   lines: number[];
   x0: number;
   x1: number;
+  /** What it would be. */
   label: string;
   /** The pointer, where the label goes. */
   cursor: Point;
@@ -28,7 +31,9 @@ export interface Sketch {
 const INK = 'rgb(37 99 235 / 0.8)';
 const FILL = 'rgb(37 99 235 / 0.55)';
 
+/** The preview's canvas. */
 export interface Preview {
+  /** Shows `sketch` from the next frame on; null shows nothing. */
   show(sketch: Sketch | null): void;
   /** Draws again after the page moved under it (scroll, zoom). */
   repaint(): void;
@@ -53,7 +58,7 @@ export function createPreview(stage: HTMLElement, page: HTMLCanvasElement, trans
     canvas.style.width = page.style.width;
     canvas.style.height = page.style.height;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (sketch) paintSketch(ctx, transform(), sketch, window.devicePixelRatio || 1);
+    if (sketch) paintSketch(ctx, transform(), sketch, pixelRatio());
   };
   const repaint = () => {
     if (frame === 0) frame = requestAnimationFrame(draw);
@@ -69,6 +74,7 @@ export function createPreview(stage: HTMLElement, page: HTMLCanvasElement, trans
   };
 }
 
+/** Paints `s` and its label. */
 function paintSketch(ctx: CanvasRenderingContext2D, t: Transform, s: Sketch, dpr: number) {
   const p = (q: Point) => toDevice(t, q.x, q.y);
   const step = s.step * t.k;
@@ -140,6 +146,7 @@ function paintSketch(ctx: CanvasRenderingContext2D, t: Transform, s: Sketch, dpr
   }
 }
 
+/** Paints a span from `from` to `to` (device pixels) as `look` says; `step` is a scale step there, `line` draws a line in the pen in force. */
 function paintSpan(ctx: CanvasRenderingContext2D, look: Look, from: Point, to: Point, step: number, dpr: number, line: (a: Point, b: Point) => void) {
   const open = Math.max(4 * dpr, 1.6 * step);
   switch (look) {

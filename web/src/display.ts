@@ -2,6 +2,7 @@
 // encoding (rust/crates/score-web/src/encode.rs). Page coordinates in engine
 // units: 1/4000 inch, origin at the paper's bottom-left corner, y up.
 
+/** Lines or a filled outline, drawn with one pen in one colour. */
 export interface Shape {
   fill: boolean;
   /** 0xRRGGBB */
@@ -16,16 +17,21 @@ export interface Shape {
   paths: Int32Array[];
 }
 
+/** Characters set side by side from one place. */
 export interface PlacedString {
   text: string;
   x: number;
-  /** Top of the character cell. */
+  /** The baseline. */
   y: number;
 }
 
+/** Strings set in one font, size and colour. */
 export interface TextRun {
+  /** Red, green and blue, 0 to 255 each. */
   colour: [number, number, number];
+  /** Tenths of a degree, clockwise. */
   escapement: number;
+  /** The engine's font name (fonts.ts gives the face). */
   font: string;
   /** Character height (em size) in engine units. */
   height: number;
@@ -39,14 +45,17 @@ export interface TextRun {
   width: number;
   /** Outlined letters, stroked with the pen instead of filled. */
   outline: boolean;
+  /** As Shape's. */
   source: number | null;
 }
 
+/** What is drawn, in the order it is drawn: the shapes, then the texts. */
 export interface DisplayList {
   shapes: Shape[];
   texts: TextRun[];
 }
 
+/** An upright box on the page: its left and bottom edges, then its right and top ones. */
 export interface Box {
   x0: number;
   y0: number;
@@ -54,25 +63,32 @@ export interface Box {
   y1: number;
 }
 
+/** A display list as score-web hands it over (its EncodedList). */
 export interface Encoded {
   readonly shapes: Uint32Array;
   readonly coords: Int32Array;
   readonly texts: string;
 }
 
+/** The bit of a record's flags that says it is filled. */
 const FLAG_FILL = 1;
+/** The words of a record before its path lengths. */
 const HEADER_WORDS = 6;
 
+/** Nothing drawn. */
 export const EMPTY: DisplayList = { shapes: [], texts: [] };
 
+/** One shape in the header array. */
 interface Record {
   flags: number;
   colour: number;
+  /** The item's index plus one, 0 for none. */
   source: number;
   /** Hundredths of an engine unit. */
   width: number;
   /** Percent. */
   opacity: number;
+  /** How many points each path has. */
   lengths: Uint32Array;
 }
 
@@ -107,21 +123,24 @@ export function decode(encoded: Encoded): DisplayList {
   return { shapes, texts: JSON.parse(encoded.texts) as TextRun[] };
 }
 
-/** The elements of `list` drawn for one item. */
-export function elementsOf(list: DisplayList, item: number): DisplayList {
-  return {
-    shapes: list.shapes.filter((s) => s.source === item),
-    texts: list.texts.filter((r) => r.source === item),
-  };
+/** The elements of `list` whose source item `keep` keeps, in their order. */
+export function drawnBy(list: DisplayList, keep: (source: number | null) => boolean): DisplayList {
+  return { shapes: list.shapes.filter((s) => keep(s.source)), texts: list.texts.filter((r) => keep(r.source)) };
 }
 
+/** The elements of `list` drawn for one item. */
+export function elementsOf(list: DisplayList, item: number): DisplayList {
+  return drawnBy(list, (source) => source === item);
+}
+
+/** The box around both; null for none, so that boxes can be reduced to the one around them all. */
 export function union(a: Box | null, b: Box | null): Box | null {
   if (!a) return b;
   if (!b) return a;
   return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
 }
 
-/** One pass over the x, y pairs; this runs over every point of a page, so it avoids intermediate arrays. */
+/** The box around the points of `path`, null without any. One pass over the x, y pairs; this runs over every point of a page, so it avoids intermediate arrays. */
 function pathBounds(path: Int32Array): Box | null {
   if (path.length < 2) return null;
   const box = { x0: path[0]!, y0: path[1]!, x1: path[0]!, y1: path[1]! };
@@ -137,10 +156,10 @@ function pathBounds(path: Int32Array): Box | null {
 }
 
 /** Ascent and descent of a character cell in em (roughly Times New Roman), as score-web's hit test uses. */
-const CELL_ASCENT = 0.8;
-const CELL_DESCENT = 0.25;
+export const CELL_ASCENT = 0.8;
+export const CELL_DESCENT = 0.25;
 
-/** Boxes around a run's strings, whose y is the baseline. */
+/** The box around the strings of `run`, their widths estimated from its average character's; null without any. */
 function textBounds(run: TextRun): Box | null {
   const advance = run.width > 0 ? run.width : run.height / 2;
   return run.strings
@@ -164,8 +183,12 @@ export function itemBoxes(list: DisplayList, count: number): (Box | null)[] {
   return boxes;
 }
 
+/** The box around the points of `shape`, its pen left out; null without any. */
+export function shapeBounds(shape: Shape): Box | null {
+  return shape.paths.map(pathBounds).reduce<Box | null>(union, null);
+}
+
+/** The box around everything `list` draws; null when it draws nothing. */
 export function bounds(list: DisplayList): Box | null {
-  const shapes = list.shapes.flatMap((s) => s.paths.map(pathBounds));
-  const texts = list.texts.map(textBounds);
-  return [...shapes, ...texts].reduce<Box | null>(union, null);
+  return [...list.shapes.map(shapeBounds), ...list.texts.map(textBounds)].reduce<Box | null>(union, null);
 }

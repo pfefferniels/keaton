@@ -17,6 +17,11 @@ export interface Change {
   message: string | null;
 }
 
+/**
+ * The editing operations on one page. An edit that finds nothing to do, or
+ * that the engine gives up on, changes nothing; one that cannot be made at all
+ * (an unknown command, a damaged clipboard) throws and changes nothing.
+ */
 export interface Editor {
   /** Selected item indices, the primary (last clicked) one last. */
   selection(): number[];
@@ -87,8 +92,10 @@ function change(outcome: Outcome): Change | null {
   return result;
 }
 
+/** An undone or redone step, named `label`; null when there was none. */
 const stepped = (label: string | null): Change | null => (label ? { label, message: null } : null);
 
+/** The editor of `score`, which stays the caller's to free, after the last use of the editor. */
 export function scoreEditor(score: Score): Editor {
   return {
     selection: () => Array.from(score.selection()),

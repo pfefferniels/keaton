@@ -7,15 +7,20 @@
 import { commandById } from './commands';
 import { MOD, type Action, type Entry, type Menu } from './menu';
 
+/** The dialogs that make an item. */
 export type DialogKind = 'symbol' | 'text';
 
+/** What the entries do and read of the app. */
 export interface MenuHooks {
+  /** Whether a score is open. */
   hasScore(): boolean;
+  /** Whether items are selected. */
   hasSelection(): boolean;
   /** Runs a SCORE command line on the selection. */
   run(command: string): void;
   /** Runs a command outside edit mode: group edits, which ask for an area a drawn box may give. */
   runArea(command: string): void;
+  /** Whether score-edit handles `command`. */
   supported(command: string): boolean;
   openDialog(kind: DialogKind): void;
   newScore(): void;
@@ -48,6 +53,7 @@ export interface MenuHooks {
   canPaste(): boolean;
   duplicate(): void;
   selectAll(): void;
+  /** The names of the steps to undo and to redo, null for none. */
   undoLabel(): string | null;
   redoLabel(): string | null;
   zoomIn(): void;
@@ -93,6 +99,7 @@ function tidy(entries: (Entry | null)[]): Entry[] {
   });
 }
 
+/** The menus of the app. */
 export function appMenus(hooks: MenuHooks): Menu[] {
   const scored = () => hooks.hasScore();
   const selected = () => hooks.hasScore() && hooks.hasSelection();

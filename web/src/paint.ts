@@ -8,14 +8,17 @@
 // shapes are snapped to them as the prologue's stroke adjustment snaps them,
 // so staff lines, stems and barlines stay crisp, and curved and slanted
 // outlines are antialiased.
-import { elementsOf, type Box, type DisplayList, type Shape, type TextRun } from './display';
+import { elementsOf, shapeBounds, type Box, type DisplayList, type Shape, type TextRun } from './display';
+import { pixelRatio } from './dom';
 import { ascent, cssFont, stretch } from './fonts';
-import { toDevice, UNITS_PER_INCH, type Transform } from './view';
+import { fitted, toDevice, UNITS_PER_INCH, type Transform } from './view';
 
+/** A display list of the page. */
 export interface Layer {
   list: DisplayList;
   /** Paint every element in this colour instead of its own. */
   tint?: string;
+  /** How it is laid on the layers before it (default: over them). */
   composite?: GlobalCompositeOperation;
 }
 
@@ -30,6 +33,7 @@ export interface Highlight {
 /** Drawn over the page in device pixels, after the highlights: handles, guides, readouts. */
 export type Overlay = (ctx: CanvasRenderingContext2D, t: Transform) => void;
 
+/** What the canvas shows: the paper on the desk, the layers on it in their order, then highlights and overlays. */
 export interface Scene {
   transform: Transform;
   paper: Box;
@@ -50,10 +54,12 @@ const SHADOW_BLUR = 6;
 const SHADOW_DROP = 1;
 const HIGHLIGHT = '#2563eb';
 
+/** 0xRRGGBB as a CSS colour. */
 function hex(colour: number): string {
   return `#${colour.toString(16).padStart(6, '0')}`;
 }
 
+/** Red, green and blue as a CSS colour. */
 function rgb([r, g, b]: [number, number, number]): string {
   return `rgb(${r} ${g} ${b})`;
 }
@@ -130,23 +136,11 @@ function tracePaths(ctx: CanvasRenderingContext2D, shape: Shape, at: Placement) 
 /** Page boxes of the shapes, measured once per decoded shape. */
 const boxes = new WeakMap<Shape, Box | null>();
 
-function boxOf(shape: Shape): Box | null {
-  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const path of shape.paths) {
-    for (let i = 0; i + 1 < path.length; i += 2) {
-      x0 = Math.min(x0, path[i]!);
-      x1 = Math.max(x1, path[i]!);
-      y0 = Math.min(y0, path[i + 1]!);
-      y1 = Math.max(y1, path[i + 1]!);
-    }
-  }
-  return x0 <= x1 ? { x0, y0, x1, y1 } : null;
-}
-
+/** `shapeBounds` of `shape`, from `boxes` where it is known. */
 function pageBox(shape: Shape): Box | null {
   let box = boxes.get(shape);
   if (box === undefined) {
-    box = boxOf(shape);
+    box = shapeBounds(shape);
     boxes.set(shape, box);
   }
   return box;
@@ -279,6 +273,7 @@ function traceGrown(ctx: CanvasRenderingContext2D, path: Int32Array, at: Placeme
   return true;
 }
 
+/** Paints `shape` in `colour`, if it reaches into the canvas. */
 function paintShape(ctx: CanvasRenderingContext2D, t: Transform, shape: Shape, colour: string) {
   const snapped = shape.paths.every((path) => isRectilinear(path, shape.fill));
   const pen = shapePen(t, shape, snapped);
@@ -313,6 +308,7 @@ function glyphAngle(run: TextRun): number {
   return (run.escapement / 10) * (Math.PI / 180);
 }
 
+/** Paints `run` in `colour`, unless it is too small to be seen. */
 function paintText(ctx: CanvasRenderingContext2D, t: Transform, run: TextRun, colour: string) {
   const size = run.height * t.k;
   if (size < 0.5) return;
@@ -385,6 +381,7 @@ function areaOf(ctx: CanvasRenderingContext2D, t: Transform, shapes: Shape[]): A
   return width > 0 && height > 0 ? { x, y, width, height, cut } : null;
 }
 
+/** The canvas of `emptySheet`, kept for the next time. */
 let sheet: CanvasRenderingContext2D | null = null;
 
 /** The empty surface translucent shapes are put together on, as large as `like`. */
@@ -398,7 +395,7 @@ function emptySheet(like: HTMLCanvasElement): CanvasRenderingContext2D {
 }
 
 /** `shapes` in stretches that are laid on the page as one: an item's shapes of one opacity below 1; an opaque shape stands alone. */
-function stretches(shapes: Shape[]): Shape[][] {
+export function stretches(shapes: Shape[]): Shape[][] {
   const groups: Shape[][] = [];
   let last: Shape | undefined;
   for (const shape of shapes) {
@@ -483,7 +480,7 @@ function setPen(ctx: CanvasRenderingContext2D) {
 
 /** White paper on the desk, with a hairline edge and a soft shadow. */
 function paintPaper(ctx: CanvasRenderingContext2D, t: Transform, paper: Box) {
-  const dpr = globalThis.devicePixelRatio || 1;
+  const dpr = pixelRatio();
   const a = toDevice(t, paper.x0, paper.y1);
   const b = toDevice(t, paper.x1, paper.y0);
   const x = Math.round(a.x);
@@ -503,22 +500,19 @@ function paintPaper(ctx: CanvasRenderingContext2D, t: Transform, paper: Box) {
   ctx.strokeRect(x - edge / 2, y - edge / 2, width + edge, height + edge);
 }
 
-/** Paints `list` scaled to fit the canvas with a margin, for previews. */
+/** The part of a thumbnail's width and height left free on each side. */
+const THUMBNAIL_MARGIN = 0.15;
+
+/** Paints `list`, whose bounds are `box`, scaled to fit the canvas with a margin, for previews. */
 export function paintThumbnail(ctx: CanvasRenderingContext2D, list: DisplayList, box: Box) {
   const { width, height } = ctx.canvas;
-  const margin = 0.15;
-  const k = Math.min(width / (box.x1 - box.x0 || 1), height / (box.y1 - box.y0 || 1)) * (1 - 2 * margin);
-  const t: Transform = {
-    k,
-    ox: (width - (box.x1 - box.x0) * k) / 2 - box.x0 * k,
-    oy: (height + (box.y1 - box.y0) * k) / 2 + box.y0 * k,
-  };
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, width, height);
   setPen(ctx);
-  paintList(ctx, t, list, null);
+  paintList(ctx, fitted(box, width, height, THUMBNAIL_MARGIN), list, null);
 }
 
+/** Paints `scene` over the whole canvas. */
 export function paint(ctx: CanvasRenderingContext2D, scene: Scene) {
   const { width, height } = ctx.canvas;
   const t = scene.transform;

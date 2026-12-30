@@ -3,6 +3,7 @@
 import './fonts.css';
 import type { TextRun } from './display';
 
+/** A bundled face as text in it is drawn. */
 export interface Face {
   family: string;
   /**
@@ -17,6 +18,7 @@ const TIMES_NEW_ROMAN = 1825 / 2048;
 const ARIAL = 1854 / 2048;
 const COURIER_NEW = 1705 / 2048;
 
+/** A face of `family`. */
 const face = (family: string, ascent: number | null): Face => ({ family, ascent });
 const TERMES = face('WS Termes', TIMES_NEW_ROMAN);
 

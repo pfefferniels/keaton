@@ -5,6 +5,8 @@
 // page keeps its own undo history, selection and file; the clipboard is
 // shared, so items copied on one page paste onto another.
 
+import { element } from './dom';
+
 /** Names in the order of their numbers: page2 before page10. */
 export function byName(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
@@ -32,10 +34,15 @@ export function listed(names: string[]): string {
   return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
-/** The folder of a file's path, either kind of slash; null for a name alone. */
-export function folderOf(path: string | null): string | null {
-  const cut = path ? Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) : -1;
-  return cut > 0 ? path!.slice(0, cut) : cut === 0 ? path!.slice(0, 1) : null;
+/** The index of the page shown once page `closed` of the pages is gone, while page `shown` was: the same page, or in its place the one after it (before it, at the end). `left` pages remain, at least one. */
+export function shownAfterClosing(closed: number, shown: number, left: number): number {
+  return closed < shown ? shown - 1 : Math.min(shown, left - 1);
+}
+
+/** What Save all did, in a sentence: the files `saved`, and how many pages are unsaved still. */
+export function savedLine(saved: string[], unsaved: number): string {
+  const rest = unsaved === 0 ? '' : `; ${unsaved} ${unsaved === 1 ? 'page has' : 'pages have'} unsaved changes still`;
+  return `Saved ${saved.length ? listed(saved) : 'nothing'}${rest}`;
 }
 
 /** What the page bar shows of a page. */
@@ -46,6 +53,7 @@ export interface PageTab {
   modified: boolean;
 }
 
+/** What the page bar asks of the app. */
 export interface PageBarHooks {
   show(index: number): void;
   close(index: number): void;
@@ -53,6 +61,7 @@ export interface PageBarHooks {
   addPages(): void;
 }
 
+/** The tabs of the open pages. */
 export interface PageBar {
   /** Shows the tabs of `pages`, `current` as the one shown; the bar hides with fewer than two. */
   render(pages: PageTab[], current: number): void;
@@ -60,10 +69,12 @@ export interface PageBar {
 
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>';
 
+/** The page bar `bar`, with its tabs in `tabs`. */
 export function createPageBar(bar: HTMLElement, tabs: HTMLElement, hooks: PageBarHooks): PageBar {
   // A tab is a pair of buttons: its name shows the page, the cross closes it.
+  const buttonOf = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLButtonElement>('button[data-page]') : null);
   tabs.addEventListener('click', (e) => {
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('button[data-page]') : null;
+    const target = buttonOf(e);
     if (!target) return;
     const index = Number(target.dataset.page);
     if (target.classList.contains('page-close')) hooks.close(index);
@@ -71,7 +82,7 @@ export function createPageBar(bar: HTMLElement, tabs: HTMLElement, hooks: PageBa
   });
   // A middle click closes a tab, as in browsers.
   tabs.addEventListener('auxclick', (e) => {
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('button[data-page]') : null;
+    const target = buttonOf(e);
     if (target && e.button === 1) {
       e.preventDefault();
       hooks.close(Number(target.dataset.page));
@@ -80,6 +91,7 @@ export function createPageBar(bar: HTMLElement, tabs: HTMLElement, hooks: PageBa
   bar.querySelector('#page-new')?.addEventListener('click', hooks.newPage);
   bar.querySelector('#page-add')?.addEventListener('click', hooks.addPages);
 
+  /** What the tabs show, so that they are made anew only when that changes. */
   let shown = '';
   return {
     render(pages, current) {
@@ -89,30 +101,16 @@ export function createPageBar(bar: HTMLElement, tabs: HTMLElement, hooks: PageBa
       shown = key;
       tabs.replaceChildren(
         ...pages.map((page, index) => {
-          const tab = Object.assign(document.createElement('span'), { className: 'page-tab' });
-          const where = page.path ?? page.name;
-          const name = Object.assign(document.createElement('button'), {
-            type: 'button',
-            className: 'page-name',
-            title: `Page ${index + 1} of ${pages.length}: ${where}${page.modified ? ' (unsaved changes)' : ''}`,
-          });
-          name.dataset.page = String(index);
-          name.append(Object.assign(document.createElement('span'), { className: 'page-label', textContent: page.name }));
-          if (page.modified) name.append(Object.assign(document.createElement('span'), { className: 'page-dot' }));
-          if (index === current) {
-            tab.classList.add('current');
-            name.setAttribute('aria-current', 'page');
-          }
-          const close = Object.assign(document.createElement('button'), {
-            type: 'button',
-            className: 'page-close icon',
-            title: `Close ${page.name}`,
-            innerHTML: CLOSE_ICON,
-          });
-          close.dataset.page = String(index);
+          const title = `Page ${index + 1} of ${pages.length}: ${page.path ?? page.name}${page.modified ? ' (unsaved changes)' : ''}`;
+          const name = element('button', { type: 'button', className: 'page-name', title }, [
+            element('span', { className: 'page-label' }, [page.name]),
+            ...(page.modified ? [element('span', { className: 'page-dot' })] : []),
+          ]);
+          const close = element('button', { type: 'button', className: 'page-close icon', title: `Close ${page.name}`, innerHTML: CLOSE_ICON });
           close.setAttribute('aria-label', `Close ${page.name}`);
-          tab.append(name, close);
-          return tab;
+          for (const button of [name, close]) button.dataset.page = String(index);
+          if (index === current) name.setAttribute('aria-current', 'page');
+          return element('span', { className: index === current ? 'page-tab current' : 'page-tab' }, [name, close]);
         }),
       );
       tabs.querySelector('.page-tab.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });

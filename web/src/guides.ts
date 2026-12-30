@@ -19,27 +19,35 @@
 import type { Box } from './display';
 import { paintPill } from './handles';
 import { staffPlace } from './item-fields';
+import { BOTTOM_LINE, levelY, type Staff } from './staves';
 import { toDevice, type Point, type Transform } from './view';
 
+/** What a target is of: an item's edge, middle or reference point, a staff's line, a level on another staff, a note head's column, the middle of a bar, the other end, or even spacing of the staves. */
 export type TargetKind = 'edge' | 'centre' | 'ref' | 'line' | 'level' | 'column' | 'bar' | 'end' | 'spacing';
+/** What of the dragged thing meets a target: an edge, its middle, its reference point, or a handle's point. */
 export type ProbeKind = 'edge' | 'centre' | 'ref' | 'point';
 
+/** A place the dragged thing may line up with, across one axis. */
 interface Target {
+  /** Where it is on its axis. */
   value: number;
   kind: TargetKind;
   /** Where the target lies along the other axis; from > to when only the dragged thing gives the guide its length. */
   from: number;
   to: number;
+  /** What it is called beside its guide. */
   label?: string;
   /** The item it comes from, outlined while the guide shows. */
   box?: Box;
 }
 
+/** A place of the dragged thing that may meet targets, where it was when the drag began. */
 export interface Probe {
   value: number;
   kind: ProbeKind;
 }
 
+/** The probes of one drag, by the axis they move on. */
 export interface Probes {
   x: Probe[];
   y: Probe[];
@@ -51,28 +59,32 @@ export interface Field {
   y: Target[];
 }
 
+/** A line shown while something is lined up: at `value` across `axis`, running from `from` to `to` along the other. */
 export interface Guide {
   axis: 'x' | 'y';
   value: number;
   from: number;
   to: number;
   label?: string;
+  /** Whether it says something of the music rather than of the drawing; it is dashed then. */
   music: boolean;
+  /** The items it comes from, outlined. */
   boxes: Box[];
   /** Only the dragged thing gives it its length (a staff line, a level on another staff). */
   short: boolean;
 }
 
-/** What the guides read from the score: score-web's anchors and staves, and the box of every item. */
+/** What the guides read from the score: score-web's anchors, the staves, and the box of every item. */
 export interface ScoreFacts {
   anchors: Float32Array;
-  staves: Float32Array;
+  staves: Staff[];
   boxes: (Box | null)[];
 }
 
+/** Numbers per item in `ScoreFacts.anchors`. */
 const ANCHOR_WORDS = 6;
-const STAFF_WORDS = 7;
 
+/** An item's code, its staff, its reference point and level there, and its middle (of a note its head's). */
 interface Anchor {
   code: number;
   staff: number;
@@ -82,32 +94,15 @@ interface Anchor {
   centre: number;
 }
 
+/** The anchor of item `i`. */
 function anchorOf(f: ScoreFacts, i: number): Anchor {
   const [code = 0, staff = 0, x = 0, y = 0, level = 0, centre = 0] = f.anchors.subarray(i * ANCHOR_WORDS, (i + 1) * ANCHOR_WORDS);
   return { code, staff, x, y, level, centre };
 }
 
-interface StaffFacts {
-  number: number;
-  x0: number;
-  x1: number;
-  /** Page y of level 0. */
-  y0: number;
-  step: number;
-  /** Level of the lowest line; the lines lie two levels apart. */
-  first: number;
-  count: number;
-}
-
-function stavesOf(f: ScoreFacts): StaffFacts[] {
-  return Array.from({ length: f.staves.length / STAFF_WORDS }, (_, i) => {
-    const [number = 0, x0 = 0, x1 = 0, y0 = 0, step = 1, first = 3, count = 5] = f.staves.subarray(i * STAFF_WORDS, (i + 1) * STAFF_WORDS);
-    return { number, x0, x1, y0, step, first, count };
-  });
-}
-
-const bottomOf = (s: StaffFacts) => s.y0 + s.first * s.step;
-const topOf = (s: StaffFacts) => s.y0 + (s.first + 2 * (s.count - 1)) * s.step;
+/** Page y of a staff's bottom and top lines, as exactly as score-web gives them. */
+const bottomOf = (s: Staff) => levelY(s, s.lowest);
+const topOf = (s: Staff) => levelY(s, s.lowest + 2 * (s.lines - 1));
 
 /** Kinds of item that line up with each other. */
 function family(code: number): string {
@@ -138,6 +133,7 @@ export interface Wants {
   staffEnds: boolean;
 }
 
+/** Lines up with nothing. */
 const NOTHING: Wants = { columns: false, bars: false, lines: false, levels: false, likes: false, ends: [], spacing: null, staffEnds: false };
 
 /** What moving whole items of code `code` lines up with. */
@@ -172,8 +168,11 @@ const ROW_REACH = 9000;
 /** Barlines closer than this are one (a double barline). */
 const BARLINE_MERGE = 300;
 
+/** Whether two boxes meet. */
 const overlaps = (a: Box, b: Box) => a.x1 >= b.x0 && a.x0 <= b.x1 && a.y1 >= b.y0 && a.y0 <= b.y1;
+/** `v` to two decimals. */
 const fmt = (v: number) => String(Math.round(v * 100) / 100);
+/** Of a target that gives its guide no length. */
 const UNBOUNDED = { from: Infinity, to: -Infinity };
 
 /** The dragged item, what moves with it and its extent when the drag began. */
@@ -183,66 +182,69 @@ export interface Dragged {
   span: Box;
 }
 
-/** The targets of a drag among the items in `view`. */
+/** The targets of a drag of `dragged` that `wants` asks for, among the items in `view`. */
 export function buildField(f: ScoreFacts, dragged: Dragged, wants: Wants, view: Box): Field {
   const own = anchorOf(f, dragged.item);
-  const staves = stavesOf(f);
-  const ownStaff = staves.find((s) => s.number === own.staff) ?? null;
-  const kind = family(own.code);
-  const span = dragged.span;
-  const x: Target[] = [];
-  const y: Target[] = [];
-  for (let i = 0; i < f.boxes.length; i++) {
-    const b = f.boxes[i];
-    if (!b || dragged.moving.has(i) || !overlaps(b, view)) continue;
-    const a = anchorOf(f, i);
-    if (a.code === 8) continue;
-    const like = family(a.code) === kind;
-    const inColumn = b.y1 >= span.y0 - COLUMN_REACH && b.y0 <= span.y1 + COLUMN_REACH;
-    const inRow = b.x1 >= span.x0 - ROW_REACH && b.x0 <= span.x1 + ROW_REACH;
-    if (inColumn && wants.columns && (a.code === 1 || a.code === 2 || a.code === 14)) {
-      x.push({ value: a.x, kind: 'ref', from: b.y0, to: b.y1, box: b });
-      if (a.code === 1) x.push({ value: a.centre, kind: 'column', from: b.y0, to: b.y1, box: b });
-    }
-    if (wants.likes && like) {
-      if (inColumn) {
-        x.push({ value: b.x0, kind: 'edge', from: b.y0, to: b.y1, box: b });
-        x.push({ value: b.x1, kind: 'edge', from: b.y0, to: b.y1, box: b });
-        x.push({ value: (b.x0 + b.x1) / 2, kind: 'centre', from: b.y0, to: b.y1, box: b });
-        x.push({ value: a.x, kind: 'ref', from: b.y0, to: b.y1, box: b });
-      }
-      if (inRow) {
-        y.push({ value: b.y0, kind: 'edge', from: b.x0, to: b.x1, box: b });
-        y.push({ value: b.y1, kind: 'edge', from: b.x0, to: b.x1, box: b });
-        y.push({ value: (b.y0 + b.y1) / 2, kind: 'centre', from: b.x0, to: b.x1, box: b });
-      }
-    }
-    if (wants.levels && like && ownStaff) {
-      if (a.staff === own.staff) y.push({ value: a.y, kind: 'ref', from: b.x0, to: b.x1, label: `level ${fmt(a.level)}`, box: b });
-      else y.push({ value: ownStaff.y0 + a.level * ownStaff.step, kind: 'level', ...UNBOUNDED, label: `level ${fmt(a.level)}, as on staff ${a.staff}`, box: b });
-    }
-  }
-  if (wants.bars && ownStaff) x.push(...barCentres(f, ownStaff, view));
-  if (wants.lines && ownStaff) y.push(...staffLines(ownStaff));
-  wants.ends.forEach((p) => y.push({ value: p.y, kind: 'end', from: p.x, to: p.x, label: 'level with the other end' }));
-  if (wants.spacing && ownStaff) y.push(...evenSpacing(staves, ownStaff, wants.spacing.y - bottomOf(ownStaff)));
-  if (wants.staffEnds) {
-    staves
-      .filter((s) => s.number !== own.staff)
-      .forEach((s) => {
-        x.push({ value: s.x0, kind: 'edge', from: bottomOf(s), to: topOf(s), label: `start of staff ${s.number}` });
-        x.push({ value: s.x1, kind: 'edge', from: bottomOf(s), to: topOf(s), label: `end of staff ${s.number}` });
-      });
-  }
-  return { x, y };
+  const staff = f.staves.find((s) => s.number === own.staff) ?? null;
+  const items = f.boxes.flatMap((box, i) => (box && !dragged.moving.has(i) && overlaps(box, view) ? [itemTargets(anchorOf(f, i), box, own, staff, dragged.span, wants)] : []));
+  return {
+    x: [...items.flatMap((item) => item.x), ...(wants.bars && staff ? barCentres(f, staff, view) : []), ...(wants.staffEnds ? staffEnds(f.staves, own.staff) : [])],
+    y: [
+      ...items.flatMap((item) => item.y),
+      ...(wants.lines && staff ? staffLines(staff) : []),
+      ...wants.ends.map((p): Target => ({ value: p.y, kind: 'end', from: p.x, to: p.x, label: 'level with the other end' })),
+      ...(wants.spacing && staff ? evenSpacing(f.staves, staff, wants.spacing.y - bottomOf(staff)) : []),
+    ],
+  };
 }
 
+/** The targets the item at anchor `a`, drawn in `box`, gives a drag of the item `own` on staff `staff`, whose extent is `span`. */
+function itemTargets(a: Anchor, box: Box, own: Anchor, staff: Staff | null, span: Box, wants: Wants): Field {
+  if (a.code === 8) return { x: [], y: [] };
+  const like = family(a.code) === family(own.code);
+  const inColumn = box.y1 >= span.y0 - COLUMN_REACH && box.y0 <= span.y1 + COLUMN_REACH;
+  const inRow = box.x1 >= span.x0 - ROW_REACH && box.x0 <= span.x1 + ROW_REACH;
+  const across = (value: number, kind: TargetKind): Target => ({ value, kind, from: box.y0, to: box.y1, box });
+  const along = (value: number, kind: TargetKind, label?: string): Target => ({ value, kind, from: box.x0, to: box.x1, label, box });
+  const column = inColumn && wants.columns && (a.code === 1 || a.code === 2 || a.code === 14);
+  const level = `level ${fmt(a.level)}`;
+  return {
+    x: [
+      ...(column ? [across(a.x, 'ref')] : []),
+      ...(column && a.code === 1 ? [across(a.centre, 'column')] : []),
+      ...(wants.likes && like && inColumn ? [across(box.x0, 'edge'), across(box.x1, 'edge'), across((box.x0 + box.x1) / 2, 'centre'), across(a.x, 'ref')] : []),
+    ],
+    y: [
+      ...(wants.likes && like && inRow ? [along(box.y0, 'edge'), along(box.y1, 'edge'), along((box.y0 + box.y1) / 2, 'centre')] : []),
+      ...(wants.levels && like && staff
+        ? [a.staff === own.staff ? along(a.y, 'ref', level) : { value: levelY(staff, a.level), kind: 'level' as const, ...UNBOUNDED, label: `${level}, as on staff ${a.staff}`, box }]
+        : []),
+    ],
+  };
+}
+
+/** The left and right ends of the staves other than number `own`. */
+function staffEnds(staves: Staff[], own: number): Target[] {
+  return staves
+    .filter((s) => s.number !== own)
+    .flatMap((s): Target[] => {
+      const [from, to] = [bottomOf(s), topOf(s)];
+      return [
+        { value: s.left, kind: 'edge', from, to, label: `start of staff ${s.number}` },
+        { value: s.right, kind: 'edge', from, to, label: `end of staff ${s.number}` },
+      ];
+    });
+}
+
+/** Barlines this many units beside the view still bound the bars in it. */
+const BAR_REACH = 20000;
+
 /** The middles between the barlines that cross the staff's middle line. */
-function barCentres(f: ScoreFacts, staff: StaffFacts, view: Box): Target[] {
-  const middle = staff.y0 + (staff.first + staff.count - 1) * staff.step;
+function barCentres(f: ScoreFacts, staff: Staff, view: Box): Target[] {
+  const middle = (bottomOf(staff) + topOf(staff)) / 2;
   const xs = f.boxes
     .map((b, i) => ({ b, a: anchorOf(f, i) }))
-    .filter(({ b, a }) => b && a.code === 14 && b.y0 <= middle && b.y1 >= middle && b.x1 >= view.x0 - 20000 && b.x0 <= view.x1 + 20000)
+    .filter(({ b, a }) => b && a.code === 14 && b.y0 <= middle && b.y1 >= middle && b.x1 >= view.x0 - BAR_REACH && b.x0 <= view.x1 + BAR_REACH)
     .map(({ a }) => a.x)
     .sort((p, q) => p - q)
     .filter((v, i, all) => i === 0 || v - all[i - 1]! > BARLINE_MERGE);
@@ -251,12 +253,12 @@ function barCentres(f: ScoreFacts, staff: StaffFacts, view: Box): Target[] {
 }
 
 /** The lines and spaces of a staff and three ledger lines past it either way. */
-function staffLines(staff: StaffFacts): Target[] {
-  const highest = 2 * (staff.count - 1);
+function staffLines(staff: Staff): Target[] {
+  const highest = 2 * (staff.lines - 1);
   return Array.from({ length: highest + 13 }, (_, i) => {
     const k = i - 6;
-    const name = staff.count === 5 ? staffPlace(3 + k) : k >= 0 && k <= highest ? (k % 2 === 0 ? 'staff line' : 'staff space') : 'beyond the staff';
-    return { value: staff.y0 + (staff.first + k) * staff.step, kind: 'line' as const, ...UNBOUNDED, label: name };
+    const name = staff.lines === 5 ? staffPlace(BOTTOM_LINE + k) : k >= 0 && k <= highest ? (k % 2 === 0 ? 'staff line' : 'staff space') : 'beyond the staff';
+    return { value: levelY(staff, staff.lowest + k), kind: 'line' as const, ...UNBOUNDED, label: name };
   });
 }
 
@@ -267,13 +269,13 @@ function staffLines(staff: StaffFacts): Target[] {
  * staff, the systems). `lift` is the dragged point's height above the
  * bottom line.
  */
-function evenSpacing(staves: StaffFacts[], own: StaffFacts, lift: number): Target[] {
+function evenSpacing(staves: Staff[], own: Staff, lift: number): Target[] {
   const sorted = [...staves].sort((a, b) => bottomOf(b) - bottomOf(a));
   const at = sorted.indexOf(own);
   const [above, below] = [sorted[at - 1], sorted[at + 1]];
   const height = topOf(own) - bottomOf(own);
   const others = sorted.filter((s) => s !== own);
-  const gaps: { gap: number; upper: StaffFacts; lower: StaffFacts }[] = [];
+  const gaps: { gap: number; upper: Staff; lower: Staff }[] = [];
   others.slice(1).forEach((lower, i) => {
     const upper = others[i]!;
     const gap = bottomOf(upper) - topOf(lower);
@@ -307,13 +309,16 @@ const ACCEPTS: Record<TargetKind, ProbeKind[]> = {
 
 /** Musical targets win over plain geometry when about as near. */
 const PRIORITY: Record<TargetKind, number> = { end: 0, spacing: 0, line: 1, level: 1, bar: 1, column: 2, ref: 2, centre: 3, edge: 4 };
+/** The targets of the music itself. */
 const MUSIC = new Set<TargetKind>(['line', 'level', 'column', 'bar', 'end', 'spacing']);
 
+/** A probe on a target. */
 interface Hit {
   probe: Probe;
   target: Target;
 }
 
+/** `offset` pulled so that a probe meets the target that is best by nearness and priority, within `tolerance`, with every hit there; as it was without one. */
 function snapAxis(targets: Target[], probes: Probe[], offset: number, tolerance: number): { offset: number; hits: Hit[] } {
   let best: { d: number; score: number } | null = null;
   for (const probe of probes) {
@@ -411,6 +416,7 @@ const GUIDE = '#db2777';
 const OVERSHOOT_PX = 12;
 const SHORT_OVERSHOOT_PX = 56;
 
+/** Paints the guides, the outlines of the items they come from and their labels. */
 export function paintGuides(ctx: CanvasRenderingContext2D, t: Transform, guides: Guide[], dpr: number) {
   ctx.lineWidth = Math.max(1, dpr);
   ctx.strokeStyle = GUIDE;

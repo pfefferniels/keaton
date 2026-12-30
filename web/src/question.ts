@@ -5,6 +5,9 @@
 // numbers to copy to, the parameters Alter area changes) take them in the
 // bar's field. Cancel, or Escape, ends the command without a change.
 
+import { dialogOpen, element } from './dom';
+
+/** What the question asks of the app. */
 export interface QuestionHooks {
   /** Sends a typed answer, as WinScore's dialogue takes it. */
   answer(line: string): void;
@@ -14,22 +17,25 @@ export interface QuestionHooks {
   left(): void;
 }
 
+/** The bar with a group command's question. */
 export interface Question {
   /** Shows the question waiting (null: none), giving its field the keyboard with `focus`. */
   ask(question: string | null, focus: boolean): void;
+  /** Whether a question waits. */
   readonly open: boolean;
 }
 
+/** The question bar in `host`, hidden until something is asked. */
 export function createQuestion(host: HTMLElement, hooks: QuestionHooks): Question {
-  const text = Object.assign(document.createElement('span'), { className: 'question-text' });
-  const input = Object.assign(document.createElement('input'), { className: 'question-answer', type: 'text', placeholder: 'Draw on the page, or type the answer', autocomplete: 'off', spellcheck: false });
+  const text = element('span', { className: 'question-text' });
+  const input = element('input', { className: 'question-answer', type: 'text', placeholder: 'Draw on the page, or type the answer', autocomplete: 'off', spellcheck: false });
   input.setAttribute('aria-label', 'Answer');
-  const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'question-cancel', textContent: 'Cancel', title: 'End the command without a change (Esc)' });
-  const bar = Object.assign(document.createElement('div'), { className: 'question', hidden: true });
+  const cancel = element('button', { type: 'button', className: 'question-cancel', textContent: 'Cancel', title: 'End the command without a change (Esc)' });
+  const bar = element('div', { className: 'question', hidden: true }, [text, input, cancel]);
   bar.setAttribute('role', 'dialog');
   bar.setAttribute('aria-label', 'Group command');
-  bar.append(text, input, cancel);
   host.append(bar);
+  /** The question shown. */
   let current: string | null = null;
 
   input.addEventListener('keydown', (e) => {
@@ -49,7 +55,7 @@ export function createQuestion(host: HTMLElement, hooks: QuestionHooks): Questio
   });
   // Escape on the page ends it too.
   window.addEventListener('keydown', (e) => {
-    if (current === null || e.key !== 'Escape' || document.querySelector('dialog[open]') || e.target === input) return;
+    if (current === null || e.key !== 'Escape' || dialogOpen() || e.target === input) return;
     e.preventDefault();
     hooks.cancel();
   });

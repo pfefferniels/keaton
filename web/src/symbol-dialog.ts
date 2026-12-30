@@ -2,20 +2,25 @@
 // the Rust renderer as a code-9 item draws it, searchable by number or name.
 import { librarySymbols, symbolPreview } from './wasm/score_web.js';
 import { bounds, decode } from './display';
+import { element, pixelRatio } from './dom';
 import { paintThumbnail } from './paint';
 
+/** The dialog that shows the symbols to choose from. */
 export interface SymbolDialog {
   /** Resolves with the chosen symbol number, or null when cancelled. */
   choose(): Promise<number | null>;
 }
 
+/** A symbol of the libraries, by the number P5 of a code-9 item gives it. */
 interface LibrarySymbol {
   number: number;
   name: string;
 }
 
+/** A symbol's width and height in the grid, in CSS pixels. */
 const CELL_PX = 56;
 
+/** Paints library symbol `symbol` on `canvas`; nothing for one that draws nothing. */
 function paintPreview(canvas: HTMLCanvasElement, symbol: number) {
   const encoded = symbolPreview(symbol);
   const list = decode(encoded);
@@ -25,25 +30,19 @@ function paintPreview(canvas: HTMLCanvasElement, symbol: number) {
   if (box && ctx) paintThumbnail(ctx, list, box);
 }
 
+/** The grid's button for `symbol`, its picture still to be painted; a click hands its number to `pick`. */
 function cell(symbol: LibrarySymbol, pick: (n: number) => void): HTMLButtonElement {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'symbol-cell';
-  button.title = `${symbol.number} ${symbol.name}`;
+  const size = Math.round(CELL_PX * pixelRatio());
+  const canvas = element('canvas', { width: size, height: size });
+  Object.assign(canvas.style, { width: `${CELL_PX}px`, height: `${CELL_PX}px` });
+  const label = element('span', { textContent: String(symbol.number) });
+  const button = element('button', { type: 'button', className: 'symbol-cell', title: `${symbol.number} ${symbol.name}` }, [canvas, label]);
   button.dataset.number = String(symbol.number);
-  const canvas = document.createElement('canvas');
-  const ratio = window.devicePixelRatio || 1;
-  canvas.width = Math.round(CELL_PX * ratio);
-  canvas.height = Math.round(CELL_PX * ratio);
-  canvas.style.width = `${CELL_PX}px`;
-  canvas.style.height = `${CELL_PX}px`;
-  const label = document.createElement('span');
-  label.textContent = String(symbol.number);
-  button.append(canvas, label);
   button.addEventListener('click', () => pick(symbol.number));
   return button;
 }
 
+/** The symbol dialog in `dialog`, whose fields it finds by their ids; the libraries are read when it is first opened. */
 export function createSymbolDialog(dialog: HTMLDialogElement): SymbolDialog {
   const search = dialog.querySelector<HTMLInputElement>('#symbol-search')!;
   const grid = dialog.querySelector<HTMLElement>('#symbol-grid')!;
