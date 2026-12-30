@@ -24,12 +24,11 @@ async function open(page, file) {
   await page.selectOption('#zoom', '300');
 }
 
-/** Selects the first note from the middle item of `count` on (`I n`, then Enter for the next item); the page scrolls it into view. */
+/** Selects the first note after the middle item of `count` (Enter goes on to the next item) and returns its number; the page scrolls it into view. */
 async function selectMiddleNote(page, count) {
+  await page.evaluate((i) => window.keaton.select([i]), Math.floor(count / 2));
   await page.focus('#viewport');
-  await page.keyboard.type(`I ${Math.floor(count / 2) + 1}`);
   await page.keyboard.press('Enter');
-  await page.keyboard.press('Escape');
   for (let i = 0; i < 100 && !(await page.textContent('#item h2')).endsWith(' · Note'); i++) await page.keyboard.press('Enter');
   return Number(/^Item (\d+)/.exec(await page.textContent('#item h2'))[1]);
 }
