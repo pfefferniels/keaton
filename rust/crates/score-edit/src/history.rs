@@ -2,15 +2,20 @@
 
 use crate::document::{Edit, ItemId};
 
-/// What one user action did: its edits, and the selection before and after.
+/// What one user action did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
+    /// The command or action, e.g. "R 5" or "Drag".
     pub label: String,
+    /// In the order they were made.
     pub edits: Vec<Edit>,
+    /// What undoing the step selects.
     pub selection_before: Vec<ItemId>,
+    /// What redoing the step selects.
     pub selection_after: Vec<ItemId>,
 }
 
+/// The steps to undo, and those undone that can be redone.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct History {
     done: Vec<Step>,
@@ -24,14 +29,15 @@ impl History {
         self.undone.clear();
     }
 
-    /// The step to revert, moved to the redo side.
+    /// The step to revert, moved to the redo side; `None` when there is none.
     pub fn undo(&mut self) -> Option<&Step> {
         let step = self.done.pop()?;
         self.undone.push(step);
         self.undone.last()
     }
 
-    /// The step to apply again, moved back to the undo side.
+    /// The step to apply again, moved back to the undo side; `None` when there is
+    /// none.
     pub fn redo(&mut self) -> Option<&Step> {
         let step = self.undone.pop()?;
         self.done.push(step);
@@ -64,10 +70,12 @@ impl History {
         any
     }
 
+    /// The label of the step [`History::undo`] would give.
     pub fn undo_label(&self) -> Option<&str> {
         self.done.last().map(|s| s.label.as_str())
     }
 
+    /// The label of the step [`History::redo`] would give.
     pub fn redo_label(&self) -> Option<&str> {
         self.undone.last().map(|s| s.label.as_str())
     }

@@ -19,15 +19,19 @@ const DEFAULT_CENTRE: f32 = 100.0;
 const DEFAULT_RIGHT: f32 = 200.0;
 /// CTN and CTX centre text this far right of the note's P3 (half a note head).
 const NOTE_CENTRE: f32 = 1.6;
+/// P11 of a text item: how far right of P3 its characters start, in P3 spaces.
 const SHIFT: usize = 11;
+/// P10 of a text item: how much wider its spaces are drawn.
 const SPACE: usize = 10;
 /// Quick entry fills P2–P11 from the numbers after the text.
 const LAST_ENTERED_PARAM: usize = 11;
 
 impl Run<'_, '_> {
-    /// Quick text entry: `"text" p2 p3 …`. Each part between `/` becomes an
-    /// item, the next starting 2 units after the last; P3 + 1000 centres every
-    /// part on P3. P2 defaults to 1, P3 to 100, P5 and P6 to 1.
+    /// Quick text entry: `"text" p2 p3 …`, `rest` being what follows the text.
+    /// Each part between `/` becomes an item, the next starting 2 P3 spaces after
+    /// the last; P3 + 1000 centres every part on P3. P2 defaults to 1, P3 to 100,
+    /// P5 and P6 to 1. The last item is selected. Refused if `rest` holds anything
+    /// but numbers.
     pub fn enter_text(&mut self, text: &[u8], rest: &str) -> Result<(), EditError> {
         let numbers: Vec<f32> = parse::tokens(rest)
             .iter()
@@ -37,11 +41,18 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    /// One text item as typed on the page, `/` and all; `numbers` are P2, P3, ….
+    /// One text item as typed on the page, `/` and all, selected; `numbers` are
+    /// P2, P3, ….
     pub fn type_text(&mut self, text: &[u8], numbers: &[f32]) {
         self.place_texts(&[text::with_font_code(text, self.session.text_font)], numbers);
     }
 
+    /// Appends an item for each of `parts`, whose characters start with a font
+    /// code, one after another as in [`Run::enter_text`], and selects the last.
+    /// The font the last one ends in becomes that of the next text.
+    ///
+    /// Each part is measured in the whole file, so this is proportional to `parts`
+    /// times the number of items.
     fn place_texts(&mut self, parts: &[Vec<u8>], numbers: &[f32]) {
         let Some(last) = parts.last() else { return };
         self.session.text_font = text::last_font_code(last).unwrap_or(self.session.text_font);
@@ -67,8 +78,9 @@ impl Run<'_, '_> {
         self.session.select(self.tx.doc(), &ids[ids.len() - 1..]);
     }
 
-    /// New characters for a text item; without a font code of their own they
-    /// keep the item's font. P12 and P13 follow.
+    /// New characters for text item `id`; without a font code of their own they
+    /// keep the item's font. P12 and P13 follow. Refused for an unknown item and
+    /// one that is not text.
     pub fn set_text(&mut self, id: ItemId, characters: &[u8]) -> Result<(), EditError> {
         let item = self.tx.doc().item(id).ok_or(EditError::NoSuchId(id))?;
         if item.code() != TEXT_CODE {
@@ -83,45 +95,38 @@ impl Run<'_, '_> {
 
     /// Gives every text item the length the engine measures for it (P13);
     /// the engine does so each time it draws the page, so a change to one
-    /// item can change the length of a later text that inherits its font.
+    /// item can change the length of a later text that inherits its font. Linear
+    /// in the number of items.
     pub fn refresh_text_lengths(&mut self) {
         let doc = self.tx.doc();
-        let stale: Vec<(ItemId, Item)> = text::measured_lengths(doc.file())
+        let items = &doc.file().items;
+        let stale: Vec<(usize, Item)> = text::measured_lengths(doc.file())
             .into_iter()
-            .filter_map(|(index, length)| {
-                let item = &doc.file().items[index];
-                let id = doc.id_at(index).filter(|_| item.param(LENGTH) != length)?;
-                Some((id, text::with_length(item, length)))
-            })
+            .filter(|&(index, length)| items[index].param(LENGTH) != length)
+            .map(|(index, length)| (index, text::with_length(&items[index], length)))
             .collect();
-        stale.into_iter().for_each(|(id, item)| {
-            self.tx.replace(id, item);
-        });
+        stale.into_iter().for_each(|(index, item)| self.tx.replace_at(index, item));
     }
 
-    fn selected_texts(&self) -> Vec<(ItemId, usize, Draft)> {
-        let doc = self.tx.doc();
-        self.session
-            .selection()
-            .iter()
-            .filter_map(|&id| Some((id, doc.index_of(id)?, Draft::of(doc.item(id)?))))
-            .filter(|(_, _, draft)| draft.code() == TEXT_CODE)
-            .collect()
-    }
-
+    /// Changes the selected text items one after another with `change`, which is
+    /// given each item's place in the file and its parameters. `word` is refused
+    /// when no text is selected.
     fn rewrite_texts(&mut self, word: &str, mut change: impl FnMut(&mut Self, usize, &mut Draft)) -> Result<(), EditError> {
-        let texts = self.selected_texts();
+        let mut texts = self.selected_places();
+        texts.retain(|&index| self.tx.doc().file().items[index].code() == TEXT_CODE);
         if texts.is_empty() {
             return Err(EditError::NotForCode { command: word.into(), code: self.first_selected_code() });
         }
-        texts.into_iter().for_each(|(id, index, mut draft)| {
+        texts.into_iter().for_each(|index| {
+            let mut draft = Draft::of(&self.tx.doc().file().items[index]);
             change(self, index, &mut draft);
-            self.tx.replace(id, draft.to_item());
+            self.tx.replace_at(index, draft.to_item());
         });
         Ok(())
     }
 
-    /// PT n: text n points high on its staff (P6, with P7 = 0).
+    /// PT n: the selected texts n points high on their staves (P6, with P7 = 0).
+    /// Without a number nothing happens. Refused when no text is selected.
     pub fn point_size(&mut self, points: Option<f32>) -> Result<(), EditError> {
         let Some(points) = points else { return Ok(()) };
         let staves = RenderDocument::new(self.tx.doc().file()).staves;
@@ -132,15 +137,17 @@ impl Run<'_, '_> {
         })
     }
 
-    /// CT x: the text centred on x (CT alone: on the position given last, 100 at first).
+    /// CT x: the selected texts centred on P3 = x (CT alone: on the position given
+    /// last, 100 at first). Refused when no text is selected.
     pub fn centre_text(&mut self, at: Option<f32>) -> Result<(), EditError> {
         let at = at.or(self.session.centre_at).unwrap_or(DEFAULT_CENTRE);
         self.session.centre_at = Some(at);
         self.rewrite_texts("CT", |_, _, draft| draft.set(3, at - draft.get(LENGTH) / 2.0))
     }
 
-    /// JR x: the text's right end at x, its last glyph's bearing left out (JR
-    /// alone: the position given last, 200 at first).
+    /// JR x: the right ends of the selected texts at P3 = x, the last glyph's
+    /// bearing left out (JR alone: the position given last, 200 at first). Refused
+    /// when no text is selected.
     pub fn justify_right(&mut self, at: Option<f32>) -> Result<(), EditError> {
         let at = at.or(self.session.right_at).unwrap_or(DEFAULT_RIGHT);
         self.session.right_at = Some(at);
@@ -151,8 +158,10 @@ impl Run<'_, '_> {
         })
     }
 
-    /// J left right: the text from `left` to `right`, its spaces widened (P10)
-    /// to fill the line; J alone reuses the positions given last.
+    /// J left right: each selected text from P3 = `left` to `right`, its spaces
+    /// widened (P10) to fill the line; J alone reuses the positions given last. A
+    /// text without spaces stays as it is. Refused when no text is selected, and
+    /// without two positions the first time.
     pub fn justify(&mut self, left: Option<f32>, right: Option<f32>) -> Result<(), EditError> {
         let Some((left, right)) = left.zip(right).or(self.session.justify_between) else {
             return Err(EditError::BadArgument("J".into()));
@@ -169,8 +178,11 @@ impl Run<'_, '_> {
         })
     }
 
-    /// CTN, CTX [staff]: the text centred on the nearest note or rest, through
-    /// P3 = the note's P3 and the shift P11; CTX leaves out punctuation at either end.
+    /// `CTN [staff]`, `CTX [staff]`: each selected text centred on the nearest note or rest of
+    /// its staff (or of `staff`), through P3 = the note's P3 and the shift P11; CTX
+    /// (`skip_punctuation`) leaves out punctuation at either end. A text with no
+    /// note on the staff stays as it is. Refused, as `word`, when no text is
+    /// selected.
     pub fn centre_text_on_note(&mut self, word: &str, staff: Option<f32>, skip_punctuation: bool) -> Result<(), EditError> {
         self.rewrite_texts(word, |run, index, draft| {
             let on = staff.unwrap_or(draft.get(2));
@@ -197,7 +209,9 @@ fn entered_params(numbers: &[f32]) -> Draft {
     draft
 }
 
-/// Whether a line is quick text entry; the error is for an unclosed quote.
+/// The text of a quick text entry line, in the font's own bytes, and what
+/// follows it; `None` when the line is not one, an error when its quote is not
+/// closed.
 pub fn quick_entry(line: &str) -> Option<Result<(Vec<u8>, &str), EditError>> {
     parse::quoted(line).map(|found| {
         found.map(|(text, rest)| (text::encode(text), rest)).ok_or_else(|| EditError::UnknownCommand("\"".into()))

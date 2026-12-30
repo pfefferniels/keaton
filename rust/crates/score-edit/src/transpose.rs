@@ -16,17 +16,10 @@ use score_format::{total_order, Item};
 use score_input::RefitMode;
 use score_layout::{self as layout, Layout, LayoutErrorKind, Options, StaffRange};
 
+use crate::codes::{BARLINE, BEAM, BOX, CLEF, KEY, NOTE, REST, SLUR};
 use crate::group::Region;
 use crate::params::Draft;
 
-const NOTE: i32 = 1;
-const REST: i32 = 2;
-const CLEF: i32 = 3;
-const SLUR: i32 = 5;
-const BEAM: i32 = 6;
-const GUITAR: i32 = 12;
-const BARLINE: i32 = 14;
-const KEY: i32 = 17;
 /// P1 of an item the engine has marked for deletion.
 const DELETED: f32 = 13.0;
 /// Cue notes carry 100 in P4.
@@ -46,9 +39,11 @@ const STEPS_BY_HALF_STEPS: [i32; 12] = [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6];
 const KEY_FROM_C: [i32; 13] = [-6, 1, -4, 3, -2, 5, 0, -5, 2, -3, 4, -1, 6];
 /// Letters (C = 0) a key signature alters, in the order sharps and flats are added.
 const SHARP_ORDER: [i32; 7] = [3, 0, 4, 1, 5, 2, 6];
+/// Letters (C = 0) a flat key signature alters, in the order flats are added.
 const FLAT_ORDER: [i32; 7] = [6, 2, 5, 1, 4, 0, 3];
 /// Alteration of an accidental digit (P5 mod 10); 3 is the natural.
 const DIGIT_ALTERATION: [i32; 10] = [0, -1, 1, 3, -2, 2, 0, 0, 0, 0];
+/// Accidental digit of the natural.
 const NATURAL: i32 = 3;
 /// Accidental digit for an alteration of -2..=2.
 const ALTERATION_DIGIT: [i32; 5] = [4, 1, 0, 2, 5];
@@ -59,6 +54,7 @@ const CLEF_SHIFT: [i32; 20] = [0, 12, 6, 8, -12, 0, -6, -4, -6, 6, 0, 2, -8, 4, 
 /// Guitar chord names in P7 (tens the letter, units 1 flat, 2 sharp): semitone of
 /// each letter and the name of each semitone.
 const GUITAR_SEMITONE: [i32; 12] = [70, 1, 3, 5, 6, 8, 10, 12, -8, -5, -4, -3];
+/// The guitar chord name of each semitone.
 const GUITAR_NAME: [i32; 13] = [0, 10, 21, 20, 31, 30, 40, 42, 50, 61, 60, 71, 70];
 
 /// The values of WinScore's Transpose Setup dialog.
@@ -79,7 +75,8 @@ pub struct Transposition {
 
 impl Transposition {
     /// The dialog's values as a line `half=2 clef=1 key=1 stems=1 cue=1`:
-    /// fields left out are 0, a clef of -1 is no clef change.
+    /// fields left out are 0, a clef of -1 is no clef change. `None` if a field
+    /// has another name or no whole number as its value.
     pub fn parse(line: &str) -> Option<Self> {
         line.split_whitespace().try_fold(Transposition::default(), |how, field| {
             let (name, value) = field.split_once('=')?;
@@ -116,10 +113,13 @@ impl Transposition {
     }
 }
 
+/// Why TR leaves the file as it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Unsupported {
+    /// An interval of ±99, the dialog's enharmonic change.
     Enharmonic,
-    /// Beyond the ±30 half steps the engine's key table covers.
+    /// An interval of this many half steps, beyond the ±30 the engine's key table
+    /// covers.
     Interval(i32),
     /// The engine's sort would garble the file.
     Layout(LayoutErrorKind),
@@ -148,13 +148,21 @@ pub struct Leftover {
 /// index in the input of `items[i]`, `None` for an added key signature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arranged {
+    /// All items of the file in the order the engine leaves them.
     pub items: Vec<Item>,
+    /// Where each of `items` was in the input; `None` for an added key signature.
     pub source: Vec<Option<usize>>,
+    /// What the next TR is given.
     pub leftover: Leftover,
 }
 
 /// Transposes the staves `region.bottom..=region.top`: notes with P3 from
-/// `region.left` to `region.right` (and the key signatures up to there).
+/// `region.left` to `region.right` (and the key signatures up to there); the
+/// codes of `region` do not count. `leftover` is what the TR before this one
+/// left. An error when the interval is not supported or the file cannot be
+/// sorted.
+///
+/// Each staff of the region takes a pass over all items.
 pub fn transpose(
     items: &[Item],
     region: &Region,
@@ -180,6 +188,8 @@ pub fn transpose(
     Ok(Arranged { items, source, leftover })
 }
 
+/// An item as it is worked on, with its index in the input (`None` for an added
+/// key signature).
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     draft: Draft,
@@ -187,19 +197,23 @@ struct Row {
 }
 
 impl Row {
+    /// P2 without its fraction.
     fn staff(&self) -> i32 {
         self.draft.get(2) as i32
     }
 
+    /// P1.
     fn code(&self) -> i32 {
         self.draft.code()
     }
 
+    /// P3.
     fn x(&self) -> f32 {
         self.draft.get(3)
     }
 }
 
+/// The P3 of the left and right edges of the region.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Area {
     left: f32,
@@ -228,10 +242,12 @@ fn justify_staves(rows: Vec<Row>, first: i32, last: i32) -> Vec<Row> {
     })
 }
 
+/// `x` to the nearest whole number, halves to the even one.
 fn round_even(x: f32) -> i32 {
     x.round_ties_even() as i32
 }
 
+/// Whether the engine rewrites an item at P3 = `x`.
 fn writable(x: f32) -> bool {
     (0.0..=RIGHT_END).contains(&x)
 }
@@ -316,7 +332,8 @@ fn moved_key(old: i32, half_steps: i32) -> (i32, i32) {
     (new, steps)
 }
 
-/// One of the items the engine lists for a staff.
+/// One of the items the engine lists for a staff: `row` is its index among the
+/// rows, `x` its P3.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
     row: usize,
@@ -326,6 +343,7 @@ struct Entry {
     kind: Kind,
 }
 
+/// What TR needs to know of a note, rest or key signature.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Rest,
@@ -341,6 +359,7 @@ enum Kind {
 }
 
 impl Kind {
+    /// The level of a note; `None` for rests and keys.
     fn note_level(self) -> Option<i32> {
         match self {
             Kind::Note { level, .. } => Some(level),
@@ -352,9 +371,11 @@ impl Kind {
 /// What the engine gathers on one staff.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct StaffItems {
+    /// In row order; not empty once gathered.
     entries: Vec<Entry>,
     /// Slurs with P4 = P5 (ties), as rows.
     ties: Vec<usize>,
+    /// Whether the staff has beams.
     beams: bool,
 }
 
@@ -401,7 +422,8 @@ fn staff_items(rows: &[Row], staff: i32, area: Area) -> Option<StaffItems> {
 }
 
 /// Marks the first note after each barline that reaches `staff` (and the
-/// notes of its chord), and the staff's first note.
+/// notes of its chord), and the staff's first note. `high` is the right edge
+/// of the area; `entries` are those of the staff, at least one.
 fn mark_bar_starts(rows: &[Row], staff: i32, high: f32, entries: &mut [Entry]) {
     let first_note = entries.iter().find(|e| e.kind != Kind::Key).map_or(0.0, |e| e.x);
     let mut bars: Vec<f32> = Vec::new();
@@ -462,6 +484,7 @@ struct NoteShape {
 }
 
 impl NoteShape {
+    /// The shape of note `draft`.
     fn of(draft: &Draft) -> Self {
         let raw = draft.get(4).trunc() as i32;
         let cue = raw.abs() > 99;
@@ -478,6 +501,7 @@ impl NoteShape {
     }
 }
 
+/// The shapes of the notes among `entries`, in their order.
 fn note_shapes(rows: &[Row], entries: &[Entry]) -> Vec<NoteShape> {
     entries
         .iter()
@@ -487,7 +511,8 @@ fn note_shapes(rows: &[Row], entries: &[Entry]) -> Vec<NoteShape> {
         .collect()
 }
 
-/// A slur as the engine records it before the transposition.
+/// A slur as the engine records it before the transposition: its row, the P3
+/// of its ends and its curve (P7).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Slur {
     row: usize,
@@ -526,6 +551,9 @@ fn stored_word(rows: &[Row], i: usize, n: usize) -> f32 {
     }
 }
 
+/// Does all of TR but the last justifying to one staff; nothing where
+/// [`staff_items`] finds nothing to do. An added key signature goes to the end
+/// of `rows`.
 fn transpose_staff(rows: &mut Vec<Row>, staff: i32, area: Area, how: &Transposition, leftover: &mut Leftover) {
     let Some(mut found) = staff_items(rows, staff, area) else { return };
     let before = note_shapes(rows, &found.entries);
@@ -673,6 +701,7 @@ struct KeyState {
 }
 
 impl KeyState {
+    /// The context before the first key signature.
     fn new(half_steps: i32) -> Self {
         KeyState {
             half_steps,
@@ -684,6 +713,8 @@ impl KeyState {
     }
 }
 
+/// Moves and respells the notes of `entries`, and transposes the key signatures
+/// between them, from left to right; `keys` is the context at the start.
 fn transpose_entries(rows: &mut [Row], entries: &[Entry], mut keys: KeyState, how: &Transposition) {
     entries.iter().enumerate().for_each(|(position, entry)| match entry.kind {
         Kind::Key => keys = transpose_key(&mut rows[entry.row].draft, entry, position, keys),
@@ -702,8 +733,10 @@ fn is_transposed(note: &Draft, how: &Transposition) -> bool {
     note.get(4).abs() < CUE || how.cue_notes || note.get(7) == GRACE_P7
 }
 
-/// A key signature transposed; one left without accidentals is deleted, or
-/// after a key with accidentals becomes their cancellation (±100 + that key).
+/// Transposes key signature `draft`, the `position`th entry of its staff, and
+/// returns the key context after it. One left without accidentals is deleted,
+/// or after a key with accidentals becomes their cancellation (±100 + that
+/// key).
 fn transpose_key(draft: &mut Draft, entry: &Entry, position: usize, keys: KeyState) -> KeyState {
     let old = round_even(draft.get(5));
     let old = if old.abs() > 99 { 0 } else { old };
@@ -729,6 +762,10 @@ fn transpose_key(draft: &mut Draft, entry: &Entry, position: usize, keys: KeySta
     KeyState { steps, old, written: new, reference: new, ..keys }
 }
 
+/// Moves note `draft` by the steps of `keys` and gives it the accidental it
+/// needs there: `level` is its P4 without hundreds, `accidental` as in
+/// [`Kind::Note`], `clef` the clef type in effect. A note the engine cannot
+/// rewrite stays.
 fn transpose_note(draft: &mut Draft, clef: i32, level: i32, accidental: i32, keys: KeyState) {
     let offset = usize::try_from(clef).ok().and_then(|c| CLEF_OFFSET.get(c)).copied().unwrap_or(0);
     let letter = (offset + level + 6).rem_euclid(7) + 1;
@@ -770,6 +807,7 @@ fn transpose_note(draft: &mut Draft, clef: i32, level: i32, accidental: i32, key
     draft.set(4, moved as f32);
 }
 
+/// The accidental digit for an alteration of -2 to 2.
 fn alteration_digit(alteration: i32) -> i32 {
     ALTERATION_DIGIT[(alteration + 2) as usize]
 }
@@ -781,7 +819,8 @@ fn drop_accidental(draft: &mut Draft) {
     }
 }
 
-/// The ties the engine walks through: windows of ±3 around each end.
+/// The P3 ranges around the ends of a tie, 3 to either side, in which the
+/// engine looks for its notes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TieWindow {
     start: (f32, f32),
@@ -862,6 +901,7 @@ fn tied_from(entries: &[Entry], i: usize, level: i32) -> bool {
     before.take_while(|e| e.x == chord_x).any(|e| e.kind.note_level() == Some(level))
 }
 
+/// Whether `entry` is a note under clef type `clef`.
 fn is_note_with_clef(entry: &Entry, clef: i32) -> bool {
     matches!(entry.kind, Kind::Note { .. }) && entry.clef == clef
 }
@@ -869,7 +909,7 @@ fn is_note_with_clef(entry: &Entry, clef: i32) -> bool {
 /// Guitar chord grids (code 12, P5 < 0) get the chord name in P7 transposed.
 fn rename_guitar_chords(rows: &mut [Row], staff: i32, half_steps: i32) {
     rows.iter_mut()
-        .filter(|row| row.staff() == staff && row.code() == GUITAR && row.draft.len() > 6)
+        .filter(|row| row.staff() == staff && row.code() == BOX && row.draft.len() > 6)
         .filter(|row| row.draft.get(5) < 0.0 && row.draft.get(7) != 0.0)
         .for_each(|row| {
             let name = round_even(row.draft.get(7));
@@ -894,7 +934,8 @@ fn move_beams(rows: &mut [Row], staff: i32, area: Area, steps: i32) {
         .for_each(|row| shift_beam(&mut row.draft, steps as f32));
 }
 
-/// The note nearest to `x` (the first of equals).
+/// The index of the note nearest to P3 = `x` (the first of equals); 0 when all
+/// are 999 or more away.
 fn nearest(notes: &[NoteShape], x: f32) -> usize {
     notes
         .iter()
@@ -906,7 +947,9 @@ fn nearest(notes: &[NoteShape], x: f32) -> usize {
         .0
 }
 
-/// Slurs refitted to the transposed notes nearest their ends.
+/// Slurs refitted to the transposed notes nearest their ends. `before` and
+/// `after` are the staff's notes in the same order; if their number has
+/// changed, or there are none, the slurs stay.
 fn refit(rows: &mut [Row], slurs: &[Slur], before: &[NoteShape], after: &[NoteShape]) {
     if before.is_empty() || before.len() != after.len() {
         return;
@@ -1021,5 +1064,56 @@ mod tests {
     #[test]
     fn key_signatures_alter_letters() {
         assert_eq!((key_alteration(1, 4), key_alteration(2, 1), key_alteration(-1, 7), key_alteration(-1, 3)), (1, 1, -1, 0));
+    }
+
+    #[test]
+    fn dialog_values_as_a_line() {
+        let how = Transposition::parse("half=-3 clef=-1 KEY=1").unwrap();
+        assert_eq!(how, Transposition { half_steps: -3, add_key_signature: true, ..Transposition::default() });
+        assert_eq!(Transposition::parse(""), Some(Transposition::default()));
+        assert!(["half", "half=2.5", "up=1"].iter().all(|line| Transposition::parse(line).is_none()));
+    }
+
+    #[test]
+    fn values_typed_after_tr() {
+        let (region, how) = Transposition::typed(&[2.0, 1.0, 10.0, 90.0, 3.0, 1.0, 2.0, 0.0, 1.0]).unwrap();
+        assert_eq!((region.bottom, region.left, region.right, region.top), (1.0, 10.0, 90.0, 3.0));
+        assert_eq!(how, Transposition { half_steps: 2, clef: Some(2), add_key_signature: true, normalize_stems: true, cue_notes: true });
+        assert!(Transposition::typed(&[0.0, 1.0]).is_none() && Transposition::typed(&[]).is_none());
+    }
+
+    #[test]
+    fn keys_and_steps_of_an_interval() {
+        assert_eq!([2, 7, 5, -2, 12, -30].map(key_from_c), [2, 1, -1, -2, 0, -6]);
+        assert_eq!([4, 12, -7, 24, -1].map(interval_steps), [2, 7, -4, 14, -1]);
+        assert_eq!((moved_key(0, 2), moved_key(1, 5), moved_key(-3, 12), moved_key(0, -2)), ((2, 1), (0, 3), (-3, 7), (-2, -1)));
+        let letters = |key: i32| (1..=7).map(|letter| key_alteration(key, letter)).collect::<Vec<_>>();
+        assert_eq!(letters(2), [1, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(letters(-1), [0, 0, 0, 0, 0, 0, -1]);
+    }
+
+    #[test]
+    fn cue_beams_keep_their_hundreds() {
+        let shifted = |p4: f32, steps: f32| {
+            let mut beam = Draft::new(&[6.0, 1.0, 100.0, p4, 8.0, 120.0, 11.0]);
+            shift_beam(&mut beam, steps);
+            (beam.get(4), beam.get(5))
+        };
+        assert_eq!((shifted(8.0, 2.0), shifted(108.0, 2.0), shifted(108.0, -10.0)), ((10.0, 10.0), (110.0, 10.0), (-102.0, -2.0)));
+    }
+
+    #[test]
+    fn chords_are_measured_with_the_free_slots_after_them() {
+        let shape = |x: f32, level: i32| NoteShape { x, level, stem: 1, stem_end: 0.0 };
+        let notes = [shape(10.0, 5), shape(10.0, 3), shape(20.0, 1)];
+        assert_eq!((nearest(&notes, 15.0), nearest(&notes, 16.0)), (0, 2));
+        assert_eq!((lowest_in_chord(&notes, 0), lowest_in_chord(&notes, 2)), (3, 0));
+    }
+
+    #[test]
+    fn unsupported_intervals_change_nothing() {
+        let region = Region::parse(&[1.0]).unwrap();
+        let refused = |half_steps: i32| transpose(&[], &region, &Transposition { half_steps, ..Transposition::default() }, Leftover::default()).err();
+        assert_eq!((refused(99), refused(-31), refused(30)), (Some(Unsupported::Enharmonic), Some(Unsupported::Interval(-31)), None));
     }
 }

@@ -4,19 +4,24 @@
 use score_render::staff::StaffTable;
 use score_render::Document as RenderDocument;
 
+use crate::codes::{BEAM, NOTE};
 use crate::command::{auto_beam, Run};
-use crate::document::ItemId;
 use crate::error::EditError;
 use crate::group::Region;
 use crate::params::Draft;
 
-const NOTE: i32 = 1;
-const BEAM: i32 = 6;
+/// P5 of a note: stem and accidental.
 const STEM: usize = 5;
+/// P7 of a note, in quarters; P7 of a beam: `10 × direction + beams`.
 const DURATION: usize = 7;
+/// P8 of a note: how many scale steps its stem is longer than normal.
 const STEM_LENGTH: usize = 8;
+/// P9 of a note: `10 × dots + tails`; P9 of a beam: where notes with stems
+/// against it sit.
 const DOTS_TAILS: usize = 9;
+/// P15 of a note: its size, 0 for 1.
 const SIZE_FACTOR: usize = 15;
+/// P18 of a beam: its size, 0 for 1.
 const BEAM_SIZE_FACTOR: usize = 18;
 /// Head width in step units (f32 2.83333).
 const HEAD_WIDTH: f32 = 2.83333;
@@ -34,7 +39,9 @@ const OPPOSITE_BASE: f64 = 14.0;
 /// the beam's direction, ADF/ADFX shorten inner stems in the French manner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StemFit {
+    /// Notes with stems against the beam's direction are fitted too.
     pub opposite: bool,
+    /// The stems between the outer ones end at the innermost beam.
     pub french: bool,
 }
 
@@ -43,15 +50,17 @@ fn f(x: f64) -> f64 {
     f64::from(x as f32)
 }
 
+/// A parameter as the engine calculates with it.
 fn c(x: f32) -> f64 {
     f64::from(x)
 }
 
+/// `x` without its fraction.
 fn trunc(x: f64) -> i64 {
     x.trunc() as i64
 }
 
-/// The engine's AMOD.
+/// The engine's AMOD, kept as REAL*4.
 fn amod(x: f64, y: f64) -> f64 {
     f(x - trunc(x / y) as f64 * y)
 }
@@ -61,11 +70,12 @@ fn stem(draft: &Draft) -> i64 {
     trunc(amod(c(draft.get(STEM)), 100.0) / 10.0)
 }
 
+/// The hundreds of a P4: 0 at normal size, 1 at cue size.
 fn cue_hundreds(p4: f32) -> i64 {
     trunc(c(p4) / 100.0).abs()
 }
 
-/// A beam line from x to x (0 for none).
+/// A beam line from P3 to P3 (0 for none).
 type Span = (f64, f64);
 
 /// The ends of the beam and of its second and third beams, as the engine
@@ -78,7 +88,9 @@ struct Lines {
 }
 
 /// P8 of one note under `beam` before the division by the note's size factor.
-/// `staff_offset` converts a cross-staff note's P4 to the beam's staff.
+/// `note_stem` is the note's stem direction and `step` the step unit the engine
+/// measures with; `staff_offset` converts a cross-staff note's P4 to the
+/// beam's staff.
 fn stem_length(beam: &Draft, note: &Draft, note_stem: i64, fit: StemFit, step: f64, staff_offset: f64) -> f64 {
     let b = |k: usize| c(beam.get(k));
     let ip7 = trunc(b(7));
@@ -158,7 +170,9 @@ fn stem_length(beam: &Draft, note: &Draft, note_stem: i64, fit: StemFit, step: f
     f((length - extra) - cut)
 }
 
-/// Whether `note` takes part in the stem pass for `beam`.
+/// Whether `note` takes part in the stem pass for `beam`: a stemmed note, but
+/// no half note, of its staff and size between its ends, its stem in the beam's
+/// direction unless `opposite`.
 fn under_beam(beam: &Draft, note: &Draft, opposite: bool) -> bool {
     let reach = c(REACH);
     let note_stem = stem(note);
@@ -171,6 +185,8 @@ fn under_beam(beam: &Draft, note: &Draft, opposite: bool) -> bool {
         && cue_hundreds(beam.get(4)) == cue_hundreds(note.get(4))
 }
 
+/// Whether `draft` is a beam that stems are fitted to; tremolo beams (P7 < 0)
+/// are not.
 fn is_fitting_beam(draft: &Draft) -> bool {
     draft.code() == BEAM && draft.get(DURATION) >= 0.0
 }
@@ -216,6 +232,7 @@ fn fitted(beam: &Draft, note: &Draft, fit: StemFit, staves: &StaffTable) -> Draf
 enum Unfitted {
     /// The engine fits only notes shorter than a quarter.
     TooLong,
+    /// No beam lies over the note, or it has no stem to fit.
     NoBeam,
 }
 
@@ -241,7 +258,7 @@ fn note_fitted(note: &Draft, beams: &[&Draft], on: f32, fit: StemFit, staves: &S
         .filter(|b| trunc(c(b.get(DURATION))) >= 1)
         .filter(|b| !same_staff || trunc(c(b.get(DURATION))) / 10 == note_stem || fit.opposite)
         .map(|b| stem_length(b, note, note_stem, fit, step, cross_staff_offset(note, staves)))
-        .fold(None, |longest: Option<f64>, length| Some(longest.map_or(length, |l| l.max(length))))
+        .reduce(f64::max)
         .ok_or(Unfitted::NoBeam)?;
     let offset = if same_staff {
         0.0
@@ -253,7 +270,8 @@ fn note_fitted(note: &Draft, beams: &[&Draft], on: f32, fit: StemFit, staves: &S
     Ok(with_stem(note, f(offset + longest)))
 }
 
-/// The stem pass over `items` for `beam`, as AUTO and SPL end.
+/// The stem pass over `items` for `beam`, as AUTO and SPL end; nothing where
+/// `beam` is not one that stems are fitted to.
 fn fit_under(items: &mut [Draft], beam: &Draft, fit: StemFit, staves: &StaffTable) {
     if !is_fitting_beam(beam) {
         return;
@@ -263,25 +281,23 @@ fn fit_under(items: &mut [Draft], beam: &Draft, fit: StemFit, staves: &StaffTabl
 
 impl Run<'_, '_> {
     /// AUTO, AUTOX, SPLn: the selected beams get their secondary beams from
-    /// their notes' durations, and the notes' stems are fitted to them.
+    /// their notes' durations (further ones as new beams after them), and the
+    /// notes' stems are fitted to them. Other selected items stay, and so do beams
+    /// that [`auto_beam::run`] refuses.
     pub fn auto_beam(&mut self, word: auto_beam::Word) -> Result<(), EditError> {
-        let beams: Vec<ItemId> = self.session.selection().iter().copied().filter(|&id| self.tx.doc().item(id).is_some_and(|i| i.code() == BEAM)).collect();
-        if beams.is_empty() {
-            return Err(EditError::NotForCode { command: format!("{word:?}"), code: self.first_selected_code() });
-        }
         let staves = RenderDocument::new(self.tx.doc().file()).staves;
-        beams.into_iter().for_each(|id| {
-            let ids: Vec<ItemId> = self.tx.doc().ids().to_vec();
-            let before: Vec<Draft> = self.tx.doc().file().items.iter().map(Draft::of).collect();
+        self.selection().into_iter().for_each(|id| {
             let Some(edit) = self.tx.doc().index_of(id) else { return };
+            let before = self.drafts();
+            if before[edit].code() != BEAM {
+                return;
+            }
             let Some(outcome) = auto_beam::run(&before, edit, word) else { return };
             let mut items = outcome.items;
             if let Some(beam) = &outcome.stem_beam {
                 fit_under(&mut items, beam, StemFit { opposite: word == auto_beam::Word::AutoX, french: false }, &staves);
             }
-            ids.iter().zip(&before).zip(&items).filter(|((_, old), new)| !new.describes(&old.to_item())).for_each(|((&id, _), new)| {
-                self.tx.replace(id, new.to_item());
-            });
+            self.store_drafts(&items);
             outcome.inserted.iter().enumerate().for_each(|(k, copy)| {
                 self.tx.insert(edit + 1 + k, copy.to_item());
             });
@@ -289,15 +305,14 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    /// ADJ (any AD… word) with no item in edit mode: the stems under every
+    /// ADJ (any AD… word but ADOF) with no item in edit mode: the stems under every
     /// beam of the area `staff left right top`, or of the whole file when no
-    /// staff is given, fitted as plain ADJ does.
+    /// staff is given, fitted as plain ADJ does. Beams times items.
     pub fn adjust_stems_in_area(&mut self, numbers: &[f32]) -> Result<(), EditError> {
         let area = numbers.first().filter(|&&staff| staff != 0.0).and_then(|_| Region::parse(numbers));
         let staves = RenderDocument::new(self.tx.doc().file()).staves;
-        let mut items: Vec<Draft> = self.tx.doc().file().items.iter().map(Draft::of).collect();
-        let before = items.clone();
-        let beams: Vec<Draft> = before
+        let mut items = self.drafts();
+        let beams: Vec<Draft> = items
             .iter()
             .filter(|d| is_fitting_beam(d))
             .filter(|d| area.as_ref().is_none_or(|a| (a.bottom..=a.top).contains(&d.get(2)) && a.contains_x(d.get(3))))
@@ -305,56 +320,46 @@ impl Run<'_, '_> {
             .collect();
         let plain = StemFit { opposite: false, french: false };
         beams.iter().for_each(|beam| fit_under(&mut items, beam, plain, &staves));
-        let ids: Vec<ItemId> = self.tx.doc().ids().to_vec();
-        ids.iter().zip(&before).zip(&items).filter(|((_, old), new)| !new.describes(&old.to_item())).for_each(|((&id, _), new)| {
-            self.tx.replace(id, new.to_item());
-        });
+        self.store_drafts(&items);
         Ok(())
     }
 
     /// ADOF: each selected beam's P9 marks where notes with stems against
-    /// it sit; CNX centres the beams first.
+    /// it sit; CNX centres the beams first. Other selected items stay.
     pub fn stem_offsets(&mut self) -> Result<(), EditError> {
-        let all: Vec<Draft> = self.tx.doc().file().items.iter().map(Draft::of).collect();
-        let beams: Vec<(ItemId, Draft)> = self
-            .session
-            .selection()
-            .iter()
-            .filter_map(|&id| Some((id, Draft::of(self.tx.doc().item(id)?))))
-            .filter(|(_, d)| d.code() == BEAM)
-            .collect();
-        beams.into_iter().for_each(|(id, mut beam)| {
+        let all = self.drafts();
+        self.selected_places().into_iter().filter(|&i| all[i].code() == BEAM).for_each(|i| {
+            let mut beam = all[i].clone();
             beam.set(DOTS_TAILS, auto_beam::stem_side_flags(&beam, &all));
-            self.tx.replace(id, beam.to_item());
+            self.tx.replace_at(i, beam.to_item());
         });
         Ok(())
     }
 
-    fn drafts(&self) -> Vec<(ItemId, Draft)> {
-        self.tx.doc().entries().map(|(id, item)| (id, Draft::of(item))).collect()
-    }
-
-    /// ADJ and its variants: the stems of the notes under each selected beam
-    /// (tremolo beams with P7 < 0 are left alone), or of each
-    /// selected note (`staff` names the beam's staff if not its own).
+    /// `ADJ [staff]`, ADJX, ADX, ADF, ADFX: the stems of the notes under each
+    /// selected beam (tremolo beams with P7 < 0 are left alone), or of each
+    /// selected note (`staff` names the beam's staff if not its own). A selected
+    /// note without a beam stays; so does one of a quarter or longer, which the
+    /// session's message then says.
     pub fn adjust_stems(&mut self, fit: StemFit, staff: Option<f32>) -> Result<(), EditError> {
         let all = self.drafts();
         let staves = RenderDocument::new(self.tx.doc().file()).staves;
-        let beams: Vec<&Draft> = all.iter().map(|(_, d)| d).filter(|d| d.code() == BEAM).collect();
-        let selected: Vec<&(ItemId, Draft)> =
-            self.session.selection().iter().filter_map(|id| all.iter().find(|(i, _)| i == id)).collect();
+        let beams: Vec<&Draft> = all.iter().filter(|d| d.code() == BEAM).collect();
         let mut too_long = false;
-        let notes: Vec<(ItemId, Draft)> = selected
-            .iter()
-            .flat_map(|(id, chosen)| -> Vec<(ItemId, Draft)> {
+        let notes: Vec<(usize, Draft)> = self
+            .selected_places()
+            .into_iter()
+            .flat_map(|place| -> Vec<(usize, Draft)> {
+                let chosen = &all[place];
                 match chosen.code() {
                     BEAM if is_fitting_beam(chosen) => all
                         .iter()
+                        .enumerate()
                         .filter(|(_, d)| under_beam(chosen, d, fit.opposite))
-                        .map(|(i, d)| (*i, fitted(chosen, d, fit, &staves)))
+                        .map(|(i, d)| (i, fitted(chosen, d, fit, &staves)))
                         .collect(),
                     NOTE => match note_fitted(chosen, &beams, staff.unwrap_or(chosen.get(2)), fit, &staves) {
-                        Ok(note) => vec![(*id, note)],
+                        Ok(note) => vec![(place, note)],
                         Err(why) => {
                             too_long |= why == Unfitted::TooLong;
                             Vec::new()
@@ -367,37 +372,23 @@ impl Run<'_, '_> {
         if too_long {
             self.session.message = Some("Adjust stems only for 1/8, 1/16, etc.".to_owned());
         }
-        notes.into_iter().for_each(|(id, note)| {
-            self.tx.replace(id, note.to_item());
-        });
+        notes.into_iter().for_each(|(i, note)| self.tx.replace_at(i, note.to_item()));
         Ok(())
     }
 
-    /// CH [value]: on a stemmed note, every note of its chord (same staff and
+    /// `CH [value]`: on a stemmed note, every note of its chord (same staff and
     /// P3) takes its duration, or `value`. Stemless chord notes do nothing.
     pub fn chord_rhythm(&mut self, value: Option<f32>) -> Result<(), EditError> {
         let all = self.drafts();
-        let chosen: Vec<Draft> = self
-            .session
-            .selection()
-            .iter()
-            .filter_map(|id| all.iter().find(|(i, _)| i == id).map(|(_, d)| d.clone()))
-            .filter(|d| d.code() == NOTE && stem(d) != 0)
-            .collect();
-        let durations: Vec<(ItemId, f32)> = chosen
-            .iter()
-            .flat_map(|note| {
-                let duration = value.unwrap_or(note.get(DURATION));
-                all.iter()
-                    .filter(|(_, d)| d.code() == NOTE && d.get(2) == note.get(2) && d.get(3) == note.get(3))
-                    .map(move |(id, _)| (*id, duration))
-            })
-            .collect();
-        durations.into_iter().for_each(|(id, duration)| {
-            let Some(item) = self.tx.doc().item(id) else { return };
-            let mut note = Draft::of(item);
-            note.set(DURATION, duration);
-            self.tx.replace(id, note.to_item());
+        let stemmed = self.selected_places().into_iter().map(|i| &all[i]).filter(|d| d.code() == NOTE && stem(d) != 0);
+        stemmed.for_each(|note| {
+            let duration = value.unwrap_or(note.get(DURATION));
+            let in_chord = |d: &Draft| d.code() == NOTE && d.get(2) == note.get(2) && d.get(3) == note.get(3);
+            all.iter().enumerate().filter(|(_, d)| in_chord(d)).for_each(|(i, d)| {
+                let mut chord_note = d.clone();
+                chord_note.set(DURATION, duration);
+                self.tx.replace_at(i, chord_note.to_item());
+            });
         });
         Ok(())
     }
@@ -427,5 +418,25 @@ mod tests {
         let note = Draft::new(&[1.0, 1.0, 110.0, 8.0, 20.0, 0.0, 0.5]);
         let length = stem_length(&beam, &note, 2, ADX, 25.0, 0.0);
         assert!((length + 18.716_67).abs() < 1e-4, "{length}");
+    }
+
+    #[test]
+    fn notes_that_no_beam_can_fit_say_why() {
+        let staves = RenderDocument::new(&score_format::MusFile::empty()).staves;
+        let beam = Draft::new(&[6.0, 1.0, 100.0, 13.0, 15.0, 130.0, 11.0]);
+        let fitted = |params: &[f32]| note_fitted(&Draft::new(params), &[&beam], 1.0, ADJ, &staves).err();
+        assert_eq!(fitted(&[1.0, 1.0, 110.0, 8.0, 10.0, 0.0, 0.5]), None);
+        assert_eq!(fitted(&[1.0, 1.0, 110.0, 8.0, 10.0, 0.0, 1.0]), Some(Unfitted::TooLong));
+        assert_eq!(fitted(&[1.0, 1.0, 110.0, 8.0, 0.0, 0.0, 0.5]), Some(Unfitted::NoBeam));
+        assert_eq!(fitted(&[1.0, 1.0, 140.0, 8.0, 10.0, 0.0, 0.5]), Some(Unfitted::NoBeam));
+        assert_eq!(fitted(&[1.0, 1.0, 110.0, 8.0, 20.0, 0.0, 0.5]), Some(Unfitted::NoBeam));
+    }
+
+    #[test]
+    fn a_fitted_stem_counts_in_the_notes_own_size_and_has_no_tails() {
+        let mut note = Draft::new(&[1.0, 1.0, 110.0, 8.0, 10.0, 0.0, 0.5, 0.0, 11.0]);
+        note.set(SIZE_FACTOR, 0.5);
+        let stemmed = with_stem(&note, 3.0);
+        assert_eq!((stemmed.get(STEM_LENGTH), stemmed.get(DOTS_TAILS)), (6.0, 10.0));
     }
 }

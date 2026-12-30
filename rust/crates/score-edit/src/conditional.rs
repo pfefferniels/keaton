@@ -4,16 +4,18 @@
 
 use crate::params::{Draft, MAX_PARAM};
 
-
+/// An arithmetic expression over the parameters of an item.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Number(f32),
+    /// Pn, 1 to [`MAX_PARAM`].
     Param(usize),
-    /// MOD(Pn, x): the remainder of Pn divided by x.
+    /// MOD(Pn, x): the remainder of Pn divided by x, with the sign of Pn.
     Modulo(Box<Expr>, Box<Expr>),
     Binary(Box<Expr>, Arithmetic, Box<Expr>),
 }
 
+/// What joins two values: `+`, `-`, `*` or `/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arithmetic {
     Add,
@@ -22,6 +24,8 @@ pub enum Arithmetic {
     Divide,
 }
 
+/// How two values compare: `=`, `<>` or `~`, `<`, `>`, `<=` or `{`, `>=` or
+/// `}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     Equal,
@@ -32,6 +36,7 @@ pub enum Comparison {
     GreaterOrEqual,
 }
 
+/// Which items a statement changes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Condition {
     Compare(Expr, Comparison, Expr),
@@ -39,22 +44,29 @@ pub enum Condition {
     Or(Box<Condition>, Box<Condition>),
 }
 
+/// One thing a statement does to an item for which its condition holds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Pn = x.
     Set(usize, Expr),
+    /// DEL: the item is deleted.
     Delete,
+    /// CUT: the item stays, and a copy is kept for pasting (PST).
     Cut,
     /// RGB n, GRA n, BLA: the colour or grey (see [`Draft::set_colour`]).
     Colour(f32),
 }
 
+/// `IF condition THEN action, action, …`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Statement {
     pub condition: Condition,
+    /// In the order typed; at least one.
     pub actions: Vec<Action>,
 }
 
 impl Expr {
+    /// The value for an item. Division by zero gives an infinity or NaN.
     pub fn value(&self, draft: &Draft) -> f32 {
         match self {
             Expr::Number(n) => *n,
@@ -74,6 +86,8 @@ impl Expr {
 }
 
 impl Condition {
+    /// Whether the condition holds for an item; a comparison with NaN holds only
+    /// as `<>`.
     pub fn holds(&self, draft: &Draft) -> bool {
         match self {
             Condition::Compare(a, op, b) => {
@@ -94,15 +108,18 @@ impl Condition {
 }
 
 impl Statement {
+    /// Whether one of the actions is DEL.
     pub fn deletes(&self) -> bool {
         self.actions.contains(&Action::Delete)
     }
 
+    /// Whether one of the actions is CUT.
     pub fn cuts(&self) -> bool {
         self.actions.contains(&Action::Cut)
     }
 
-    /// The parameter changes, one after the other (P3=P3-20 sees the old P3).
+    /// Makes the parameter changes, one after the other (in `P3=P3-20, P4=P3` the
+    /// second sees the new P3); DEL and CUT are left to the caller.
     pub fn apply(&self, draft: &mut Draft) {
         self.actions.iter().for_each(|action| match action {
             Action::Set(n, expr) => {
@@ -115,16 +132,22 @@ impl Statement {
     }
 }
 
+/// A word, number or sign of a statement.
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Number(f32),
     Param(usize),
+    /// In upper case.
     Word(String),
+    /// One of [`SYMBOLS`], a comma or a semicolon.
     Symbol(&'static str),
 }
 
+/// The signs of a statement, a longer one before the one it starts with.
 const SYMBOLS: [&str; 15] = ["<>", "<=", ">=", "=", "<", ">", "~", "{", "}", "+", "-", "*", "/", "(", ")"];
 
+/// The tokens of `text`, or `None` if a character in it starts none. P and a
+/// number that is no parameter is a word.
 fn tokens(text: &str) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     let mut rest = text.trim_start();
@@ -159,34 +182,40 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
 /// A recursive-descent reader over the tokens of one statement.
 struct Reader {
     tokens: Vec<Token>,
+    /// How many tokens have been read.
     at: usize,
 }
 
 impl Reader {
+    /// The next token, left to be read.
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
 
+    /// Reads the next token; `None` at the end.
     fn next(&mut self) -> Option<Token> {
         let token = self.tokens.get(self.at).cloned();
         self.at += 1;
         token
     }
 
+    /// Reads the next token if it is `symbol`; whether it was.
     fn eat_symbol(&mut self, symbol: &str) -> bool {
         let found = matches!(self.peek(), Some(Token::Symbol(s)) if *s == symbol);
         self.at += usize::from(found);
         found
     }
 
+    /// Reads the next token if it is the upper-case `word`; whether it was.
     fn eat_word(&mut self, word: &str) -> bool {
         let found = matches!(self.peek(), Some(Token::Word(w)) if w == word);
         self.at += usize::from(found);
         found
     }
 
-    /// AND and OR from left to right, as the engine reads them:
-    /// `A OR B AND C` is `(A OR B) AND C`.
+    /// Reads comparisons joined by AND and OR from left to right, as the engine
+    /// reads them: `A OR B AND C` is `(A OR B) AND C`. `None` if there is none or
+    /// one is faulty.
     fn condition(&mut self) -> Option<Condition> {
         let mut left = self.comparison()?;
         loop {
@@ -200,6 +229,8 @@ impl Reader {
         }
     }
 
+    /// Reads two expressions with a comparison between them, or a condition in
+    /// brackets; `None` if neither comes next.
     fn comparison(&mut self) -> Option<Condition> {
         let start = self.at;
         if self.eat_symbol("(") {
@@ -221,8 +252,8 @@ impl Reader {
         Some(Condition::Compare(left, op, self.expr()?))
     }
 
-    /// Arithmetic from left to right, as the engine evaluates it:
-    /// P3+P4*2 is (P3+P4)*2.
+    /// Reads arithmetic from left to right, as the engine evaluates it:
+    /// P3+P4*2 is (P3+P4)*2. `None` if there is none or it is faulty.
     fn expr(&mut self) -> Option<Expr> {
         let mut left = self.operand()?;
         loop {
@@ -235,6 +266,8 @@ impl Reader {
         }
     }
 
+    /// Reads a number, also with a minus sign, a parameter, `MOD(x, y)` or an
+    /// expression in brackets; `None` if none of these comes next.
     fn operand(&mut self) -> Option<Expr> {
         match self.next()? {
             Token::Number(n) => Some(Expr::Number(n)),
@@ -262,6 +295,8 @@ impl Reader {
         }
     }
 
+    /// Reads `Pn=x`, DEL, CUT, BLA, `RGB n` or `GRA n`; `None` if none of these
+    /// comes next.
     fn action(&mut self) -> Option<Action> {
         match self.next()? {
             Token::Param(n) => self.eat_symbol("=").then(|| self.expr().map(|e| Action::Set(n, e))).flatten(),
@@ -280,7 +315,8 @@ impl Reader {
     }
 }
 
-/// Reads `IF … THEN …` (`;` may stand for THEN); `None` if it is not one.
+/// Reads `IF … THEN …` (`;` may stand for THEN) in upper or lower case; `None`
+/// if `line` is not one, or is faulty anywhere.
 pub fn parse(line: &str) -> Option<Statement> {
     let tokens = tokens(line)?;
     let mut reader = Reader { tokens, at: 0 };
@@ -334,5 +370,28 @@ mod tests {
         assert!(!s.condition.holds(&note()));
         let t = parse("IF P3=120 OR (P1=2 AND P2=5) THEN DEL").unwrap();
         assert!(t.condition.holds(&note()));
+    }
+
+    #[test]
+    fn deleting_and_cutting_are_told_apart() {
+        let flags = |line: &str| parse(line).map(|s| (s.deletes(), s.cuts()));
+        assert_eq!(flags("IF P1=1 THEN DEL"), Some((true, false)));
+        assert_eq!(flags("IF P1=1 THEN CUT"), Some((false, true)));
+        assert_eq!(flags("IF P1=1 THEN P3=-5, BLA"), Some((false, false)));
+    }
+
+    #[test]
+    fn faulty_statements_are_none() {
+        let faulty = ["IF P1=1 THEN P3=", "IF P46=1 THEN DEL", "IF P1=1 THEN DEL X", "IF (P1=1 THEN DEL", "IF P1 THEN DEL", "IF P1=$ THEN DEL"];
+        assert!(faulty.iter().all(|line| parse(line).is_none()), "{faulty:?}");
+    }
+
+    #[test]
+    fn arithmetic_reads_left_to_right() {
+        let value = |text: &str| Reader { tokens: tokens(text).unwrap(), at: 0 }.expr().map(|e| e.value(&note()));
+        assert_eq!(value("P3+P4*2"), Some(252.0));
+        assert_eq!(value("P3+(P4*2)"), Some(132.0));
+        assert_eq!(value("MOD(0-P3,100)"), Some(-20.0));
+        assert_eq!(value("MOD(P3)"), None);
     }
 }

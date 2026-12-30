@@ -24,7 +24,10 @@ pub enum Placement {
 /// `items` moved together to `place`, right ends (P6 of lines, slurs,
 /// beams and trills) along, then [`STEP`] by [`STEP`] to the right until
 /// they no longer all coincide with items of `existing` (far off the page,
-/// where a step is lost in rounding, they may).
+/// where a step is lost in rounding, they may). In the order of `items`.
+///
+/// Each try takes time proportional to `items` times `existing`, and there are
+/// at most one more tries than `existing` has items; one or two is usual.
 pub fn placed(items: &[Item], place: Placement, existing: &[Item]) -> Vec<Item> {
     let drafts: Vec<Draft> = items.iter().map(Draft::of).collect();
     let lowest = |n: usize| drafts.iter().map(|d| d.get(n)).fold(f32::INFINITY, f32::min);

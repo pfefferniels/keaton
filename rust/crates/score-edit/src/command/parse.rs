@@ -5,6 +5,7 @@
 //! word. `R10`-style words with a count attached are split by the command
 //! tables, which know which words end in digits of their own (`RH32`, `BEAM2`).
 
+/// A number, marked parameter number or word of a command line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     Number(f32),
@@ -12,26 +13,22 @@ pub enum Token {
     Relative(f32),
     /// `//p`: copy parameter q (the next number) into parameter p.
     Transfer(f32),
+    /// Anything else, as typed.
     Word(String),
 }
 
 impl Token {
+    /// The value of a plain number; `None` for every other token.
     pub fn number(&self) -> Option<f32> {
         match self {
             Token::Number(n) => Some(*n),
             _ => None,
         }
     }
-
-    pub fn word(&self) -> Option<&str> {
-        match self {
-            Token::Word(w) => Some(w),
-            _ => None,
-        }
-    }
 }
 
-/// A number as SCORE accepts it: `5`, `-.5`, `12.25`, `+3`.
+/// The value of a number as SCORE accepts it: `5`, `-.5`, `12.25`, `+3`;
+/// `None` for anything else, an exponent included.
 pub fn number(text: &str) -> Option<f32> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let well_formed = digits.chars().any(|c| c.is_ascii_digit())
@@ -40,6 +37,7 @@ pub fn number(text: &str) -> Option<f32> {
     well_formed.then(|| text.parse().ok()).flatten()
 }
 
+/// The token `text`, which is not empty, stands for.
 fn token(text: &str) -> Token {
     // A trailing slash ends a line of rhythm input; the engine reads `4/` as 4.
     if let Some(n) = text.strip_suffix('/').filter(|t| !t.starts_with('/')).and_then(number) {
@@ -56,8 +54,14 @@ fn token(text: &str) -> Token {
     }
 }
 
+/// The tokens of `line` in order; none for a blank line.
 pub fn tokens(line: &str) -> Vec<Token> {
     line.split([' ', ',', '\t']).filter(|t| !t.is_empty()).map(token).collect()
+}
+
+/// The numbers among `tokens`, in order; other tokens are passed over.
+pub fn numbers(tokens: &[Token]) -> Vec<f32> {
+    tokens.iter().filter_map(Token::number).collect()
 }
 
 /// A line of quick text entry, `"text" p2 p3 …`: the text between the quotes
@@ -68,7 +72,9 @@ pub fn quoted(line: &str) -> Option<Option<(&str, &str)>> {
     Some(after.split_once('"'))
 }
 
-/// Splits a count off the end of a word: `R10` gives `("R", 10)`, `U` gives `("U", None)`.
+/// Splits a count off the end of a word: `R10` gives `("R", 10)`. A word
+/// without letters before the count, or whose digits are not a number at its
+/// end, stays whole.
 pub fn split_count(word: &str) -> (&str, Option<f32>) {
     let start = word.find(|c: char| c.is_ascii_digit() || c == '.' || c == '-').unwrap_or(word.len());
     match number(&word[start..]) {

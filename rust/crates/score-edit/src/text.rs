@@ -4,12 +4,14 @@
 
 use score_format::{Item, MusFile};
 use score_render::codes::text::{font_before, text_call};
-use score_render::text::width;
-use score_render::{Document as RenderDocument, ItemId as RenderId};
+use score_render::text::{width, TextCall};
+use score_render::{Document as RenderDocument, ItemId as RenderId, ItemRef};
 
 use crate::params::{Draft, TEXT_CODE};
 
+/// P12 of a text item: how many characters it has.
 const COUNT: usize = 12;
+/// P13 of a text item: its length in P3 spaces, as the engine measures it.
 pub const LENGTH: usize = 13;
 /// A font code: an underscore and two digits, `_00` Times-Roman … `_94` meter digits.
 const FONT_CODE_LEN: usize = 3;
@@ -17,7 +19,7 @@ const FONT_CODE_LEN: usize = 3;
 const DIVIDER: u8 = b'/';
 /// Added to P3 in quick text entry, it centres the text on P3.
 pub const CENTRED: f32 = 1000.0;
-/// P3 units between items divided by `/` in quick text entry.
+/// P3 spaces between items divided by `/` in quick text entry.
 pub const DIVIDED_GAP: f32 = 2.0;
 /// Characters CTX leaves out when centring (help: ? ! ¿ ¡ . , : ; ").
 const PUNCTUATION: &[u8] = b"?!\xbf\xa1.,:;\"";
@@ -84,7 +86,8 @@ fn encoded(c: char) -> Vec<u8> {
 }
 
 /// [`encode`]'s bytes for `text`, and how far into them each UTF-16 unit of
-/// it (JavaScript's index) starts, then where the last one ends.
+/// it (JavaScript's index) starts, then where the last one ends: one offset
+/// more than `text` has units.
 pub fn encode_with_offsets(text: &str) -> (Vec<u8>, Vec<usize>) {
     let (mut bytes, mut offsets) = (Vec::new(), Vec::new());
     text.chars().for_each(|c| {
@@ -118,7 +121,8 @@ pub fn decode(bytes: &[u8]) -> String {
     text
 }
 
-/// The font number of a font code at the start of `text`, such as `_15`.
+/// The font number of a font code at the start of `text`, such as 15 for
+/// `_15`, or `None` if it starts with something else.
 pub fn font_code(text: &[u8]) -> Option<u8> {
     match text {
         [b'_', a, b, ..] if a.is_ascii_digit() && b.is_ascii_digit() => Some((a - b'0') * 10 + (b - b'0')),
@@ -126,7 +130,8 @@ pub fn font_code(text: &[u8]) -> Option<u8> {
     }
 }
 
-/// `text` with the code of `font` in front if it has no font code.
+/// `text` with the code of `font`, at most 99, in front if it has no font code
+/// there.
 pub fn with_font_code(text: &[u8], font: u8) -> Vec<u8> {
     if font_code(text).is_some() {
         text.to_vec()
@@ -137,13 +142,15 @@ pub fn with_font_code(text: &[u8], font: u8) -> Vec<u8> {
     }
 }
 
-/// The font in effect at the end of `text`: its last font code, if any.
+/// The font in effect at the end of `text`: its last font code, or `None`
+/// without one.
 pub fn last_font_code(text: &[u8]) -> Option<u8> {
     text.windows(FONT_CODE_LEN).filter_map(font_code).next_back()
 }
 
-/// Quick text entry divided at `/` into items, each starting with the font in
-/// effect, which begins as `font` (the font of the text entered last).
+/// Quick text entry divided at `/` into items, each starting with a code for
+/// the font in effect, which begins as `font` (the font of the text entered
+/// last, at most 99). Parts without characters are left out.
 pub fn divided(text: &[u8], font: u8) -> Vec<Vec<u8>> {
     let mut current = font;
     text.split(|&b| b == DIVIDER)
@@ -156,8 +163,9 @@ pub fn divided(text: &[u8], font: u8) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The text without the punctuation CTX ignores at either end, as
-/// (characters before, the rest up to the end of the core), font code kept.
+/// What CTX measures to leave out the punctuation at either end: the
+/// punctuation before the core, and everything up to the core's end. Each
+/// starts with the font code of `text`, if it has one.
 pub fn core(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let code_len = if font_code(text).is_some() { FONT_CODE_LEN } else { 0 };
     let (code, body) = text.split_at(code_len);
@@ -176,7 +184,8 @@ pub fn core(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
     ([code, &body[..start]].concat(), [code, &body[..end]].concat())
 }
 
-/// The length of the punctuation CTX leaves out at the start of `text`, if any.
+/// The length of the punctuation CTX leaves out at the start of `text`, or
+/// `None` when it starts with something else.
 fn punctuation_at(text: &[u8]) -> Option<usize> {
     match SPELLED_PUNCTUATION.iter().find(|s| text.starts_with(s)) {
         Some(spelled) => Some(spelled.len()),
@@ -184,43 +193,49 @@ fn punctuation_at(text: &[u8]) -> Option<usize> {
     }
 }
 
-/// A text item's draft with new characters and their count in P12.
+/// Gives a text item's draft new characters, in the font's own bytes, and
+/// their count in P12.
 pub fn set_characters(draft: &mut Draft, text: &[u8]) {
     draft.set_text(text);
     draft.set(COUNT, text.len() as f32);
 }
 
-/// P13 of the text item at `index` of `file`: the string's length in P3
-/// units as the engine measures it after drawing, with the font
-/// that is current when the item is drawn.
-pub fn measured_length(file: &MusFile, index: usize) -> f32 {
-    let doc = RenderDocument::new(file);
-    let Some(item) = doc.item(RenderId(index as u32)) else { return 0.0 };
-    width(&doc, &text_call(&doc, item, item.item.text(), font_before(&doc, item)))
+/// How the renderer draws the characters of text item `item`, with the font
+/// current when it reaches it.
+fn drawn<'a>(doc: &RenderDocument<'_>, item: ItemRef<'a>) -> TextCall<'a> {
+    text_call(doc, item, item.item.text(), font_before(doc, item))
 }
 
-/// P13 of every text item of `file`, by index, as the engine measures them
-/// whenever it draws the page.
+/// P13 of the text item at `index` of `file`: the string's length in P3
+/// spaces as the engine measures it after drawing, with the font
+/// that is current when the item is drawn; 0 past the last item. Linear in the
+/// number of items.
+pub fn measured_length(file: &MusFile, index: usize) -> f32 {
+    let doc = RenderDocument::new(file);
+    doc.item(RenderId(index as u32)).map_or(0.0, |item| width(&doc, &drawn(&doc, item)))
+}
+
+/// P13 of every text item of `file`, with its index, in file order, as the
+/// engine measures them whenever it draws the page.
 pub fn measured_lengths(file: &MusFile) -> Vec<(usize, f32)> {
     let doc = RenderDocument::new(file);
     doc.items()
         .filter(|item| item.code() == TEXT_CODE)
-        .map(|item| {
-            let length = width(&doc, &text_call(&doc, item, item.item.text(), font_before(&doc, item)));
-            (item.id.0 as usize, length)
-        })
+        .map(|item| (item.id.0 as usize, width(&doc, &drawn(&doc, item))))
         .collect()
 }
 
 /// What JR leaves out of the text item's length at its right end (the last
-/// glyph's bearing), or `None` when the engine does not right-justify it.
+/// glyph's bearing, in P3 spaces), or `None` when the engine does not
+/// right-justify it. Linear in the number of items.
 pub fn right_bearing(file: &MusFile, index: usize) -> Option<f32> {
     let doc = RenderDocument::new(file);
     let item = doc.item(RenderId(index as u32))?;
-    score_render::text::right_bearing(&doc, &text_call(&doc, item, item.item.text(), font_before(&doc, item)))
+    score_render::text::right_bearing(&doc, &drawn(&doc, item))
 }
 
-/// The length the text item at `index` would have with `text` as its characters.
+/// The P13 the text item at `index` would have with `text` as its characters;
+/// 0 past the last item. Linear in the size of `file`, which is copied.
 pub fn length_with(file: &MusFile, index: usize, text: &[u8]) -> f32 {
     let Some(item) = file.items.get(index) else { return 0.0 };
     let mut draft = Draft::of(item);

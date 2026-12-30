@@ -488,3 +488,30 @@ fn layout_commands_report_where_the_engine_gives_up() {
     e.execute("1 1").unwrap();
     assert_eq!(e.undo_label(), Some("LJ 1 1"));
 }
+
+#[test]
+fn sorting_moves_items_with_their_ids() {
+    let mut e = editor_with(&[&[1.0, 2.0, 50.0], &[8.0, 2.0, 0.0], &[1.0, 1.0, 100.0], &[8.0, 1.0, 0.0]]);
+    let ids = [0, 1, 2, 3].map(|index| e.id_at(index).unwrap());
+    let places = |e: &Editor| ids.map(|id| e.index_of(id).unwrap());
+    let before = e.file().clone();
+    let change = e.execute("OS").unwrap();
+    assert_eq!(places(&e), [3, 2, 1, 0]);
+    assert!(change.inserted.is_empty() && change.removed.is_empty());
+    e.undo();
+    assert_eq!((places(&e), e.file()), ([0, 1, 2, 3], &before));
+    e.redo();
+    assert!(e.execute("OS").unwrap().is_empty(), "a sorted file stays as it is");
+}
+
+#[test]
+fn conditional_deletions_are_undeleted_and_cuts_pasted() {
+    let mut e = small();
+    let note = e.id_at(2).unwrap();
+    assert_eq!(e.execute("IF P1=1 AND P3>100 THEN DEL").unwrap().removed, [note]);
+    assert_eq!(e.execute("UND").unwrap().selection, [note]);
+    e.execute("X").unwrap();
+    assert!(e.execute("IF P1=1 AND P3>100 THEN CUT").unwrap().is_empty(), "cut items stay");
+    let copy = e.execute("PST").unwrap().inserted[0];
+    assert_eq!(e.item(copy), e.item(note));
+}

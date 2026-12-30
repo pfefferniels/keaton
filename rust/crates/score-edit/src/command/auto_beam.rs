@@ -6,9 +6,10 @@
 //! P13..P15, and further runs into copies of the beam inserted after it.
 //! SPLn breaks the inner beams after given notes.
 
+use crate::codes::NOTE;
+use crate::num::amod;
 use crate::params::Draft;
 
-const NOTE: i32 = 1;
 /// The edit buffer the engine works in holds this many parameters.
 const BUFFER: usize = 30;
 /// The highest parameter a stored beam keeps.
@@ -23,7 +24,7 @@ const COUNTS: [(f32, f32); 5] = [(0.0157, 6.0), (0.0313, 5.0), (0.0626, 4.0), (0
 const GRACE_VALUE: f32 = 0.25;
 /// A beam with fewer than two notes flips its direction by this many steps once.
 const FLIP: f32 = 13.0;
-/// Added to a level once its run is written.
+/// Added to a level (a beam count) once its run is written.
 const DONE: f32 = 100.0;
 /// No level.
 const NONE: f32 = 99.0;
@@ -32,16 +33,19 @@ const BREAK_GAP: f32 = 0.2;
 /// Copies of the beam have at least this many parameters.
 const COPY_MIN: usize = 12;
 
-/// The word that ran.
+/// The word given to a beam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Word {
+    /// AUTO.
     Auto,
-    /// Notes with stems against the beam take part too.
+    /// AUTOX: notes with stems against the beam take part too.
     AutoX,
+    /// SPLn.
     Split(u32),
 }
 
 impl Word {
+    /// The word AUTO, AUTOX or SPLn (upper case), or `None` for any other.
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "AUTO" => Some(Word::Auto),
@@ -51,13 +55,17 @@ impl Word {
     }
 }
 
-/// The file after the word: `items` with the beam (at its old index) and
-/// its notes' levels rewritten, the copies of the beam to insert after it,
-/// and the beam the stem pass then fits the notes to.
+/// The file after the word.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
+    /// Every item, with the beam (at its old index) and its notes' levels
+    /// rewritten.
     pub items: Vec<Draft>,
+    /// Copies of the beam with its further inner beams, to insert after it in this
+    /// order.
     pub inserted: Vec<Draft>,
+    /// The beam the stem pass then fits the notes to; `None` when fewer than two
+    /// notes belong to the beam.
     pub stem_beam: Option<Draft>,
 }
 
@@ -77,18 +85,17 @@ fn split_points(n: u32) -> Option<[usize; 4]> {
     Some([a, b, c, c + u + 1].map(|v| v as usize))
 }
 
+/// How many beams a note of `duration` quarters has.
 fn beam_count(duration: f32) -> f32 {
     COUNTS.iter().find(|&&(limit, _)| duration < limit).map_or(1.0, |&(_, n)| n)
 }
 
-fn amod(x: f32, y: f32) -> f32 {
-    x - (x / y).trunc() * y
-}
-
+/// `v` moved `by` away from zero; 0 counts as positive.
 fn away_from_zero(v: f32, by: f32) -> f32 {
     (if v < 0.0 { -by } else { by }) + v
 }
 
+/// The stem direction digit of a note's P5: 1 up, 2 down, 0 none.
 fn stem_digit(note: &Draft) -> i32 {
     (note.get(5).trunc() as i32 % 100) / 10
 }
@@ -108,16 +115,22 @@ enum Target {
     Copy(usize),
 }
 
+/// One run of the engine's routine over a file.
 struct AutoBeam {
+    /// The items of the file, rewritten as the run goes on.
     items: Vec<Draft>,
+    /// Where the beam is among them.
     edit: usize,
     /// The edit buffer, 1-based.
     e: Vec<f32>,
+    /// The copies made so far.
     inserted: Vec<Draft>,
 }
 
 /// Runs `word` on the beam at `edit` in `items`; `None` when the engine
-/// refuses before touching anything.
+/// refuses before touching anything: SPLn with a number that asks for no
+/// change, on a beam equal to its neighbour in P1 to P6, or on one with P14 or
+/// P15 set but not P13.
 pub fn run(items: &[Draft], edit: usize, word: Word) -> Option<Outcome> {
     let beam = &items[edit];
     let mut e = vec![0.0; BUFFER + 1];
@@ -175,7 +188,8 @@ fn mark_run(level: &mut [f32], next: f32, end: usize) {
 }
 
 impl AutoBeam {
-    /// A second-level beam item: equal to the item before or after it in P1..P6.
+    /// Whether the beam is a second-level one: equal to the item before or after it
+    /// in P1..P6.
     fn same_as_neighbour(&self) -> bool {
         let neighbours = [Some(self.edit + 1), self.edit.checked_sub(1)];
         neighbours
@@ -185,6 +199,11 @@ impl AutoBeam {
             .any(|other| (1..=6).all(|k| self.e[k] == other.get(k)))
     }
 
+    /// The notes of the beam in file order, on `staff` and with stems in
+    /// `direction` unless `all_stems` or they are drawn on another staff, with a
+    /// break after each of `splits`. A note longer than an eighth ends them. The
+    /// beam takes the size (cue or normal) of the first note; notes of the other
+    /// size are passed over.
     fn collect(&mut self, staff: f32, direction: i32, all_stems: bool, splits: [usize; 4]) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::new();
         let mut cue = false;
@@ -234,7 +253,8 @@ impl AutoBeam {
         rows
     }
 
-    /// Writes the beam and its copies; returns the beam the stem pass uses.
+    /// Writes the beam and its copies for `rows`, at least two; returns the beam
+    /// the stem pass uses.
     fn secondary(&mut self, rows: Vec<Row>, direction: i32, all_stems: bool) -> Draft {
         let sorted = last_of_smallest_first(&rows);
         let count = sorted.len();
@@ -270,6 +290,7 @@ impl AutoBeam {
         self.finish(all_stems, target)
     }
 
+    /// The beam or copy `target` names.
     fn item(&self, target: Target) -> &Draft {
         match target {
             Target::Edit => &self.items[self.edit],
@@ -277,6 +298,7 @@ impl AutoBeam {
         }
     }
 
+    /// The beam or copy `target` names.
     fn item_mut(&mut self, target: Target) -> &mut Draft {
         match target {
             Target::Edit => &mut self.items[self.edit],
@@ -290,7 +312,8 @@ impl AutoBeam {
         *self.item_mut(target) = Draft::new(&params);
     }
 
-    /// A copy of `after` (at least 12 parameters) inserted after it.
+    /// A copy of `after` (at least 12 parameters) added to the copies; returns
+    /// where it is.
     fn insert_copy(&mut self, after: Target) -> Target {
         let source = self.item(after);
         let n = source.len().max(COPY_MIN);
@@ -299,7 +322,9 @@ impl AutoBeam {
         Target::Copy(self.inserted.len() - 1)
     }
 
-    /// P10..P12 for the next level's first run, then P13..P15 for the one after.
+    /// P10..P12 for the next level's first run, then P13..P15 for the one after;
+    /// `least` is the beam's own count. Runs written are marked in `level`, whose
+    /// entries 1 on belong to `sorted`.
     fn levels(&mut self, sorted: &[Row], level: &mut [f32], least: f32) {
         (10..=15).for_each(|k| self.e[k] = 0.0);
         for (code_slot, first_slot, last_slot) in [(10, 11, 12), (13, 14, 15)] {
@@ -313,8 +338,9 @@ impl AutoBeam {
         }
     }
 
-    /// The x range of the first run reaching level `next`, into slots `a` and
-    /// `b` (exchanged when the run begins after a note of lower count).
+    /// The P3 range of the first run reaching level `next`, into slots `a` and
+    /// `b` (exchanged when the run begins after a note of lower count). Returns the
+    /// last entry of `level` that [`mark_run`] is to look at, 0 without a run.
     fn run_bounds(&mut self, sorted: &[Row], level: &[f32], next: f32, a: usize, b: usize) -> usize {
         let count = sorted.len();
         let mut k = 1;
@@ -347,7 +373,8 @@ impl AutoBeam {
     }
 
     /// AUTOX's P9, written from the edit buffer, which holds the
-    /// last item written; the stem pass works with that buffer too.
+    /// last item written, `target`; the stem pass works with that buffer too, which
+    /// is returned.
     fn finish(&mut self, all_stems: bool, target: Target) -> Draft {
         let mut length = self.item(target).len();
         if all_stems {
@@ -412,5 +439,50 @@ mod tests {
         let out = run(&items, 3, Word::Auto).unwrap();
         let beam = &out.items[3];
         assert_eq!((beam.get(7), beam.get(10), beam.get(11), beam.get(12)), (11.0, 11.0, 120.0, 110.0));
+    }
+
+    #[test]
+    fn words_and_refusals() {
+        assert_eq!(Word::parse("SPL22"), Some(Word::Split(22)));
+        assert!(["SPL", "SPLX", "SPL-1", "AUTOS"].iter().all(|word| Word::parse(word).is_none()));
+        let beam = Draft::new(&[6.0, 1.0, 100.0, 13.0, 13.0, 120.0, 11.0]);
+        assert!(run(std::slice::from_ref(&beam), 0, Word::Split(202)).is_none());
+        assert!(run(&[beam.clone(), beam.clone()], 0, Word::Split(2)).is_none(), "a beam beside its copy");
+        assert_eq!(run(&[beam], 0, Word::Auto).map(|out| out.stem_beam), Some(None), "a beam without notes");
+    }
+
+    #[test]
+    fn beams_by_duration() {
+        assert_eq!([1.0, 0.5, 0.25, 0.125, 0.0625].map(beam_count), [1.0, 1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn rows_sort_by_x_the_last_of_equals_first() {
+        let row = |x: f32, count: f32| Row { x, level: 0.0, count };
+        let sorted = last_of_smallest_first(&[row(2.0, 1.0), row(1.0, 2.0), row(1.0, 3.0)]);
+        assert_eq!(sorted.iter().map(|r| r.count).collect::<Vec<_>>(), [3.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn only_the_first_run_is_marked() {
+        let marked = |end: usize| {
+            let mut level = [0.0, 1.0, 2.0, 2.0, 1.0, 2.0];
+            mark_run(&mut level, 2.0, end);
+            level
+        };
+        assert_eq!(marked(5), [0.0, 1.0, 102.0, 102.0, 1.0, 2.0]);
+        assert_eq!(marked(2), [0.0, 1.0, 102.0, 2.0, 1.0, 2.0]);
+        assert_eq!(marked(1), [0.0, 1.0, 2.0, 2.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn opposite_stems_at_the_ends_are_flagged() {
+        let beam = Draft::new(&[6.0, 1.0, 100.0, 13.0, 13.0, 120.0, 11.0]);
+        let down = |x: f32| Draft::new(&[1.0, 1.0, x, 6.0, 20.0, 0.0, 0.5]);
+        let up = Draft::new(&[1.0, 1.0, 100.0, 6.0, 10.0, 0.0, 0.5]);
+        assert_eq!(stem_side_flags(&beam, &[up]), 0.0);
+        assert_eq!(stem_side_flags(&beam, &[down(100.0)]), 100.0);
+        assert_eq!(stem_side_flags(&beam, &[down(110.0), down(120.0)]), 200.0);
+        assert_eq!(stem_side_flags(&beam, &[down(100.0), down(120.0)]), 300.0);
     }
 }

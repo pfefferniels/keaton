@@ -10,14 +10,10 @@
 
 use score_render::staff::StaffTable;
 
+use crate::codes::{has_right_end, BARLINE, BEAM, LINE, NOTE, SLUR};
+use crate::num::{self, amod};
 use crate::params::Draft;
 
-const NOTE: i32 = 1;
-const LINE: i32 = 4;
-const SLUR: i32 = 5;
-const BEAM: i32 = 6;
-const TRILL: i32 = 7;
-const BARLINE: i32 = 14;
 /// The page's right limit (RIGHT) for the default page.
 const RIGHT: f32 = 200.0;
 /// How far right the search for an end moves on.
@@ -56,11 +52,8 @@ const CNL_TIE_MIN: f32 = 6.0;
 const CNR_GAP: f32 = 0.6;
 const CNR_STEP_GAP: f32 = 0.056;
 
-/// A note, rest or barline an end can go to.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Target(pub Draft);
-
-/// The ending number of an ending bracket (a slur with P8 = 1 or 2).
+/// The ending number of an ending bracket (a slur with P8 = 1 or 2), or `None`
+/// for any other item.
 pub fn ending(item: &Draft) -> Option<usize> {
     (item.code() == SLUR && matches!(item.get(8), 1.0 | 2.0)).then(|| item.get(8) as usize)
 }
@@ -74,10 +67,11 @@ pub fn is_target(item: &Draft, other: &Draft) -> bool {
     }
 }
 
-/// The item's parameter changes for CN, in the order the engine makes them.
-/// `targets` are the items of the staff CN works on that [`is_target`]
-/// accepts, in file order, without the item.
-pub fn centred(item: &Draft, targets: &[Target], staves: &StaffTable) -> Vec<(usize, f32)> {
+/// CN: the parameter changes of a line, slur, beam or trill, in the order the
+/// engine makes them; none without a target. `targets` are the items of the
+/// staff CN works on that [`is_target`] accepts, in file order, without the
+/// item.
+pub fn centred(item: &Draft, targets: &[&Draft], staves: &StaffTable) -> Vec<(usize, f32)> {
     let mut search = Search::new(item, targets, staves);
     let Some(ends) = search.ends() else { return search.pairs };
     let e = |k: usize| item.get(k);
@@ -100,10 +94,11 @@ pub fn centred(item: &Draft, targets: &[Target], staves: &StaffTable) -> Vec<(us
     search.pairs
 }
 
-/// CV on a slur: CN's ends, then levels just clear of the end notes. `None`
+/// CV on a slur: CN's ends, then levels just clear of the end notes, with
+/// `targets` as for [`centred`]. `None`
 /// where the engine's result is undefined (no note, or an ending bracket
 /// without barlines); the slur then stays as it is.
-pub fn vertically_centred(slur: &Draft, targets: &[Target], staves: &StaffTable) -> Option<Vec<(usize, f32)>> {
+pub fn vertically_centred(slur: &Draft, targets: &[&Draft], staves: &StaffTable) -> Option<Vec<(usize, f32)>> {
     let mut search = Search::new(slur, targets, staves);
     let ends = search.ends()?;
     if ends.two && !ends.before_start && ends.right.is_none() {
@@ -122,8 +117,9 @@ pub fn vertically_centred(slur: &Draft, targets: &[Target], staves: &StaffTable)
 }
 
 /// CNL: the slur's left end before the staff's first note, its right end at
-/// the note nearest to it. `notes` are the staff's notes in file order.
-pub fn to_line_start(slur: &Draft, notes: &[Draft], step: f32) -> Vec<(usize, f32)> {
+/// the note nearest to it. `notes` are the staff's notes in file order, `step`
+/// is its step unit; nothing without a note.
+pub fn to_line_start(slur: &Draft, notes: &[&Draft], step: f32) -> Vec<(usize, f32)> {
     let Some(first) = notes.iter().map(|n| n.get(3)).reduce(f32::min) else { return Vec::new() };
     let gap = if slur.get(8) < -1.0 { (step * CNL_TIE_GAP).max(CNL_TIE_MIN) } else { step * CNL_GAP };
     let mut pairs = vec![(3, first - gap)];
@@ -133,9 +129,11 @@ pub fn to_line_start(slur: &Draft, notes: &[Draft], step: f32) -> Vec<(usize, f3
 
 /// CNR: the slur's right end at the staff's last barline (or one spanning
 /// it), its left end at the note nearest to it; nothing without a barline.
-pub fn to_line_end(slur: &Draft, barlines: &[Draft], notes: &[Draft], step: f32) -> Vec<(usize, f32)> {
+/// `barlines` are those of all staves, `notes` the staff's notes in file order,
+/// `step` is the staff's step unit.
+pub fn to_line_end(slur: &Draft, barlines: &[&Draft], notes: &[&Draft], step: f32) -> Vec<(usize, f32)> {
     let staff = slur.get(2).trunc();
-    let reaching = |bar: &&Draft| {
+    let reaching = |bar: &&&Draft| {
         let s = bar.get(2).trunc();
         staff == s || (bar.len() > 3 && s <= staff && staff <= s + bar.get(4) - 1.0)
     };
@@ -150,20 +148,15 @@ pub fn to_line_end(slur: &Draft, barlines: &[Draft], notes: &[Draft], step: f32)
     pairs
 }
 
-/// The x of the note nearest `x` (the last of equal distances); a note
-/// at 0 counts as none.
-fn last_nearest(notes: &[Draft], x: f32) -> Option<f32> {
-    let nearest = notes.iter().fold(None, |best: Option<(f32, f32)>, n| {
-        let d = (x - n.get(3)).abs();
-        match best {
-            Some((bd, _)) if bd < d => best,
-            _ => Some((d, n.get(3))),
-        }
-    });
-    nearest.map(|(_, at)| at).filter(|&at| at != 0.0)
+/// The P3 of the note nearest `x` (the last of equal distances); `None` without
+/// notes, or where that note is at 0.
+fn last_nearest(notes: &[&Draft], x: f32) -> Option<f32> {
+    let distances = notes.iter().map(|n| ((x - n.get(3)).abs(), n.get(3)));
+    distances.reduce(|best, next| if best.0 < next.0 { best } else { next }).map(|(_, at)| at).filter(|&at| at != 0.0)
 }
 
-/// The level of both tie ends from the chord step `d`.
+/// The level of both ends of a tie with curve `curve` (P7) on a note at step
+/// `d`: above the note for a curve up, below it for one down.
 fn tie_level(d: i32, curve: f32) -> f32 {
     let above = curve > 0.0;
     let level = if d % 2 == 0 {
@@ -180,19 +173,16 @@ fn tie_level(d: i32, curve: f32) -> f32 {
     }
 }
 
-/// STEP * 2.8333 / 25, with the STEP drawing the beam leaves (staff step
-/// times the beam's size factor P18).
+/// A note width in P3 spaces: STEP * 2.8333 / 25, with the STEP drawing the
+/// beam leaves (staff step times the beam's size factor P18).
 fn width_unit(item: &Draft, staves: &StaffTable) -> f32 {
     let size = if item.get(18) == 0.0 { 1.0 } else { item.get(18) };
     let step = (staves.get(item.get(2) as i32).step * f64::from(size)) as f32;
     step * WIDTH_UNIT / 25.0
 }
 
-fn amod(x: f32, y: f32) -> f32 {
-    x - (x / y).trunc() * y
-}
-
-/// An end exactly on an odd step inside the staff moves one step out.
+/// The level of a slur end; one exactly on an odd step inside the staff moves
+/// one step out, down if `below`.
 fn off_line(level: f32, below: bool) -> f32 {
     if amod(level, 2.0) != 1.0 {
         return level;
@@ -222,32 +212,40 @@ fn clearing_level(note: &Draft, below: bool) -> f32 {
     off + v
 }
 
-/// The ends found: the targets of the left and the right end,
-/// whether the item has two ends at all, and whether the right end went to
-/// the left end's note with the left end before it.
+/// The ends found, as indices of targets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ends {
+    /// The target of the left end.
     first: usize,
+    /// The target of the right end.
     right: Option<usize>,
+    /// Whether the item has two ends at all.
     two: bool,
+    /// Whether the right end went to the left end's note and the left end before
+    /// it.
     before_start: bool,
 }
 
+/// The engine's search for the targets of one item's ends.
 struct Search<'a> {
     item: &'a Draft,
-    targets: &'a [Target],
+    targets: &'a [&'a Draft],
     staves: &'a StaffTable,
+    /// The slots: the parameters changed so far and their values.
     pairs: Vec<(usize, f32)>,
     /// The slot the next pair goes into.
     cursor: usize,
+    /// The note width beams make up for.
     width: f32,
 }
 
 impl<'a> Search<'a> {
-    fn new(item: &'a Draft, targets: &'a [Target], staves: &'a StaffTable) -> Self {
+    /// A search with no changes yet.
+    fn new(item: &'a Draft, targets: &'a [&'a Draft], staves: &'a StaffTable) -> Self {
         Search { item, targets, staves, pairs: Vec::new(), cursor: 0, width: width_unit(item, staves) }
     }
 
+    /// Writes `pair` into the next slot.
     fn put(&mut self, pair: (usize, f32)) {
         match self.pairs.get_mut(self.cursor) {
             Some(slot) => *slot = pair,
@@ -258,14 +256,14 @@ impl<'a> Search<'a> {
 
     /// Both ends: P3 to the nearest target; P6 to the target nearest to it,
     /// or, when the left end lands at or after P6 on the staff's notes, P6 to
-    /// that note and P3 a little before it.
+    /// that note and P3 a little before it. `None` without a target.
     fn ends(&mut self) -> Option<Ends> {
         let item = self.item;
         let e = |k: usize| item.get(k);
         let code = item.code();
         let first = self.pair(3, e(3))?;
         let left = self.pairs[0].1;
-        let two = (LINE..=TRILL).contains(&code)
+        let two = has_right_end(code)
             && (e(7) >= 0.0 || code != LINE || e(6) != 0.0)
             && (e(11) != 0.0 || code != BEAM || e(7) >= 0.0);
         if !two {
@@ -282,7 +280,7 @@ impl<'a> Search<'a> {
 
     /// Both ends of a slur on one note: P4 = P5 = that note's level ± 1.
     fn same_note_levels(&mut self, note: usize) {
-        let level = (self.targets[note].0.get(4) % 100.0) + if self.item.get(7) < 0.0 { -1.0 } else { 1.0 };
+        let level = (self.targets[note].get(4) % 100.0) + if self.item.get(7) < 0.0 { -1.0 } else { 1.0 };
         self.pairs.truncate(2);
         self.pairs.extend([(4, level), (5, level)]);
     }
@@ -294,15 +292,15 @@ impl<'a> Search<'a> {
         let staff = self.item.get(2).trunc();
         for (param, end) in [(4, Some(first)), (5, right)] {
             let Some(end) = end else { break };
-            let Target(note) = &self.targets[end];
+            let note = self.targets[end];
             if note.code() != NOTE {
                 continue;
             }
             let x = note.get(3);
-            let chord = self.targets.iter().enumerate().filter(|&(j, Target(other))| {
+            let chord = self.targets.iter().enumerate().filter(|&(j, other)| {
                 j != end && other.code() == NOTE && other.get(3) == x && other.get(2).trunc() == staff
             });
-            let level = chord.fold(clearing_level(note, below), |level, (_, Target(other))| {
+            let level = chord.fold(clearing_level(note, below), |level, (_, other)| {
                 let v = clearing_level(other, below);
                 if below { level.min(v) } else { level.max(v) }
             });
@@ -310,14 +308,14 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Of the notes at the first end's x, the step nearest to P4
-    /// (the last of equals).
+    /// Of the notes of the staff at the P3 of target `first`, the step nearest to
+    /// P4 (the last of equals).
     fn chord_step(&self, first: usize) -> i32 {
-        let Target(note) = &self.targets[first];
+        let note = self.targets[first];
         let (x, staff) = (note.get(3), note.get(2).trunc());
-        let chord = self.targets.iter().filter(|Target(o)| o.code() == NOTE && o.get(2).trunc() == staff && o.get(3) == x);
+        let chord = self.targets.iter().filter(|o| o.code() == NOTE && o.get(2).trunc() == staff && o.get(3) == x);
         chord
-            .fold((f32::MAX, 0), |(best, step), Target(o)| {
+            .fold((f32::MAX, 0), |(best, step), o| {
                 let v = o.get(4) % 100.0;
                 let d = (v - self.item.get(4)).abs();
                 if d <= best { (d, v.trunc() as i32) } else { (best, step) }
@@ -326,42 +324,36 @@ impl<'a> Search<'a> {
     }
 
     /// Parameter `param` to the target nearest `x` (the first of
-    /// equals); returns the target's index.
+    /// equals); returns the target's index, or `None` without a target.
     fn pair(&mut self, param: usize, x: f32) -> Option<usize> {
         if let Some(number) = ending(self.item) {
             return self.ending_pair(param, x, number);
         }
         let found = self.nearest(x)?;
-        let Target(target) = &self.targets[found];
-        let value = self.value(target);
-        let tremolo = self.tremolo_offset(target);
-        self.put((param, value));
-        if let Some(offset) = tremolo {
+        let target = self.targets[found];
+        self.put((param, self.value(target)));
+        if let Some(offset) = self.tremolo_offset(target) {
             self.put((14, offset));
         }
         Some(found)
     }
 
+    /// The index of the target nearest to P3 = `x` (the first of equals), or `None`
+    /// without a target.
     fn nearest(&self, x: f32) -> Option<usize> {
-        let nearest = self.targets.iter().enumerate().fold(None, |best: Option<(usize, f32)>, (i, Target(t))| {
-            let distance = (t.get(3) - x).abs();
-            match best {
-                Some((_, d)) if d <= distance => best,
-                _ => Some((i, distance)),
-            }
-        });
-        nearest.map(|(i, _)| i)
+        num::nearest(self.targets.iter().map(|t| (t.get(3) - x).abs()).enumerate())
     }
 
     /// An end of ending bracket `number` at a barline: the first ending's
     /// left end keeps its place at a double bar, its right end stops short of
     /// the barline; the second ending's left end stops short only at a double
-    /// bar and its right end needs a barline more than 4 units on. Otherwise
-    /// the search moves 2 units right, up to the page's right limit.
+    /// bar and its right end needs a barline more than 4 P3 spaces on. Otherwise
+    /// the search moves 2 spaces right, up to the page's right limit. Returns the
+    /// barline's index, or `None` without barlines.
     fn ending_pair(&mut self, param: usize, mut x: f32, number: usize) -> Option<usize> {
         loop {
             let found = self.nearest(x)?;
-            let Target(bar) = &self.targets[found];
+            let bar = self.targets[found];
             let at = if bar.len() > 2 { bar.get(3) } else { 0.0 };
             let double = bar.len() > 4 && bar.get(5) == DOUBLE_BAR;
             let step = self.staves.get(bar.get(2) as i32).step as f32;
@@ -384,7 +376,7 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The x an end takes at `target`; beams make up for a note's width (P20).
+    /// The P3 an end takes at `target`; beams make up for a note's width (P20).
     fn value(&self, target: &Draft) -> f32 {
         let x = if target.len() > 2 { target.get(3) } else { 0.0 };
         let compensated = self.item.code() == BEAM
@@ -395,7 +387,8 @@ impl<'a> Search<'a> {
         if compensated { (self.width * target.get(20) + x) - self.width } else { x }
     }
 
-    /// A tremolo beam (P7 < 0) over a half or whole note also sets its P14.
+    /// P14 of a tremolo beam (P7 < 0) over a half or whole note; `None` for other
+    /// beams and notes.
     fn tremolo_offset(&self, target: &Draft) -> Option<f32> {
         let e7 = self.item.get(7);
         let head = target.get(6).round() as i32;
@@ -412,9 +405,9 @@ impl<'a> Search<'a> {
         Some(own + base)
     }
 
-    /// While the new point lands where the point
-    /// before did (unless that one was P6 or P12), search 2 units further
-    /// right; past the page's right limit the point goes to the limit.
+    /// As [`Search::pair`], but while the new point lands where the point
+    /// before did (unless that one was P6 or P12), the search goes on 2 P3 spaces
+    /// further right; past the page's right limit the point goes to the limit.
     fn retried_pair(&mut self, param: usize, mut x: f32) -> Option<usize> {
         loop {
             let found = self.pair(param, x)?;
@@ -430,5 +423,63 @@ impl<'a> Search<'a> {
             x += RETRY_STEP;
             self.cursor -= 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(x: f32, p4: f32, p5: f32) -> Draft {
+        Draft::new(&[1.0, 1.0, x, p4, p5, 0.0, 1.0])
+    }
+
+    fn slur(p3: f32, p6: f32, p8: f32) -> Draft {
+        Draft::new(&[5.0, 1.0, p3, 5.0, 5.0, p6, 2.0, p8])
+    }
+
+    #[test]
+    fn endings_go_to_barlines_and_the_rest_to_notes() {
+        let bar = Draft::new(&[14.0, 1.0, 100.0]);
+        assert_eq!([1.0, 2.0, 3.0].map(|p8| ending(&slur(0.0, 10.0, p8))), [Some(1), Some(2), None]);
+        assert!(is_target(&slur(0.0, 10.0, 1.0), &bar) && !is_target(&slur(0.0, 10.0, 0.0), &bar));
+        assert!(is_target(&slur(0.0, 10.0, 0.0), &note(5.0, 1.0, 10.0)));
+    }
+
+    #[test]
+    fn of_equally_near_notes_the_last_counts_and_one_at_0_does_not() {
+        let nearest = |xs: &[f32]| {
+            let notes: Vec<Draft> = xs.iter().map(|&x| note(x, 1.0, 10.0)).collect();
+            last_nearest(&notes.iter().collect::<Vec<_>>(), 100.0)
+        };
+        assert_eq!((nearest(&[110.0, 90.0, 120.0]), nearest(&[0.0]), nearest(&[])), (Some(90.0), None, None));
+    }
+
+    #[test]
+    fn slur_ends_stay_off_the_lines() {
+        assert_eq!((off_line(5.0, false), off_line(5.0, true)), (6.0, 4.0));
+        assert_eq!((off_line(13.0, false), off_line(1.0, true), off_line(4.0, false)), (13.0, 1.0, 4.0));
+        assert_eq!((tie_level(5, 2.0), tie_level(5, -2.0), tie_level(12, 2.0), tie_level(2, -2.0)), (6.0, 4.0, 13.0, 1.0));
+    }
+
+    #[test]
+    fn slurs_clear_heads_by_2_and_stems_by_more() {
+        let (up, down) = (note(100.0, 6.0, 10.0), note(100.0, 6.0, 20.0));
+        assert_eq!((clearing_level(&up, true), clearing_level(&down, false)), (4.0, 8.0));
+        assert_eq!((clearing_level(&up, false), clearing_level(&down, true)), (STEM_CLEARANCE + 6.0, 6.0 - STEM_CLEARANCE));
+        assert_eq!(clearing_level(&note(100.0, 106.0, 10.0), false), STEM_CLEARANCE * 0.6 + 6.0);
+    }
+
+    #[test]
+    fn line_slurs_start_before_the_first_note_and_end_at_the_last_barline() {
+        let notes = [note(50.0, 1.0, 10.0), note(20.0, 1.0, 10.0), note(80.0, 1.0, 10.0)];
+        let notes: Vec<&Draft> = notes.iter().collect();
+        assert_eq!(to_line_start(&slur(30.0, 70.0, -1.0), &notes, 25.0), [(3, 15.0), (6, 80.0)]);
+        assert_eq!(to_line_start(&slur(30.0, 70.0, -2.0), &notes, 25.0), [(3, 10.5), (6, 80.0)]);
+        assert_eq!(to_line_start(&slur(30.0, 70.0, -1.0), &[], 25.0), []);
+        let bars = [[14.0, 1.0, 100.0, 1.0], [14.0, 0.0, 200.0, 2.0], [14.0, 3.0, 250.0, 1.0]].map(|bar| Draft::new(&bar));
+        let bars: Vec<&Draft> = bars.iter().collect();
+        assert_eq!(to_line_end(&slur(30.0, 70.0, 0.0), &bars, &notes, 25.0), [(6, 200.0), (3, 20.0)], "the bar of staff 0 spans two staves");
+        assert_eq!(to_line_end(&slur(30.0, 70.0, 0.0), &bars[2..], &notes, 25.0), []);
     }
 }

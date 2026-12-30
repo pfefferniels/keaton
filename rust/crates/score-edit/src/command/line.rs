@@ -3,10 +3,14 @@
 
 use crate::params::Draft;
 
+/// P16 of codes 4, 5 and 7: 1 when their ends are offset.
 const OFFSET_FLAG: usize = 16;
+/// P17 of codes 4 and 5: how far right of P3 the left end is drawn.
 const LEFT_OFFSET: usize = 17;
+/// P18 of codes 4, 5 and 7: how far right of P6 the right end is drawn.
 const RIGHT_OFFSET: usize = 18;
 
+/// One of the two ends of an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
     Left,
@@ -14,6 +18,7 @@ pub enum End {
 }
 
 impl End {
+    /// The parameter that offsets this end.
     fn param(self) -> usize {
         match self {
             End::Left => LEFT_OFFSET,
@@ -21,6 +26,7 @@ impl End {
         }
     }
 
+    /// The end across.
     fn other(self) -> End {
         match self {
             End::Left => End::Right,
@@ -58,9 +64,12 @@ pub fn offset_trill_right(draft: &mut Draft, to: Offset) {
     }
 }
 
+/// How an end offset changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Offset {
+    /// By this much.
     By(f32),
+    /// To this value.
     To(f32),
 }
 
@@ -73,6 +82,7 @@ pub fn spread_hairpin(draft: &mut Draft, delta: f32) {
     draft.set(7, sign * (spread + delta));
 }
 
+/// The spread the engine draws for a P7 of up to 1.
 const DEFAULT_SPREAD: f32 = 2.3;
 
 /// VERT: a vertical line of ten steps up from the left end.
@@ -109,8 +119,9 @@ pub fn beam_tremolo(draft: &mut Draft, strokes: f32) {
 /// Slurs whose P8 is 1 or more (endings, tuplet brackets) keep their P7 under CR.
 const BRACKETS_FROM: f32 = 1.0;
 
-/// CR on a slur: 0.9 plus a twentieth of its length (ties a
+/// CR on a slur: P7 is 0.9 plus a twentieth of its length (ties a
 /// little shorter) plus a tenth of its rise, downwards for a slur below.
+/// Brackets (P8 of 1 or more) stay as they are.
 pub fn default_curve(draft: &mut Draft) {
     let e = |k: usize| draft.get(k);
     if e(8) >= BRACKETS_FROM {
@@ -146,5 +157,35 @@ mod tests {
         assert_eq!((slur.get(7), slur.get(8), slur.get(14), slur.get(16)), (2.0, 0.0, 0.0, 0.0));
         toggle_triplet(&mut slur);
         assert_eq!(slur.get(16), 3.0);
+    }
+
+    #[test]
+    fn hairpins_spread_from_the_default_and_keep_their_direction() {
+        let spread = |p7: f32, delta: f32| {
+            let mut hairpin = Draft::new(&[4.0, 1.0, 50.0, 5.0, 999.0, 120.0, p7]);
+            spread_hairpin(&mut hairpin, delta);
+            hairpin.get(7)
+        };
+        assert_eq!((spread(0.0, 0.5), spread(-1.0, 0.5), spread(-4.0, -0.5)), (2.8, -2.8, -3.5));
+    }
+
+    #[test]
+    fn only_numbers_there_are_move() {
+        let mut slur = Draft::new(&[5.0, 1.0, 50.0, 5.0, 5.0, 120.0, 2.0, 0.0]);
+        move_number(&mut slur, 0.5, 1.0);
+        assert_eq!((slur.get(17), slur.get(18)), (0.0, 0.0));
+        slur.set(8, 3.0);
+        move_number(&mut slur, 0.5, 1.0);
+        assert_eq!((slur.get(17), slur.get(18)), (0.5, 1.0));
+    }
+
+    #[test]
+    fn the_default_curve_keeps_its_side_and_leaves_brackets() {
+        let curve = |p7: f32, p8: f32| {
+            let mut slur = Draft::new(&[5.0, 1.0, 100.0, 5.0, 5.0, 120.0, p7, p8]);
+            default_curve(&mut slur);
+            slur.get(7)
+        };
+        assert_eq!((curve(3.0, 0.0), curve(-3.0, 0.0), curve(5.0, 1.0)), (1.9, -1.9, 5.0));
     }
 }

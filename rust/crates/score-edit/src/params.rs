@@ -7,11 +7,17 @@ pub const TEXT_CODE: i32 = 16;
 
 /// The engine keeps at least P1–P3 when it drops trailing zero parameters.
 const MIN_STORED: usize = 3;
+/// Words before the characters of a text item without a colour (P1–P13).
 const TEXT_WORDS: usize = 13;
+/// Words before the characters of a text item with a colour (P1–P16).
 const TEXT_COLOUR_WORDS: usize = 16;
+/// P14 of a text item: -1 when layer and colour follow.
 const TEXT_COLOUR_FLAG: usize = 14;
+/// P15 of a text item with a colour: its layer, which holds the opacity.
 const TEXT_LAYER: usize = 15;
+/// P16 of a text item with a colour.
 const TEXT_COLOUR: usize = 16;
+/// P26 of other items: colour or grey.
 const COLOUR: usize = 26;
 const USER_SYMBOL_CODE: i32 = 11;
 const PICTURE_CODE: i32 = 15;
@@ -31,20 +37,22 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// A draft with the parameters P1, P2, … and no characters.
     pub fn new(params: &[f32]) -> Self {
         Self { params: params.to_vec(), text: Vec::new() }
     }
 
+    /// The parameters and characters of `item`.
     pub fn of(item: &Item) -> Self {
         Self { params: item.values(), text: item.text().to_vec() }
     }
 
-    /// P1.
+    /// P1 without its fraction.
     pub fn code(&self) -> i32 {
         self.get(1) as i32
     }
 
-    /// Parameter `n` (1-based); parameters not stored are zero.
+    /// Parameter `n` (1-based); parameters not stored are zero, and so is `n` = 0.
     pub fn get(&self, n: usize) -> f32 {
         n.checked_sub(1).and_then(|i| self.params.get(i)).copied().unwrap_or(0.0)
     }
@@ -58,6 +66,7 @@ impl Draft {
         self.params[n - 1] = value;
     }
 
+    /// Adds `delta` to parameter `n` (1-based, at most [`MAX_PARAM`]).
     pub fn add(&mut self, n: usize, delta: f32) {
         self.set(n, self.get(n) + delta);
     }
@@ -67,11 +76,13 @@ impl Draft {
         self.params.len()
     }
 
+    /// Whether no parameter is stored.
     pub fn is_empty(&self) -> bool {
         self.params.is_empty()
     }
 
-    /// Zeroes parameters `from..=to`.
+    /// Zeroes the stored ones of parameters `from..=to` (1-based); no parameter is
+    /// added.
     pub fn zero(&mut self, from: usize, to: usize) {
         let end = to.min(self.params.len());
         if from <= end {
@@ -102,11 +113,13 @@ impl Draft {
         }
     }
 
-    /// The characters of a text item.
+    /// The characters of a text item as the file holds them, one byte each; empty
+    /// for other items.
     pub fn text(&self) -> &[u8] {
         &self.text
     }
 
+    /// Replaces the characters; they are stored only if P1 is 16.
     pub fn set_text(&mut self, text: &[u8]) {
         self.text = text.to_vec();
     }
@@ -140,6 +153,7 @@ impl Draft {
         Draft::of(item).normalized() == self.normalized()
     }
 
+    /// The draft as it reads back once stored.
     fn normalized(&self) -> Draft {
         Draft::of(&self.to_item())
     }

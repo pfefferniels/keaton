@@ -21,23 +21,32 @@ const USAGE: &str = "usage: score-cli render <in.mus> [-o <out.svg>] [--fit] [--
 /// Margin around the drawing for `--fit`: an eighth of an inch.
 const FIT_MARGIN: i32 = 500;
 
+/// What to write about the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Command {
+    /// The page as SVG.
     #[default]
     Render,
+    /// The display list as text.
     Dump,
 }
 
+/// The command line, read.
 #[derive(Debug)]
 struct Args {
     command: Command,
     input: PathBuf,
+    /// Where to write; standard output if `None`.
     output: Option<PathBuf>,
     options: Options,
+    /// Crop to the drawing instead of showing the whole paper.
     fit: bool,
+    /// Width of the default pen in engine units; the renderer's own if `None`.
     stroke: Option<f64>,
 }
 
+/// Reads the arguments after the program's name; an error says what is wrong
+/// with them. The last of an option given twice counts.
 fn parse(args: &[String]) -> Result<Args, String> {
     let (command, rest) = args.split_first().ok_or(USAGE)?;
     let mut parsed = Args {
@@ -73,6 +82,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(parsed)
 }
 
+/// The page as SVG, cropped to the drawing if `args` asks for it and there is
+/// one.
 fn svg(list: &DisplayList, doc: &Document<'_>, args: &Args) -> String {
     let paper = Viewport::paper(doc.page.paper);
     let view = if args.fit { Viewport::around(list, FIT_MARGIN).unwrap_or(paper) } else { paper };
@@ -81,19 +92,22 @@ fn svg(list: &DisplayList, doc: &Document<'_>, args: &Args) -> String {
     to_svg(list, &options)
 }
 
+/// `#rrggbb`.
 fn hex(colour: Colour) -> String {
     format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b)
 }
 
+/// `x,y x,y …` in engine units.
 fn points(path: &[Point]) -> String {
     path.iter().map(|p| format!("{},{}", p.x, p.y)).collect::<Vec<_>>().join(" ")
 }
 
+/// The index of the item that drew an element, `-` if none did.
 fn item_label(source: Option<score_render::ItemId>) -> String {
     source.map_or_else(|| "-".to_string(), |id| id.0.to_string())
 }
 
-/// Nothing for an opaque element.
+/// ` opacity=share`, or nothing for an opaque element.
 fn opacity(share: f32) -> String {
     if share < 1.0 {
         format!(" opacity={share}")
@@ -102,7 +116,8 @@ fn opacity(share: f32) -> String {
     }
 }
 
-/// One line per shape (`S` stroke, `F` fill, sub-paths separated by `|`) and per text run (`T`).
+/// One line per shape (`S` stroke, `F` fill, sub-paths separated by `|`), then
+/// one per text run (`T`), each in drawing order.
 fn dump(list: &DisplayList) -> String {
     let shapes = list.shapes.iter().map(|s| {
         let kind = match s.kind {
@@ -132,6 +147,8 @@ fn dump(list: &DisplayList) -> String {
     shapes.chain(texts).collect()
 }
 
+/// Draws the file and writes the result; an error names the file that cannot be
+/// read or written.
 fn run(args: &Args) -> Result<(), String> {
     let bytes = std::fs::read(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?;
     let file = MusFile::parse(&bytes).map_err(|e| format!("{}: {e}", args.input.display()))?;
@@ -150,6 +167,7 @@ fn run(args: &Args) -> Result<(), String> {
     }
 }
 
+/// Does what the command line asks; on an error, prints it and fails.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args).and_then(|parsed| run(&parsed)) {
@@ -158,5 +176,48 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use score_format::Item;
+
+    fn parsed(line: &str) -> Result<Args, String> {
+        parse(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn arguments_are_read_in_any_order() {
+        let args = parsed("dump --print in.mus --stroke 2.5 -o out.txt --fit").unwrap();
+        assert_eq!((args.command, args.input, args.output), (Command::Dump, PathBuf::from("in.mus"), Some(PathBuf::from("out.txt"))));
+        assert_eq!((args.options.medium, args.stroke, args.fit), (Medium::Print, Some(2.5), true));
+    }
+
+    #[test]
+    fn faulty_arguments_are_errors() {
+        let faulty = ["", "render", "draw in.mus", "render in.mus -o", "render in.mus --stroke wide", "render in.mus --big", "render a.mus b.mus"];
+        assert!(faulty.iter().all(|line| parsed(line).is_err()), "{faulty:?}");
+    }
+
+    #[test]
+    fn elements_are_listed_with_what_sets_them_apart() {
+        assert_eq!(hex(Colour { r: 0, g: 10, b: 255 }), "#000aff");
+        assert_eq!((opacity(1.0), opacity(0.5)), (String::new(), " opacity=0.5".to_owned()));
+        assert_eq!((item_label(None), item_label(Some(score_render::ItemId(7)))), ("-".to_owned(), "7".to_owned()));
+        assert_eq!(points(&[Point { x: 1, y: -2 }, Point { x: 3, y: 4 }]), "1,-2 3,4");
+    }
+
+    #[test]
+    fn a_page_is_dumped_line_by_line_and_drawn_as_svg() {
+        let file = MusFile { items: vec![Item::from_values(&[8.0, 1.0, 0.0])], ..MusFile::empty() };
+        let doc = Document::new(&file);
+        let list = render(&doc);
+        assert_eq!(dump(&list).lines().count(), list.shapes.len() + list.texts.len());
+        let (whole, fitted) = (parsed("render in.mus").unwrap(), parsed("render in.mus --fit").unwrap());
+        assert!(svg(&list, &doc, &whole).starts_with("<svg"));
+        assert_ne!(svg(&list, &doc, &whole), svg(&list, &doc, &fitted));
+        assert_eq!(svg(&DisplayList::default(), &doc, &whole), svg(&DisplayList::default(), &doc, &fitted), "nothing to fit to");
     }
 }

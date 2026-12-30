@@ -8,6 +8,7 @@ use score_render::page::{is_recto, page_offset, P3_UNIT};
 use score_render::staff::Staff;
 
 use crate::drag::PagePoint;
+use crate::num::amod;
 
 /// P3 units the click rule adds for staves on the recto page.
 const RECTO_P3: f32 = 227.0;
@@ -16,6 +17,7 @@ const VERSO_STAFF: i32 = 1;
 /// Rest symbols (P5 = -3 double whole … 3 thirty-second) are found this many
 /// steps above P4.
 const REST_LEVELS: [f32; 7] = [4.0, 4.0, 2.0, 2.0, 1.0, 1.0, 1.0];
+/// What P5 of the first of [`REST_LEVELS`] lacks to 0.
 const REST_SYMBOL_BASE: i32 = 3;
 /// Staves and barlines are found at the bottom line (level 3), whatever P4 says.
 const FIXED_LEVEL: f32 = 3.0;
@@ -24,7 +26,7 @@ const FIXED_LEVEL: f32 = 3.0;
 fn level(item: &Item) -> f32 {
     let p4 = item.param(4);
     if matches!(item.code(), 1 | 2 | 3 | 6) {
-        p4 - (p4 / 100.0).trunc() * 100.0
+        amod(p4, 100.0)
     } else {
         p4
     }
@@ -35,8 +37,7 @@ fn reference(item: &Item) -> (f32, f32) {
     let code = item.code();
     match code {
         2 => {
-            let symbol = item.param(5) - (item.param(5) / 100.0).trunc() * 100.0;
-            let index = (symbol as i32 + REST_SYMBOL_BASE).clamp(0, REST_LEVELS.len() as i32 - 1) as usize;
+            let index = (amod(item.param(5), 100.0) as i32 + REST_SYMBOL_BASE).clamp(0, REST_LEVELS.len() as i32 - 1) as usize;
             (level(item) + REST_LEVELS[index], 0.0)
         }
         8 | 14 => (FIXED_LEVEL, 0.0),
@@ -70,7 +71,7 @@ fn anchor(item: &Item, staff: &Staff) -> (i64, i64) {
     (x, y)
 }
 
-/// The cursor in the same integers.
+/// The cursor at `point` in the same integers as [`anchor`].
 fn cursor(point: PagePoint) -> (i64, i64) {
     let origin = page_offset(VERSO_STAFF);
     ((point.x - f64::from(origin.x)).round() as i64, (point.y - f64::from(origin.y)).round() as i64)
@@ -81,7 +82,9 @@ fn distance(a: (i64, i64), b: (i64, i64)) -> i64 {
     (((a.0 - b.0).pow(2) + (a.1 - b.1).pow(2)) as f64).sqrt() as i64
 }
 
-/// Index of the item nearest to `point` (the first of equals), within `radius` page units if given.
+/// Index of the item whose reference point is nearest to `point` (the first of
+/// equals), within `radius` engine units if given; `None` when there is none.
+/// Each item comes with its staff.
 pub fn nearest<'a>(
     items: impl IntoIterator<Item = (&'a Item, Staff)>,
     point: PagePoint,
@@ -92,10 +95,7 @@ pub fn nearest<'a>(
         .into_iter()
         .enumerate()
         .map(|(i, (item, staff))| (i, distance(anchor(item, &staff), at)))
-        .fold(None, |best: Option<(usize, i64)>, (i, d)| match best {
-            Some((_, best_d)) if best_d <= d => best,
-            _ => Some((i, d)),
-        })?;
+        .min_by_key(|&(_, d)| d)?;
     radius.is_none_or(|r| d as f64 <= r).then_some(index)
 }
 
@@ -122,5 +122,15 @@ mod tests {
         assert_eq!(pick(19900.0, 3600.0, None), Some(2));
         assert_eq!(pick(2100.0, 2950.0, None), Some(0));
         assert_eq!(pick(30000.0, 9000.0, Some(500.0)), None);
+    }
+
+    #[test]
+    fn reference_points_by_code() {
+        let level_of = |params: &[f32]| reference(&item(params)).0;
+        assert_eq!(level_of(&[2.0, 1.0, 100.0, 1.0, -2.0]), 5.0);
+        assert_eq!(level_of(&[2.0, 1.0, 100.0, 101.0, 9.0]), 2.0, "cue size does not count, nor symbols past the table");
+        assert_eq!(level_of(&[8.0, 1.0, 0.0, 9.0]), 3.0);
+        assert_eq!(level_of(&[6.0, 1.0, 100.0, 8.0, 8.0, 120.0, 11.0]), 14.0);
+        assert_eq!(level_of(&[6.0, 1.0, 100.0, 8.0, 8.0, 120.0, 21.0]), 0.0);
     }
 }

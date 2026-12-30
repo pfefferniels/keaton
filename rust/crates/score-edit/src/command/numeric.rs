@@ -6,20 +6,31 @@ use crate::command::parse::Token;
 use crate::error::EditError;
 use crate::params::{Draft, MAX_PARAM};
 
+/// The value that zeroes a range instead of being stored.
 const ZERO_RANGE: f32 = -9999.0;
+/// A parameter number times this makes the change relative.
 const RELATIVE_FACTOR: u32 = 100;
+/// A parameter number times this copies another parameter into it.
 const TRANSFER_FACTOR: u32 = 10_000;
 
+/// One change to the parameters of an item; every number is 1 to
+/// [`MAX_PARAM`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParamOp {
+    /// `n v`: Pn = v.
     Set { n: usize, value: f32 },
+    /// `n00 v`, `/n v`: Pn + v.
     Add { n: usize, delta: f32 },
+    /// `n0000 q`, `//n q`: Pn = Pq.
     Copy { to: usize, from: usize },
+    /// `-n`: Pn with the other sign.
     Negate { n: usize },
+    /// `a -9999 b`: Pa to Pb = 0.
     Zero { from: usize, to: usize },
 }
 
 impl ParamOp {
+    /// Makes the change to `draft`.
     pub fn apply(self, draft: &mut Draft) {
         match self {
             ParamOp::Set { n, value } => draft.set(n, value),
@@ -31,7 +42,8 @@ impl ParamOp {
     }
 }
 
-/// A parameter number as typed: whole and within 1..=MAX_PARAM.
+/// A parameter number as typed, whole and within 1..=[`MAX_PARAM`]; refused
+/// with [`EditError::NoSuchParam`] otherwise.
 pub fn param_number(value: f32) -> Result<usize, EditError> {
     let n = value as usize;
     if value.fract() == 0.0 && (1..=MAX_PARAM).contains(&n) {
@@ -41,7 +53,9 @@ pub fn param_number(value: f32) -> Result<usize, EditError> {
     }
 }
 
-/// `p` of a plain pair, decoded: `600` is relative P6, `50000` transfer to P5.
+/// The change `p value` asks for: `600` is relative P6, `50000` transfer to P5,
+/// any other number the parameter to set. Refused if one of the numbers is no
+/// parameter.
 fn pair(p: f32, value: f32) -> Result<ParamOp, EditError> {
     if p.fract() != 0.0 || p < 0.0 {
         return Err(EditError::NoSuchParam(p));
@@ -56,7 +70,9 @@ fn pair(p: f32, value: f32) -> Result<ParamOp, EditError> {
     }
 }
 
-/// The operations of an all-numeric line, or `None` if the line holds a word.
+/// The changes of a line of numbers, in the order typed, or `None` if the line
+/// holds a word. A last number without a value sets 0. Refused with
+/// [`EditError::NoSuchParam`] at the first number that is no parameter.
 pub fn param_ops(tokens: &[Token]) -> Option<Result<Vec<ParamOp>, EditError>> {
     if tokens.iter().any(|t| matches!(t, Token::Word(_))) {
         return None;
@@ -64,6 +80,7 @@ pub fn param_ops(tokens: &[Token]) -> Option<Result<Vec<ParamOp>, EditError>> {
     Some(ops(tokens))
 }
 
+/// [`param_ops`] of a line without words.
 fn ops(tokens: &[Token]) -> Result<Vec<ParamOp>, EditError> {
     if let [Token::Number(p)] = tokens {
         if *p < 0.0 {

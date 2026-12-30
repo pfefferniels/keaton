@@ -9,8 +9,29 @@
 //!
 //! The commands follow Leland Smith's WinScore help; cases for them are in
 //! `tests/edit_cases.txt`.
+//!
+//! # Examples
+//!
+//! ```
+//! use score_edit::Editor;
+//! use score_format::MusFile;
+//!
+//! let mut editor = Editor::new(MusFile::empty());
+//! let note = editor.execute("NOTE 1 50 6")?.inserted[0];
+//! assert_eq!(editor.selection(), [note]);
+//!
+//! editor.execute("FLI")?;
+//! let stem_down = 20.0;
+//! assert_eq!(editor.item(note).unwrap().param(5), stem_down);
+//!
+//! editor.undo();
+//! let stem_up = 10.0;
+//! assert_eq!(editor.item(note).unwrap().param(5), stem_up);
+//! # Ok::<(), score_edit::EditError>(())
+//! ```
 
 pub mod clipboard;
+mod codes;
 pub mod command;
 pub mod conditional;
 pub mod document;
@@ -19,6 +40,7 @@ pub mod editor;
 pub mod error;
 pub mod group;
 pub mod history;
+mod num;
 pub mod params;
 pub mod pick;
 mod session;

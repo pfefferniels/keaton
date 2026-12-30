@@ -11,13 +11,15 @@
 use score_render::page::P3_UNIT;
 use score_render::staff::Staff;
 
+use crate::codes::{has_right_end, TRILL};
 use crate::command::moves::{shift, Axis};
 use crate::params::Draft;
 
 /// Cursor travel a Shift-drag needs before it moves the item again.
 const CONSTRAINED_STEP: f64 = 50.0;
 
-/// A point of the page in engine units (origin at the paper's bottom-left corner, y up).
+/// A point of the page in engine units of 1/4000 inch (origin at the paper's
+/// bottom-left corner, y up).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PagePoint {
     pub x: f64,
@@ -25,12 +27,15 @@ pub struct PagePoint {
 }
 
 /// Which part of a two-point item a drag moves: the engine's move mode,
-/// set by ALL, LFT and RGT.
+/// set by ALL, LFT and RGT. Items with one point always move whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Ends {
+    /// The whole item.
     #[default]
     All,
+    /// P3 and P4 alone.
     Left,
+    /// P6 alone, and P5 with it on lines, slurs and beams.
     Right,
 }
 
@@ -51,22 +56,22 @@ fn snaps(code: i32) -> bool {
     !(4..=16).contains(&code)
 }
 
-/// Codes with a right end in P6 (and, for 4–6, P5) that LFT and RGT can move alone.
-fn has_right_end(code: i32) -> bool {
-    (4..=7).contains(&code)
-}
-
-/// The engine's horizontal result for a cursor at internal x: f32(x / 150).
+/// The P3 (or P6) of a point at `p3` moved `dx` engine units to the right:
+/// the engine's f32(x / 150) for a cursor at internal x.
 fn dragged_p3(p3: f32, dx: f64) -> f32 {
     ((P3_UNIT * f64::from(p3) + dx) / P3_UNIT) as f32
 }
 
+/// The P4 (or P5) of a point at `p4` moved `dy` engine units up on `staff`,
+/// in whole steps for the codes that snap.
 fn dragged_level(code: i32, p4: f32, dy: f64, staff: &Staff) -> f32 {
     let level = f64::from(p4) + dy / staff.scale_step();
     (if snaps(code) { level.round() } else { level }) as f32
 }
 
-/// `start` dragged by (`dx`, `dy`) page units on `staff`.
+/// `start` dragged by (`dx`, `dy`) engine units on `staff`, along `axes` only.
+/// With [`Ends::All`] the right end of a two-point item moves along. Staves
+/// and barlines keep their level.
 pub fn dragged(start: &Draft, staff: &Staff, ends: Ends, dx: f64, dy: f64, axes: Axes) -> Draft {
     let code = start.code();
     let horizontal = axes != Axes::Only(Axis::Vertical);
@@ -77,7 +82,7 @@ pub fn dragged(start: &Draft, staff: &Staff, ends: Ends, dx: f64, dy: f64, axes:
             if horizontal {
                 draft.set(6, dragged_p3(start.get(6), dx));
             }
-            if vertical && code != 7 {
+            if vertical && code != TRILL {
                 draft.set(5, dragged_level(code, start.get(5), dy, staff));
             }
         }
@@ -106,16 +111,20 @@ pub fn dragged(start: &Draft, staff: &Staff, ends: Ends, dx: f64, dy: f64, axes:
 }
 
 /// Shift-drag: the first move only records the cursor, the second picks the
-/// dominant axis, later ones count only after [`CONSTRAINED_STEP`] of travel.
+/// dominant axis, later ones count only after 50 engine units of travel.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Constraint {
+    /// The cursor at the first move.
     first: Option<PagePoint>,
+    /// The dominant axis, chosen at the second move.
     axis: Option<Axis>,
+    /// The cursor at the last move that was admitted.
     last: Option<PagePoint>,
 }
 
 impl Constraint {
-    /// The axes this move may change, or `None` if it is to be ignored.
+    /// The axis the move to `point` may change, or `None` if the move is to be
+    /// ignored. A move as far across as up is horizontal.
     pub fn admit(&mut self, point: PagePoint) -> Option<Axes> {
         let Some(first) = self.first else {
             self.first = Some(point);

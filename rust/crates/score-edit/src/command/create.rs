@@ -8,6 +8,7 @@
 
 use crate::params::Draft;
 
+/// Where a new item goes when no P3 is typed.
 pub const DEFAULT_P3: f32 = 100.0;
 
 /// What a creation word asks for, before the staff is known.
@@ -15,11 +16,13 @@ pub const DEFAULT_P3: f32 = 100.0;
 pub struct Template {
     /// P1, P3, P4, …; P2 is chosen when the item is placed.
     pub params: Vec<f32>,
+    /// The staff when no P2 is typed.
     pub staff: StaffChoice,
     /// Clefs stay at their own P3 whatever position is typed.
     pub fixed_p3: bool,
 }
 
+/// Which staff a new item goes on unless one is typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaffChoice {
     /// The staff of the item last edited or entered.
@@ -29,13 +32,16 @@ pub enum StaffChoice {
 }
 
 impl Template {
+    /// A template for an item of `code` with P3, P4, … as in `rest`, on the current
+    /// staff.
     fn new(code: f32, rest: &[f32]) -> Self {
         let mut params = vec![code, 0.0];
         params.extend_from_slice(rest);
         Self { params, staff: StaffChoice::Current, fixed_p3: false }
     }
 
-    /// The item on `staff`, with the typed numbers `args` (P2, P3, …) over the defaults.
+    /// The item on `staff`, with the typed numbers `args` (P2, P3, …, at most up
+    /// to P45) over the defaults; a 0 keeps the default.
     pub fn place(&self, staff: f32, args: &[f32]) -> Draft {
         let mut draft = Draft::new(&self.params);
         draft.set(2, staff);
@@ -49,7 +55,7 @@ impl Template {
     }
 }
 
-/// Plain words with the engine's fixed defaults.
+/// Plain words with the engine's fixed defaults: word, P1, and P3 on.
 const PLAIN: &[(&str, f32, &[f32])] = &[
     ("REST", 2.0, &[100.0, 0.0, 0.0, 0.0, 1.0]),
     ("BAR", 14.0, &[100.0, 1.0]),
@@ -161,10 +167,13 @@ const CLEFS: &[(&str, f32)] = &[
     ("PER", 4.0),
     ("CLEFTA", 66.0),
 ];
+/// P3 of every new clef.
 const CLEF_P3: f32 = 2.0;
+/// P4 of a mini clef.
 const MINI_CLEF: f32 = 100.0;
 
-/// NOTE with optional D (stem down) and F, S or N (accidental): NOTEDS.
+/// NOTE (or NOT) with optional D (stem down) and F, S or N (accidental):
+/// NOTEDS. `None` for any other word.
 fn note(word: &str) -> Option<Template> {
     let rest = word.strip_prefix("NOTE").or_else(|| (word == "NOT").then_some(""))?;
     let (down, accidental) = match rest.strip_prefix('D') {
@@ -185,6 +194,8 @@ fn note(word: &str) -> Option<Template> {
 /// Clefs that take the mini suffix; TREM is a tremolo, not a mini TRE.
 const MINI_CAPABLE: [&str; 6] = ["TREB", "CLEF", "BASS", "ALTO", "TENOR", "PERC"];
 
+/// A word of [`CLEFS`], with an M for a mini clef where that is allowed; `None`
+/// for any other word.
 fn clef(word: &str) -> Option<Template> {
     let (base, mini) = match word.strip_suffix('M') {
         Some(base) if MINI_CAPABLE.contains(&base) => (base, true),
@@ -195,16 +206,19 @@ fn clef(word: &str) -> Option<Template> {
     Some(Template { fixed_p3: true, ..Template::new(3.0, &[CLEF_P3, level, kind]) })
 }
 
-/// A word followed by digits, like BAR2 or METER34.
+/// The digits after `prefix` in a word like BAR2 or METER34, or `None` if the
+/// word is not `prefix` with at least one digit and nothing else.
 fn numbered<'a>(word: &'a str, prefix: &str) -> Option<&'a str> {
     word.strip_prefix(prefix).filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// The number a row of digits means; 0 for none or for one too large.
 fn digit_value(digits: &str) -> f32 {
     digits.parse::<u32>().map_or(0.0, |n| n as f32)
 }
 
-/// METER34 is 3/4, METER128 12/8, METER316 3/16, METER1216 12/16.
+/// METER34 is 3/4, METER128 12/8, METER316 3/16, METER1216 12/16. `None` for a
+/// word that is not METER with digits.
 fn meter(word: &str) -> Option<Template> {
     let digits = numbered(word, "METER")?;
     let long_denominator = ["16", "32", "64"].iter().any(|d| digits.len() > 2 && digits.ends_with(d));
@@ -214,6 +228,7 @@ fn meter(word: &str) -> Option<Template> {
 }
 
 /// KSIG+2, KSIG-3B: number of sharps or flats, then B, A or T for the clef.
+/// `None` for any other word, and for KSIG alone.
 fn key_signature(word: &str) -> Option<Template> {
     let rest = word.strip_prefix("KSIG")?;
     if rest.is_empty() {
@@ -231,6 +246,8 @@ fn key_signature(word: &str) -> Option<Template> {
     Some(Template::new(17.0, &[DEFAULT_P3, 0.0, count, clef]))
 }
 
+/// BARn (staves), BEAMn (beams), SLURn and SLURDn (the bracket's number),
+/// TREMn and TREMDn (beams of the tremolo). `None` for any other word.
 fn numbered_variant(word: &str) -> Option<Template> {
     if let Some(d) = numbered(word, "BAR") {
         return Some(Template::new(14.0, &[DEFAULT_P3, digit_value(d)]));
@@ -253,15 +270,18 @@ fn numbered_variant(word: &str) -> Option<Template> {
     None
 }
 
+/// STAFF, STA: a new staff above the highest. `None` for any other word.
 fn staff(word: &str) -> Option<Template> {
     matches!(word, "STAFF" | "STA").then(|| Template { staff: StaffChoice::AboveHighest, ..Template::new(8.0, &[0.0]) })
 }
 
+/// A word of [`PLAIN`], or `None` for any other.
 fn plain(word: &str) -> Option<Template> {
     let &(_, code, rest) = PLAIN.iter().find(|(w, _, _)| *w == word)?;
     Some(Template::new(code, rest))
 }
 
+/// A word of [`SYMBOLS`], or `None` for any other.
 fn symbol(word: &str) -> Option<Template> {
     let &(_, level, symbol, size) = SYMBOLS.iter().find(|(w, ..)| *w == word)?;
     Some(Template::new(9.0, &[DEFAULT_P3, level, symbol, size]))
@@ -285,8 +305,8 @@ pub fn words() -> Vec<String> {
     words
 }
 
-/// The template a creation word stands for (words are upper case); a
-/// trailing slash, as rhythm input lines end (`CUT/`), is ignored.
+/// The template a creation word (upper case) stands for, or `None` if it is
+/// not one; a trailing slash, as rhythm input lines end (`CUT/`), is ignored.
 pub fn template(word: &str) -> Option<Template> {
     let word = word.strip_suffix('/').filter(|w| w.len() > 1).unwrap_or(word);
     note(word)
@@ -348,5 +368,13 @@ mod tests {
         assert_eq!(made("KSIG-3B", 1.0, &[]), [17.0, 1.0, 100.0, 0.0, -3.0, 1.0]);
         assert_eq!(made("BAR2", 1.0, &[]), [14.0, 1.0, 100.0, 2.0]);
         assert_eq!(made("SLURD3", 1.0, &[]), [5.0, 1.0, 100.0, 0.0, 0.0, 120.0, -2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_trailing_slash_and_tremolos_are_not_mistaken() {
+        assert_eq!(template("CUT/"), template("CUT"));
+        assert_eq!(template("TREM").map(|t| t.params[0]), Some(6.0));
+        assert_eq!(template("STAFF").map(|t| t.staff), Some(StaffChoice::AboveHighest));
+        assert!(["", "/", "BARX", "KSIG+2X", "TREMM"].iter().all(|word| template(word).is_none()));
     }
 }

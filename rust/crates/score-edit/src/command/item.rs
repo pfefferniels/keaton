@@ -2,52 +2,74 @@
 //! The same word may mean different things for different codes (FLI flips a
 //! note's stem but a slur's curve), so the table is keyed by word and code.
 
+use crate::codes::{BARLINE, BEAM, BOX, CLEF, KEY, LINE, NOTE, REST, SLUR, TRILL};
 use crate::command::line::{self, End};
 use crate::command::note::{self, Accidental, Rhythm, Spelling};
 use crate::command::signs;
-use crate::params::Draft;
+use crate::params::{Draft, TEXT_CODE};
 
-const NOTE: i32 = 1;
-const REST: i32 = 2;
-const CLEF: i32 = 3;
-const LINE: i32 = 4;
-const SLUR: i32 = 5;
-const BEAM: i32 = 6;
-const TRILL: i32 = 7;
-
+/// P11 of a note: the mark at it, negative on the other side.
 const MARK: usize = 11;
+/// P13 of a note: how far right the mark is moved.
 const MARK_X: usize = 13;
+/// P14 of a note: how far up the mark is moved.
 const MARK_Y: usize = 14;
+/// P10 of a note or rest: how far it is moved sideways; 10 is a note width
+/// right, 20 one left.
 const OFFSET: usize = 10;
+/// P7 of a slur: its curve, negative below.
 const SLUR_CURVE: usize = 7;
 
-/// One parameter rewrite.
+/// One parameter rewrite, as [`Op::apply`] makes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Op {
+    /// FLI on a note: stem up or down turned round.
     FlipStem,
+    /// NST.
     RemoveStem,
+    /// STM, STP: this many scale steps longer.
     StemLength(f32),
+    /// STN.
     NormalStem,
+    /// FL, SHP, NAT, …, NAC.
     Accidental(Accidental),
+    /// ENH, ENHU, ENHD.
     Respell(Spelling),
+    /// The mark of this number in P11, 0 for none.
     Mark(f32),
+    /// FLM: the mark to the other side of the note.
     FlipMark,
+    /// MKL, MKR, MKU, MKD: the mark moved.
     MoveMark { dx: f32, dy: f32 },
+    /// MKH, MKV: the mark back at its own place across or up.
     MarkHome { horizontal: bool },
+    /// RHW, RHQ, … on a note.
     NoteRhythm(Rhythm),
+    /// RHW, RHQ, … on a rest.
     RestRhythm(Rhythm),
+    /// DOT, DDT on a note: this many dots.
     Dots(u32),
+    /// TRP, RHU: a plain duration times `numerator / denominator`.
     Tuplet { numerator: f32, denominator: f32 },
+    /// ADT.
     AddTail,
+    /// NTA.
     RemoveTails,
+    /// CUE, CUX: cue size or normal size.
     Cue(bool),
+    /// RHG.
     Grace,
+    /// P(n) = value.
     SetParam { n: usize, value: f32 },
+    /// P(n) + delta.
     AddParam { n: usize, delta: f32 },
+    /// Every P(n) = value listed.
     SetParams(&'static [(usize, f32)]),
     /// P(n) = the number after the word, 0 without one (THK n on beams).
     ParamFromArg { n: usize },
+    /// P(n) with the other sign.
     Negate(usize),
+    /// P(to) = P(from).
     CopyParam { to: usize, from: usize },
     /// P(n) = value, or 0 if it already is (LAR: arrow on/off).
     Toggle { n: usize, value: f32 },
@@ -61,24 +83,37 @@ pub enum Op {
     ShrinkFraction { n: usize, delta: f32 },
     /// Clef type (P5) with its vertical placement (P4).
     Clef { level: f32, kind: f32 },
+    /// FLI on a slur: the curve turned over.
     FlipSlur,
     /// CR: the curvature the engine gives a slur of its length and slope.
     DefaultCurve,
+    /// SPA: the accidental further left.
     SpaceAccidental(f32),
+    /// NOS: the accidental at its own place.
     UnspaceAccidental,
     /// ASP: the accidental of a chord note moved left, else P13 + .5.
     ChordAccidentalSpace,
+    /// NOD.
     RemoveDots,
+    /// DOT, DDT on a rest: this many dots.
     RestDots(u32),
+    /// TM1, TRMn on a note: this many strokes; `None` adds one (TM+).
     Tremolo(Option<f32>),
+    /// RH3, RH5, RH6, …: a note of which this many fill a whole note.
     TupletRhythm(f32),
+    /// LOFFP, ROFFM, …: one end moved, or `None` for back to its own place.
     OffsetEnd { end: End, delta: Option<f32> },
+    /// VERT.
     Vertical,
+    /// SLTRIP.
     ToggleTriplet,
+    /// NUML, NUMR, NUMU, NUMD: a tuplet number moved.
     MoveNumber { dx: f32, dy: f32 },
+    /// TRMn on a beam: a tremolo of this many beams.
     BeamTremolo(f32),
     /// Code 7's right end offset: moved by the delta, or set to the typed number (ROFF n).
     TrillRight(Option<f32>),
+    /// SPD+1, SPD- on a hairpin: this much wider.
     HairpinSpread(f32),
     /// 100 in or out of P(n), away from zero (cue size, KSCU/KSNO).
     Hundred { n: usize, on: bool },
@@ -86,16 +121,25 @@ pub enum Op {
     Cycle { n: usize, values: &'static [f32] },
     /// P(n) + delta, not below `min`.
     AddAtLeast { n: usize, delta: f32, min: f32 },
+    /// PDSZ+, PDSZ-: this much larger.
     PedalSize(f32),
     /// WB n, EU n: a whole-bar rest numbered n, centred.
     WholeBarRest { european: bool },
+    /// FLI on a symbol: upside down.
     FlipSymbol,
+    /// SZ+, SZ- on a symbol: this much larger.
     SymbolSize(f32),
+    /// BXHP, BXHM: this much wider.
     BoxWidth(f32),
+    /// BXVP, BXVM: this much taller.
     BoxHeight(f32),
+    /// KSFL: one more flat.
     KeyFlat,
+    /// KSSH: one more sharp.
     KeySharp,
+    /// KSNA: the signature as naturals, or back.
     KeyNaturals,
+    /// MBLM, MBLP: the lower number of a meter times this.
     Denominator(f32),
 }
 
@@ -188,14 +232,19 @@ impl Op {
     }
 }
 
+/// An edit word and what it does to items of some codes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entry {
+    /// The word typed, in upper case.
     pub word: &'static str,
+    /// The codes (P1) it applies to.
     pub codes: &'static [i32],
     pub op: Op,
+    /// What it does, for a menu or list of commands.
     pub meaning: &'static str,
 }
 
+/// An [`Entry`] of these fields.
 const fn entry(word: &'static str, codes: &'static [i32], op: Op, meaning: &'static str) -> Entry {
     Entry { word, codes, op, meaning }
 }
@@ -212,21 +261,24 @@ const T: &[i32] = &[TRILL];
 const ST: &[i32] = &[8];
 const SY: &[i32] = &[9];
 const NU: &[i32] = &[10];
-const BX: &[i32] = &[12];
-const SB: &[i32] = &[9, 12, 16];
-const TX: &[i32] = &[16];
-const BA: &[i32] = &[14];
-const K: &[i32] = &[17];
+const BX: &[i32] = &[BOX];
+const SB: &[i32] = &[9, BOX, TEXT_CODE];
+const TX: &[i32] = &[TEXT_CODE];
+const BA: &[i32] = &[BARLINE];
+const K: &[i32] = &[KEY];
 const M: &[i32] = &[18];
 
+/// A word that puts mark `value` on a note.
 const fn mark(word: &'static str, value: f32, meaning: &'static str) -> Entry {
     entry(word, N, Op::Mark(value), meaning)
 }
 
+/// A word that gives notes and rests the note value `r`.
 const fn rhythm(word: &'static str, r: Rhythm, meaning: &'static str) -> [Entry; 2] {
     [entry(word, N, Op::NoteRhythm(r), meaning), entry(word, R, Op::RestRhythm(r), meaning)]
 }
 
+/// A word that makes a clef one of type `kind`, `level` steps up.
 const fn clef(word: &'static str, level: f32, kind: f32, meaning: &'static str) -> Entry {
     entry(word, C, Op::Clef { level, kind }, meaning)
 }
@@ -271,6 +323,7 @@ const RHYTHMS: &[[Entry; 2]] = &[
     rhythm("RH64", note::SIXTY_FOURTH, "Sixty-fourth note/rest"),
 ];
 
+/// The other words for notes, rests and clefs.
 const OTHERS: &[Entry] = &[
     entry("FLI", N, Op::FlipStem, "Flip the stem (P5)"),
     entry("FLI", S, Op::FlipSlur, "Flip the curve (P7)"),
@@ -385,6 +438,7 @@ const OTHERS: &[Entry] = &[
     clef("TB5", 0.0, 55.0, "5-line tablature clef"),
 ];
 
+/// The words for lines, slurs, beams and trills.
 const LINES: &[Entry] = &[
     entry("LAR", L, Op::Toggle { n: 11, value: 102.0 }, "Left arrow on/off (P11 = 102)"),
     entry("RAR", L, Op::Toggle { n: 12, value: 102.0 }, "Right arrow on/off (P12 = 102)"),
@@ -478,6 +532,7 @@ const LINES: &[Entry] = &[
     entry("THK0", B, Op::SetParam { n: 17, value: 0.0 }, "Default beam thickness (P17 = 0)"),
 ];
 
+/// The words for the remaining codes, and more for notes and trills.
 const SIGNS: &[Entry] = &[
     entry("SUD", N, Op::Cycle { n: 12, values: &[0.0, 1.0, 2.0] }, "Note on the staff above, below, its own (P12)"),
     entry("OVA", T, Op::SetParams(&[(7, 8.0), (12, -1.0)]), "8va (P7 = 8, P12 = -1)"),
@@ -579,10 +634,12 @@ const SIGNS: &[Entry] = &[
     entry("MTRSP", M, Op::AddParam { n: 6, delta: 1.0 }, "Single meter number plus (P6)"),
 ];
 
+/// A word that sets a text item in font `number`.
 const fn font(word: &'static str, number: f32, meaning: &'static str) -> Entry {
     entry(word, TX, Op::SetParam { n: 8, value: 1000.0 + number }, meaning)
 }
 
+/// The words for text items.
 const TEXTS: &[Entry] = &[
     entry("CHSP", TX, Op::Nudge { n: 5, default: 1.0, delta: 0.02 }, "Character space plus (P5 + .02)"),
     entry("CHSM", TX, Op::Nudge { n: 5, default: 1.0, delta: -0.02 }, "Character space minus (P5 - .02)"),
@@ -634,7 +691,8 @@ pub fn entries() -> impl Iterator<Item = &'static Entry> {
     MARKS.iter().chain(RHYTHMS.iter().flatten()).chain(OTHERS).chain(LINES).chain(SIGNS).chain(TEXTS)
 }
 
-/// The rewrite `word` stands for on an item of `code`.
+/// The rewrite `word` (upper case) stands for on an item of `code`, or `None`
+/// if it does not apply to it.
 pub fn lookup(word: &str, code: i32) -> Option<&'static Entry> {
     entries().find(|e| e.word == word && e.codes.contains(&code))
 }
@@ -663,5 +721,33 @@ mod tests {
             all[..*i].iter().any(|b| b.word == a.word && b.codes.iter().any(|c| a.codes.contains(c)))
         });
         assert_eq!(duplicate.map(|(_, e)| e.word), None);
+    }
+
+    fn applied(op: Op, value: f32) -> f32 {
+        let mut draft = Draft::new(&[4.0, 1.0, 50.0, 5.0, value]);
+        op.apply(&mut draft, None);
+        draft.get(5)
+    }
+
+    #[test]
+    fn switches_go_on_and_off() {
+        let toggle = Op::Toggle { n: 5, value: 102.0 };
+        assert_eq!([0.0, 2.0, 102.0].map(|v| applied(toggle, v)), [102.0, 102.0, 0.0]);
+        let set_or_clear = Op::SetOrClear { n: 5, value: 2.0 };
+        assert_eq!([0.0, 2.0, 7.0].map(|v| applied(set_or_clear, v)), [2.0, 0.0, 0.0]);
+        let parentheses = Op::ToggleDigit { n: 5, unit: 100.0 };
+        assert_eq!([12.0, 112.0, 212.0].map(|v| applied(parentheses, v)), [112.0, 12.0, 312.0]);
+        let steps = Op::Cycle { n: 5, values: &[0.0, 1.0, 2.0] };
+        assert_eq!([0.0, 2.0, 9.0].map(|v| applied(steps, v)), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn changes_start_from_the_default_and_stop_at_the_limit() {
+        let nudge = Op::Nudge { n: 5, default: 2.0, delta: 0.5 };
+        assert_eq!([0.0, 1.0].map(|v| applied(nudge, v)), [2.5, 1.5]);
+        let shrink = Op::ShrinkFraction { n: 5, delta: 0.25 };
+        assert_eq!([12.5, 12.125].map(|v| applied(shrink, v)), [12.25, 12.125]);
+        let at_least = Op::AddAtLeast { n: 5, delta: -1.0, min: 1.0 };
+        assert_eq!([3.0, 1.5].map(|v| applied(at_least, v)), [2.0, 1.0]);
     }
 }

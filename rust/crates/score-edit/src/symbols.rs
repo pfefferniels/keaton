@@ -4,6 +4,7 @@
 
 use score_render::symbols::SymbolLibrary;
 
+/// WinScore's symbol list (Latin-1).
 const SYMBOL_LIST: &[u8] = include_bytes!("../../../../assets/scorlib/symblist.txt");
 /// Symbol numbers run up to 5099 (`LB5090.DRW` would be the last file).
 const LAST_SYMBOL: i32 = 5099;
@@ -11,11 +12,14 @@ const LAST_SYMBOL: i32 = 5099;
 /// One library symbol: the number P5 takes and a name to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibrarySymbol {
+    /// P5 of a code-9 item showing the symbol.
     pub number: i32,
+    /// WinScore's name for it, or the library's own.
     pub name: String,
 }
 
-/// `NNNN   name` lines of the symbol list (Latin-1).
+/// The number and name of each `NNNN   name` line of the symbol list, in file
+/// order; other lines are passed over.
 fn listed_names() -> Vec<(i32, String)> {
     let text: String = SYMBOL_LIST.iter().map(|&b| char::from(b)).collect();
     text.lines()

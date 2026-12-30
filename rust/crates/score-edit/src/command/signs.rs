@@ -104,4 +104,26 @@ mod tests {
         toggle_naturals(&mut flats);
         assert_eq!(flats.get(5), -103.0);
     }
+
+    #[test]
+    fn boxes_and_pedals_start_from_what_is_drawn() {
+        let resized = |params: &[f32], resize: fn(&mut Draft, f32), n: [usize; 2]| {
+            let mut draft = Draft::new(params);
+            resize(&mut draft, 0.5);
+            n.map(|n| draft.get(n))
+        };
+        let square = [12.0, 1.0, 100.0, 15.0, 0.0, 10.0];
+        assert_eq!(resized(&square, resize_box_width, [6, 7]), [10.5, 10.0]);
+        assert_eq!(resized(&square, resize_box_height, [6, 7]), [10.0, 10.5]);
+        assert_eq!(resized(&[7.0, 1.0, 100.0, -1.0, 0.0, 140.0, 20.0], resize_pedal, [5, 9]), [0.0, 1.5]);
+        assert_eq!(resized(&[7.0, 1.0, 100.0, -1.0, 2.0, 140.0, 21.0], resize_pedal, [5, 9]), [2.5, 0.0]);
+    }
+
+    #[test]
+    fn a_denominator_halves_down_to_one() {
+        let mut meter = Draft::new(&[18.0, 1.0, 100.0, 0.0, 4.0, 2.0]);
+        scale_denominator(&mut meter, 0.5);
+        scale_denominator(&mut meter, 0.5);
+        assert_eq!(meter.get(6), 1.0);
+    }
 }
