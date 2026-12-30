@@ -102,10 +102,9 @@ pub fn nearest<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use score_format::Word;
 
     fn item(params: &[f32]) -> Item {
-        Item::new(params.iter().copied().map(Word::from_f32).collect())
+        Item::from_values(params)
     }
 
     #[test]

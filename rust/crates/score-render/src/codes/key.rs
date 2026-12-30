@@ -9,7 +9,7 @@
 use crate::canvas::Canvas;
 use crate::document::{Document, ItemRef};
 use crate::symbols::{draw_clef, ItemContext};
-use crate::units::{real, trunc, Pos};
+use crate::units::{real, Pos};
 
 const FLAT: i32 = 6;
 const SHARP: i32 = 7;
@@ -42,8 +42,8 @@ const IRREGULAR_SYMBOL_BASE: i32 = 5;
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let step = doc.staff_of(item).step;
     let at = doc.position(item);
-    let p5 = trunc(f64::from(item.p(5)));
-    let p6 = trunc(f64::from(item.p(6)));
+    let p5 = item.ip(5);
+    let p6 = item.ip(6);
     let (size, clef) = if p6 > CUE { (f64::from(CUE_SIZE), p6 - 100) } else { (1.0, p6) };
     let spacing = real(step * f64::from(SPACING));
     let spacing = if item.p(7) != 0.0 { real(f64::from(item.p(7)) * spacing) } else { spacing };
@@ -52,7 +52,7 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let xs = std::iter::successors(Some(first_x), move |x| Some(real(spacing + x)));
     let item_context = ItemContext::of(item);
     // The irregular pattern clears IP8-IP13 after reading them, the pixel thickness IP10 with them.
-    let (accidentals, context) = if trunc(f64::from(item.p(8))) != 0 {
+    let (accidentals, context) = if item.ip(8) != 0 {
         (irregular(item, step, at.y), ItemContext { pixels: 0, ..item_context })
     } else {
         (regular(p5, clef, step, at.y), item_context)
@@ -100,7 +100,7 @@ fn regular(p5: i32, clef: i32, step: f64, y0: f64) -> Vec<(i32, f64)> {
 fn irregular(item: ItemRef<'_>, step: f64, y0: f64) -> Vec<(i32, f64)> {
     IRREGULAR
         .iter()
-        .map(|&p| trunc(f64::from(item.p(p))))
+        .map(|&p| item.ip(p))
         .take_while(|&v| v != 0)
         .map(|v| (v / 100 + IRREGULAR_SYMBOL_BASE, real(step * f64::from((v % 100) * 7) + y0)))
         .collect()
@@ -108,17 +108,11 @@ fn irregular(item: ItemRef<'_>, step: f64, y0: f64) -> Vec<(i32, f64)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::display::ItemId;
-    use crate::document::Document;
-    use score_format::{Item, MusFile, Word};
+    use crate::testing;
 
     /// Shapes a key signature with P5 = `p5` on a treble staff draws.
     fn shapes(p5: f32) -> usize {
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        let mut file = MusFile::empty();
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(&[17.0, 1.0, 20.0, 0.0, p5])];
-        let list = crate::render(&Document::new(&file));
-        list.shapes.iter().filter(|s| s.source == Some(ItemId(1))).count()
+        testing::shapes(&testing::file(&[&[17.0, 1.0, 20.0, 0.0, p5]]), 1).len()
     }
 
     #[test]

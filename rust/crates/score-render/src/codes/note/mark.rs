@@ -83,7 +83,7 @@ struct Placed {
 }
 
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, stem_length: f64, canvas: &mut Canvas<'_>) {
-    let p11 = trunc(f64::from(item.p(11)));
+    let p11 = item.ip(11);
     let mark = p11.abs();
     if mark == HEAVY_LINE {
         heavy_line(item, note, canvas);
@@ -274,7 +274,7 @@ fn fingering_call(item: ItemRef<'_>, note: &Note, value: i32) -> NumberCall {
 
 /// The font a fingering mark leaves loaded; its position does not matter.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>, note: &Note) -> Option<Font> {
-    let mark = trunc(f64::from(item.p(11))).abs();
+    let mark = item.ip(11).abs();
     if mark < FIRST_FINGERING || TREMOLO.contains(&mark) || mark == HEAVY_LINE {
         return None;
     }

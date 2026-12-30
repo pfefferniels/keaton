@@ -9,10 +9,12 @@
 
 use std::collections::BTreeMap;
 
+use score_format::STAFF_LIMIT;
+
 use crate::display::{ItemId, UNITS_PER_INCH};
 use crate::document::ItemRef;
 use crate::page::{is_recto, LAST_VERSO_STAFF};
-use crate::units::{real, trunc};
+use crate::units::{integer, real, trunc};
 
 /// The engine's step unit at size 1; one scale step is 7 of them.
 pub const STEP_UNIT: f64 = 25.0;
@@ -32,8 +34,10 @@ const NORMAL_STAFF_CM: f32 = 0.889;
 /// Code 8's P4 must stay below this; larger values are rejected with a message.
 const MAX_P4: f32 = 1000.0;
 
-/// Internal y of the bottom line of staff `number` on the default grid.
+/// Internal y of the bottom line of staff `number` on the default grid;
+/// numbers beyond ±[`STAFF_LIMIT`] count as the limit.
 pub fn default_bottom(number: i32) -> i32 {
+    let number = number.clamp(-STAFF_LIMIT, STAFF_LIMIT);
     let row = if is_recto(number) { number - LAST_VERSO_STAFF } else { number + 1 };
     row * STAFF_SPACING - 30300
 }
@@ -103,11 +107,11 @@ impl Lift {
         if p10 == 0.0 {
             return None;
         }
-        let reference = match p10 as i32 / 100 {
+        let reference = match integer(p10) / 100 {
             0 => 1,
             r => r,
         };
-        let length = f64::from(p10) - f64::from(trunc(f64::from(p10) / 100.0) * 100);
+        let length = f64::from(p10) - (f64::from(p10) / 100.0).trunc() * 100.0;
         let inch = f64::from(UNITS_PER_INCH);
         let units = if metric { length * inch / 2.54 } else { length * inch };
         Some(Self { reference, units })

@@ -23,7 +23,7 @@ use crate::geometry::{rotate_points_radians, turned};
 use crate::page::P3_UNIT;
 use crate::symbols::{draw_clef, ItemContext};
 use crate::text::Font;
-use crate::units::{constant, nint, real, trunc, Pos};
+use crate::units::{constant, integer, nint, real, trunc, Pos};
 
 use std::f64::consts::FRAC_PI_2;
 
@@ -189,12 +189,12 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 /// The number of a tuplet bracket: P9 when positive, else P8, in
 /// Times-Italic or the font P14; P9 <= -2 or P11 = 3 leave it out.
 fn tuplet_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
-    let (ip9, ip11) = (trunc(f64::from(item.p(9))), trunc(f64::from(item.p(11))));
+    let (ip9, ip11) = (item.ip(9), item.ip(11));
     (ip9 >= -1 && ip11 != NO_NUMBER).then(|| BracketNumber {
         value: bracket_value(item, params),
         size: tuplet_size(item),
         font: TUPLET_FONT,
-        font_p14: trunc(f64::from(item.p(14))),
+        font_p14: item.ip(14),
         letter: 0,
         rotation: item.p(19),
     })
@@ -204,19 +204,19 @@ fn tuplet_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
 /// unless P16 = 1 has made P17 an end offset; P9 < 0 or P12 < 0
 /// leave it out.
 fn ending_number(item: ItemRef<'_>, params: &Params) -> Option<BracketNumber> {
-    let letter = if item.p(16) == 1.0 { 0 } else { trunc(f64::from(item.p(17))) };
-    (trunc(f64::from(item.p(9))) >= 0 && trunc(f64::from(item.p(12))) >= 0).then(|| BracketNumber {
+    let letter = if item.p(16) == 1.0 { 0 } else { item.ip(17) };
+    (item.ip(9) >= 0 && item.ip(12) >= 0).then(|| BracketNumber {
         value: bracket_value(item, params),
         size: 1.0,
         font: ENDING_FONT,
-        font_p14: trunc(f64::from(item.p(14))),
+        font_p14: item.ip(14),
         letter,
         rotation: item.p(19),
     })
 }
 
 fn bracket_value(item: ItemRef<'_>, params: &Params) -> i32 {
-    match trunc(f64::from(item.p(9))) {
+    match item.ip(9) {
         ip9 if ip9 > 0 => ip9,
         _ => params.p8_int,
     }
@@ -225,8 +225,8 @@ fn bracket_value(item: ItemRef<'_>, params: &Params) -> i32 {
 /// The number P16 of a slur, turned by P19 (default 0.85, but 0 on
 /// triangles); on a level slur P11 = 3 leaves it out.
 fn slur_number(item: ItemRef<'_>, params: &Params, sloped: bool) -> Option<BracketNumber> {
-    let triangle = trunc(f64::from(item.p(9))) == TRIANGLE;
-    let ip11 = if triangle { trunc(f64::from(item.p(11))) } else { ip11_after_curve(item) };
+    let triangle = item.ip(9) == TRIANGLE;
+    let ip11 = if triangle { item.ip(11) } else { ip11_after_curve(item) };
     if !sloped && ip11 == NO_NUMBER {
         return None;
     }
@@ -238,7 +238,7 @@ fn slur_number(item: ItemRef<'_>, params: &Params, sloped: bool) -> Option<Brack
         value: params.number().abs(),
         size: tuplet_size(item),
         font: TUPLET_FONT,
-        font_p14: trunc(f64::from(item.p(14))),
+        font_p14: item.ip(14),
         letter: 0,
         rotation,
     })
@@ -284,7 +284,7 @@ impl Bracket {
         let bottom = doc.position(item).y;
         let height = real(step * params.p7 * constant(7.0));
         let top = real(bottom + height);
-        let (ip9, ip13) = (trunc(p(9)), trunc(p(13)));
+        let (ip9, ip13) = (item.ip(9), item.ip(13));
         let open = (ip9 == -1 && params.p8_int != 2) || ip13 == 1 || ip13 == 3;
         if open {
             canvas.point(Pos::new(params.x, top), Pen::Stroke);
@@ -312,7 +312,7 @@ impl Bracket {
 fn ending(doc: &Document<'_>, item: ItemRef<'_>, params: &Params, canvas: &mut Canvas<'_>) {
     let p = |n| f64::from(item.p(n));
     let bracket = Bracket::new(doc, item, params, canvas);
-    let ip13 = trunc(p(13));
+    let ip13 = item.ip(13);
     let first = params.p8_int == 1;
     canvas.point(Pos::new(bracket.right, bracket.top), Pen::Continue);
     if ip13 < 2 && first {
@@ -350,7 +350,7 @@ fn tuplet_bracket(doc: &Document<'_>, item: ItemRef<'_>, params: &Params, canvas
     let p = |n| f64::from(item.p(n));
     let mut bracket = Bracket::new(doc, item, params, canvas);
     let step = bracket.step;
-    let (ip9, ip11, ip13) = (trunc(p(9)), trunc(p(11)), trunc(p(13)));
+    let (ip9, ip11, ip13) = (item.ip(9), item.ip(11), item.ip(13));
     let width = match p(20) {
         0.0 => 1.0,
         p20 => p20,
@@ -576,7 +576,7 @@ impl Params {
                 p7 = constant(3.0);
             }
         }
-        let mut params = Self { x: doc.position(item).x, p6, p7, p8: p(8), p8_int: trunc(p(8)), p16: p(16) };
+        let mut params = Self { x: doc.position(item).x, p6, p7, p8: p(8), p8_int: item.ip(8), p16: p(16) };
         // P16 = 1 makes P17/P18 offsets of the ends and drops P8's placement.
         if p(16) == 1.0 {
             params.x = real(p(17) * P3_UNIT + params.x);
@@ -592,7 +592,7 @@ impl Params {
 
     /// P16 as an integer; values from 1000 on leave it unset.
     fn number(&self) -> i32 {
-        match trunc(self.p16) {
+        match integer(self.p16 as f32) {
             n if n < 1000 => n,
             _ => 0,
         }
@@ -601,7 +601,7 @@ impl Params {
 
 /// IP11 as the curve leaves it: halved below -3, then without its sign.
 fn ip11_after_curve(item: ItemRef<'_>) -> i32 {
-    match trunc(f64::from(item.p(11))) {
+    match item.ip(11) {
         n if n < -3 => (n / 2).abs(),
         n => n.abs(),
     }
@@ -610,7 +610,7 @@ fn ip11_after_curve(item: ItemRef<'_>) -> i32 {
 /// IP7: P7 as stored, truncated before draw_slur gives P7 its default, so
 /// the default curvature adds no points and no direction.
 fn ip7(item: ItemRef<'_>) -> i32 {
-    trunc(f64::from(item.p(7)))
+    item.ip(7)
 }
 
 /// The table row of P8: 0 and 10 at the note fronts, -1 and 11 over the
@@ -679,10 +679,10 @@ impl Slur {
         let mut xl = real(step * left_end + params.x);
         let p6 = if params.p6 < p(3) { real(p(3) + constant(3.0)) } else { params.p6 };
         let right_end = real(step * right_end);
-        let p12 = trunc(p(12));
+        let p12 = item.ip(12);
         let (mut start, mut end) = if p12 > 0 { (0.0, 0.0) } else { (p(14), p(15)) };
         let length0 = real(real(p6 * P3_UNIT + right_end) - xl);
-        let triangle = trunc(p(9)) == TRIANGLE;
+        let triangle = item.ip(9) == TRIANGLE;
         let mut shape = if triangle { 0 } else { p12 };
         if triangle {
             (start, end) = (0.0, 0.0);
@@ -718,7 +718,7 @@ impl Slur {
     /// The closed outline: along the curve from the left end and back with
     /// the thickness added; dots, dashes or a triangle instead when asked.
     fn outline(&self, item: ItemRef<'_>) -> Vec<Slot> {
-        if trunc(f64::from(item.p(9))) == TRIANGLE {
+        if item.ip(9) == TRIANGLE {
             return self.triangle();
         }
         let curve = self.curve(item);
@@ -726,10 +726,10 @@ impl Slur {
         if self.shape < 0 {
             self.reverse_second_half(&mut points);
         }
-        match (trunc(f64::from(item.p(11))), item.p(11)) {
+        match (item.ip(11), item.p(11)) {
             (0, p11) if p11 <= 0.0 => points,
             (_, p11) if p11 <= 0.0 => self.dots(item, &points[..curve.len()]),
-            _ => dashes(&points, trunc(f64::from(item.p(12)))),
+            _ => dashes(&points, item.ip(12)),
         }
     }
 
@@ -788,9 +788,9 @@ impl Slur {
                 if reached < full {
                     grown = real(increment + grown);
                     reached = trunc(grown);
-                    offset = sign * reached;
+                    offset = sign.wrapping_mul(reached);
                 }
-                let y = source.y + offset;
+                let y = source.shifted(0, offset).y;
                 back[m - 1].y = y;
                 back[n - 2 - m].y = y;
             }
@@ -829,12 +829,11 @@ impl Slur {
         let top = trunc(self.height + self.y0);
         let last = n - 1;
         (n / 2..=last).for_each(|k| {
-            let y = points[k].at.y;
-            let shift = (top - y) * 2;
-            points[k].at.y = shift + y;
+            let shift = top.wrapping_sub(points[k].at.y).wrapping_mul(2);
+            points[k].at = points[k].at.shifted(0, shift);
             if k != last {
-                let mirror = 2 * last - k;
-                points[mirror].at.y += shift;
+                let mirror = &mut points[2 * last - k];
+                mirror.at = mirror.at.shifted(0, shift);
             }
         });
     }
@@ -848,7 +847,7 @@ impl Slur {
             .flat_map(|centre| {
                 let (offsets, centre) = (&offsets, centre.at);
                 (0..9).map(move |m| {
-                    let at = Point::new(centre.x + offsets[m], centre.y + offsets[m + 2]);
+                    let at = centre.shifted(offsets[m], offsets[m + 2]);
                     Slot::new(at, if m == 0 { Pen::Fill } else { Pen::Continue })
                 })
             })
@@ -873,7 +872,7 @@ impl Slur {
     /// After building the curve the counter stands at half its points; the
     /// triangle and the dots leave unrelated values.
     fn cut_fallback(&self, item: ItemRef<'_>) -> Option<isize> {
-        let triangle = trunc(f64::from(item.p(9))) == TRIANGLE;
+        let triangle = item.ip(9) == TRIANGLE;
         let dots = item.p(11) < 0.0;
         (!triangle && !dots).then_some((self.points / 2) as isize)
     }
@@ -881,7 +880,7 @@ impl Slur {
     /// P14/P15: only the part from P14 to P15 (fractions of the length)
     /// stays; on dashed slurs whole dashes.
     fn cut(&self, item: ItemRef<'_>, buffer: &mut Buffer) {
-        let dashed = trunc(f64::from(item.p(11))) != 0;
+        let dashed = item.ip(11) != 0;
         match self.start {
             s if s <= 0.0 => {}
             s if s > constant(0.94) => buffer.npt = 0,
@@ -906,7 +905,7 @@ impl Slur {
     ) {
         let sloped = self.dy != 0.0;
         let down = params.p7 < 0.0;
-        let broken = trunc(f64::from(item.p(11))) != 0 && trunc(f64::from(item.p(9))) != TRIANGLE;
+        let broken = item.ip(11) != 0 && item.ip(9) != TRIANGLE;
         let inside = params.number() < 0 || (sloped && broken);
         let drop: f32 = match (inside, sloped) {
             (true, true) => {
@@ -935,8 +934,8 @@ impl Slur {
             let y = real((cos * height + sin * half) + self.y0);
             (Pos::new(x, y), 0.0)
         } else {
-            let triangle = trunc(f64::from(item.p(9))) == TRIANGLE;
-            let ip11 = if triangle { trunc(f64::from(item.p(11))) } else { ip11_after_curve(item) };
+            let triangle = item.ip(9) == TRIANGLE;
+            let ip11 = if triangle { item.ip(11) } else { ip11_after_curve(item) };
             let level = number_level(ip11, ip7(item), real(self.y0 + height), self.step);
             (Pos::new(self.xl, real(level - self.step * constant(9.0))), real(self.centre * self.length))
         };
@@ -948,8 +947,8 @@ impl Slur {
     /// cuts triangles, with the point spacing of whatever slur it drew
     /// before; the port leaves them whole.
     fn has_number_gap(&self, item: ItemRef<'_>, params: &Params) -> bool {
-        let triangle = trunc(f64::from(item.p(9))) == TRIANGLE;
-        let plain = trunc(f64::from(item.p(11))) == 0 && !triangle;
+        let triangle = item.ip(9) == TRIANGLE;
+        let plain = item.ip(11) == 0 && !triangle;
         plain && params.number() > 0 && self.start <= 0.0 && self.end == 0.0
     }
 
@@ -970,13 +969,13 @@ impl Slur {
         }
         let (low, high) = (trunc(bottom), trunc(height + bottom));
         const HALF_WIDTH: i32 = 24;
-        let corner = |x, y, pen| Slot::new(Point::new(x, y), pen);
+        let corner = |dx, y, pen| Slot::new(Point::new(x, y).shifted(dx, 0), pen);
         [
-            corner(x - HALF_WIDTH, low, Pen::Fill),
-            corner(x - HALF_WIDTH, high, Pen::Continue),
-            corner(x + HALF_WIDTH, high, Pen::Continue),
-            corner(x + HALF_WIDTH, low, Pen::Continue),
-            corner(x - HALF_WIDTH, low, Pen::Continue),
+            corner(-HALF_WIDTH, low, Pen::Fill),
+            corner(-HALF_WIDTH, high, Pen::Continue),
+            corner(HALF_WIDTH, high, Pen::Continue),
+            corner(HALF_WIDTH, low, Pen::Continue),
+            corner(-HALF_WIDTH, low, Pen::Continue),
         ]
     }
 }
@@ -1052,7 +1051,7 @@ struct Smooth {
 impl Smooth {
     /// The curve of a slur (not a triangle) whose samples run left to right.
     fn of(slur: &Slur, item: ItemRef<'_>) -> Option<Self> {
-        if trunc(f64::from(item.p(9))) == TRIANGLE {
+        if item.ip(9) == TRIANGLE {
             return None;
         }
         let curve = slur.curve(item);
@@ -1234,11 +1233,15 @@ impl Smooth {
     }
 }
 
+/// More points than any slur on a page takes; P7 and P11 of a damaged item
+/// may ask for any number.
+const MAX_POINTS: i32 = 10_000;
+
 /// Points along the slur: two per 200 units (500 for dashed and dotted
 /// slurs) and two per scale step of curvature, at least eight; P11 sets the
-/// number of dashes or dots.
+/// number of dashes or dots. At least 2 and at most [`MAX_POINTS`].
 fn point_count(item: ItemRef<'_>, length: f64, shape: i32) -> usize {
-    let p11 = trunc(f64::from(item.p(11)));
+    let p11 = item.ip(11);
     let per = if p11 != 0 { 500 } else { 200 };
     let mut n = ((trunc(length) / per) * 2).max(8) + ip7(item).abs() * 2;
     if p11 != 0 {
@@ -1261,7 +1264,7 @@ fn point_count(item: ItemRef<'_>, length: f64, shape: i32) -> usize {
             }
         }
     }
-    n.max(2) as usize
+    n.clamp(2, MAX_POINTS) as usize
 }
 
 /// P11 > 0: every other segment of the outline as a quadrilateral, the
@@ -1370,7 +1373,8 @@ fn number_gap(buffer: &mut Buffer, item: ItemRef<'_>, step: f64, dx: f64) {
         buffer.npt = 4 * g as isize;
         return;
     }
-    let g = g as usize;
+    // Only a slur drawn right to left (dx < 0) reaches the bound.
+    let g = (g as usize).min(next / 2);
     let range = |from: usize, count: usize| (from..from + count).filter_map(|k| points.get(k - 1).copied());
     let middle = next / 2;
     let left = range(1, g).chain(range(next - g, g));
@@ -1383,25 +1387,13 @@ fn number_gap(buffer: &mut Buffer, item: ItemRef<'_>, step: f64, dx: f64) {
 
 #[cfg(test)]
 mod tests {
-    use score_format::{Item, MusFile, Word};
-
     use super::*;
     use crate::codes::beam;
     use crate::display::ItemId;
-
-    /// A file of a size-1 staff 1 and `item`.
-    fn file(item: &[f32]) -> MusFile {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(item)];
-        file
-    }
+    use crate::testing::{file, shapes};
 
     fn loaded(font_loaded: fn(&Document<'_>, ItemRef<'_>) -> Option<Font>, item: &[f32]) -> Option<Font> {
-        let file = file(item);
+        let file = file(&[item]);
         let doc = Document::new(&file);
         font_loaded(&doc, doc.item(ItemId(1)).expect("the item exists"))
     }
@@ -1419,19 +1411,12 @@ mod tests {
         assert_eq!(loaded(font_loaded, &p16), times_italic);
     }
 
-    /// The shapes of `item`.
-    fn shapes(item: &[f32]) -> Vec<crate::Shape> {
-        let file = file(item);
-        let list = crate::render(&Document::new(&file));
-        list.shapes.into_iter().filter(|s| s.source == Some(ItemId(1))).collect()
-    }
-
     /// A tie over a scale step's curvature, 1200 units long.
     const TIE: [f32; 7] = [5.0, 1.0, 100.0, 9.0, 9.0, 108.0, 1.0];
 
     /// The curve of the slur `item` and the engine's outline of it.
     fn slur(item: &[f32]) -> (Option<Smooth>, Vec<Slot>) {
-        let file = file(item);
+        let file = file(&[item]);
         let doc = Document::new(&file);
         let item = doc.item(ItemId(1)).expect("the slur exists");
         let slur = Slur::new(&doc, item, &Params::new(&doc, item));
@@ -1451,7 +1436,7 @@ mod tests {
         let direction = |a: Pos, b: Pos| (b.y - a.y).atan2(b.x - a.x).to_degrees();
         let turns = points.windows(3).map(|w| (direction(w[1], w[2]) - direction(w[0], w[1])).abs());
         assert!(turns.fold(0.0, f64::max) <= MAX_TURN_DEGREES + 1e-9);
-        let tie = shapes(&TIE);
+        let tie = shapes(&file(&[&TIE]), 1);
         assert_eq!(tie.len(), 1);
         let path = &tie[0].paths[0];
         assert!(path.len() > 2 * outline.len());
@@ -1484,7 +1469,7 @@ mod tests {
         let dashed = [5.0, 1.0, 100.0, 9.0, 9.0, 130.0, 3.0, 0.0, 0.0, 0.0, 5.0];
         let (_, outline) = slur(&dashed);
         let starts: Vec<i32> = outline.iter().filter(|s| s.pen == Pen::Fill).map(|s| s.at.x).collect();
-        let dashes = shapes(&dashed);
+        let dashes = shapes(&file(&[&dashed]), 1);
         let drawn: Vec<i32> = dashes.iter().map(|s| s.paths[0][0].x - dashes[0].paths[0][0].x).collect();
         assert_eq!(drawn, starts.iter().map(|x| x - starts[0]).collect::<Vec<_>>());
     }
@@ -1492,7 +1477,7 @@ mod tests {
     #[test]
     fn triangles_are_drawn_once_whatever_their_p13() {
         let triangle = [5.0, 1.0, 100.0, 9.0, 9.0, 130.0, 3.0, 0.0, 99.0, 0.0, 0.0, 0.0, 2.0];
-        assert_eq!(shapes(&triangle).len(), 1);
+        assert_eq!(shapes(&file(&[&triangle]), 1).len(), 1);
     }
 
     #[test]
@@ -1506,5 +1491,14 @@ mod tests {
         assert_eq!(end_table_index(98), 10);
         assert_eq!(end_table_index(99), 11);
         assert_eq!(end_table_index(-10), 0);
+    }
+
+    #[test]
+    fn a_curve_has_a_bounded_number_of_points() {
+        let mut long = [5.0, 1.0, 0.0, 9.0, 9.0, 0.0, 1.0];
+        for right in [1e6, 1e30, f32::INFINITY, f32::NAN] {
+            long[5] = right;
+            assert!(slur(&long).1.len() <= 2 * MAX_POINTS as usize, "P6 = {right}");
+        }
     }
 }

@@ -12,7 +12,7 @@ use crate::canvas::{Canvas, Pen};
 use crate::colour;
 use crate::display::print_pen;
 use crate::document::{Document, ItemRef};
-use crate::units::{constant, real, trunc, Pos};
+use crate::units::{constant, real, Pos};
 
 /// Ledger lines extend this many units beyond the head on each side.
 const OVERHANG: f32 = 5.0;
@@ -45,13 +45,13 @@ impl Run {
 
 /// Whether draw_note calls the ledger routine at all.
 pub fn wanted(note: &Note, item: ItemRef<'_>) -> bool {
-    let p30 = trunc(f64::from(item.p(30)));
-    let suppressed = trunc(f64::from(item.p(7))) <= -2;
+    let p30 = item.ip(30);
+    let suppressed = item.ip(7) <= -2;
     p30 != 0 || (!suppressed && (note.level <= BELOW_STAFF || note.level >= ABOVE_STAFF || note.ledger_start != 0))
 }
 
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
-    let Some(run) = run(note, trunc(f64::from(item.p(30)))) else { return };
+    let Some(run) = run(note, item.ip(30)) else { return };
     let overhang = real(note.unit * constant(OVERHANG));
     let left = real(note.origin.x - overhang);
     let right = real(note.head_width + note.origin.x + overhang);
@@ -76,9 +76,9 @@ pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Can
 /// from the staff numbered one less; this takes the note's own staff.
 fn print_width(doc: &Document<'_>, item: ItemRef<'_>, note: &Note) -> i32 {
     let staff = doc.staff_of(item);
-    let p11 = staff.source.and_then(|id| doc.item(id)).map_or(0, |staff| trunc(f64::from(staff.p(11))));
+    let p11 = staff.source.and_then(|id| doc.item(id)).map_or(0, |staff| staff.ip(11));
     let staff_lines = if p11 == 0 && staff.size < constant(SMALL_STAFF) { -1 } else { p11 };
-    match trunc(f64::from(item.p(16))) {
+    match item.ip(16) {
         0 | STAFF_PEN if staff_lines == STAFF_PEN => 0,
         0 if note.unit != note.step => staff_lines + 1,
         0 => staff_lines + 2,
@@ -134,7 +134,7 @@ fn flush_in_staff_colour(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Can
     let staff = doc.staff_of(item).source.and_then(|id| doc.item(id));
     let (staff_p26, staff_opacity) = staff.map_or((0.0, 1.0), |staff| (staff.p(26), staff.opacity()));
     let like_staff = item.p(26) == staff_p26 && canvas.opacity == staff_opacity;
-    if like_staff || trunc(f64::from(item.p(27))) != 0 {
+    if like_staff || item.ip(27) != 0 {
         canvas.flush();
         return;
     }

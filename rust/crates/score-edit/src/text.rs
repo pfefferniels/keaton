@@ -247,18 +247,13 @@ pub fn new_item(staff: f32, text: &[u8]) -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use score_format::{CountWidth, Word};
 
     fn file_with(items: Vec<Item>) -> MusFile {
-        let trailer_words: [f32; 6] = [0.0, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = 6u16.to_le_bytes().to_vec();
-        bytes.extend(trailer_words.iter().flat_map(|w| w.to_le_bytes()));
-        let trailer = MusFile::parse(&bytes).unwrap().trailer;
-        MusFile { width: CountWidth::Short, items, trailer }
+        MusFile { items, ..MusFile::empty() }
     }
 
     fn staff() -> Item {
-        Item::new([8.0, 1.0, 0.0].map(Word::from_f32).to_vec())
+        Item::from_values(&[8.0, 1.0, 0.0])
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::document::{Document, ItemRef};
 use crate::geometry::{print_width, rotate_points};
 use crate::page::P3_UNIT;
 use crate::staff::{Staff, UNITS_PER_SCALE_STEP};
-use crate::units::{constant, real, trunc, Pos};
+use crate::units::{constant, integer, real, trunc, Pos};
 
 const PARAMS: usize = 50;
 
@@ -55,8 +55,8 @@ impl Params {
     }
 
     /// IP(n) = INT(P(n)), as draw_item prepares it.
-    fn ip(&self, n: usize) -> i32 {
-        trunc(f64::from(self.p(n)))
+    pub fn ip(&self, n: usize) -> i32 {
+        integer(self.p(n))
     }
 }
 
@@ -370,7 +370,7 @@ fn dash_row(canvas: &mut Canvas<'_>, from: Pos, until: f64, dash: f64, space: f6
 fn shear(points: &mut [BufferPoint], slope: f64) {
     let Some((first, rest)) = points.split_first_mut() else { return };
     let x0 = first.at.x;
-    rest.iter_mut().for_each(|p| p.at.y = trunc(f64::from(p.at.y) + f64::from(p.at.x - x0) * slope));
+    rest.iter_mut().for_each(|p| p.at.y = trunc(f64::from(p.at.y) + (f64::from(p.at.x) - f64::from(x0)) * slope));
 }
 
 fn dashes(line: &Line<'_>, right_y: f64, canvas: &mut Canvas<'_>) {
@@ -805,10 +805,9 @@ fn dashed_hairpin(line: &Line<'_>, canvas: &mut Canvas<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use score_format::{Item, MusFile, Word};
-
     use super::*;
-    use crate::display::{print_pen, ItemId, Shape, ShapeKind};
+    use crate::display::{print_pen, Shape, ShapeKind};
+    use crate::testing;
 
     #[test]
     fn repeated_counts_the_first_and_tests_after() {
@@ -818,14 +817,7 @@ mod tests {
 
     /// The shapes of a code-4 `item` after a size-1 staff 1.
     fn shapes(item: &[f32]) -> Vec<Shape> {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(item)];
-        let list = crate::render(&Document::new(&file));
-        list.shapes.into_iter().filter(|s| s.source == Some(ItemId(1))).collect()
+        testing::shapes(&testing::file(&[item]), 1)
     }
 
     #[test]

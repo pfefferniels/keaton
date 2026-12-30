@@ -40,18 +40,6 @@ const END_OF_FILE: u8 = 0x82;
 /// Engine units per library unit at size factor 1.
 pub const ENGINE_UNITS_PER_DRW_UNIT: f32 = 25.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PathKind {
-    Stroke,
-    Fill,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SymbolPath {
-    pub kind: PathKind,
-    pub points: Vec<(f32, f32)>,
-}
-
 /// One point of a symbol as stored: coordinates in library units and the pen code.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrwRecord {
@@ -60,26 +48,31 @@ pub struct DrwRecord {
     pub pen: i16,
 }
 
+/// One symbol of a library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Symbol {
+    /// The name without its padding; empty for a slot that has none.
     pub name: String,
-    /// Paths split at pens 1 and 2 only, a simplified view of `records`.
-    pub paths: Vec<SymbolPath>,
-    /// Every point in file order, the form the engine draws from.
+    /// Every point in file order; none in an empty slot.
     pub records: Vec<DrwRecord>,
 }
 
+/// A library file: ten slots in file order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrwLibrary {
     pub symbols: Vec<Symbol>,
 }
 
+/// Why bytes are not a symbol library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrwError {
+    /// The file ends within the header.
     TooShort,
     /// A compact library whose record framing is broken.
     BadRecords,
+    /// A named symbol's points lie outside the point table.
     BadOffsets,
+    /// The file's length disagrees with its number of points.
     SizeMismatch { points: usize, file_len: usize },
 }
 
@@ -98,38 +91,33 @@ impl std::fmt::Display for DrwError {
 
 impl std::error::Error for DrwError {}
 
+/// The `i`th i16 of `bytes`.
 fn i16_at(bytes: &[u8], i: usize) -> i16 {
     i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]])
 }
 
+/// The `i`th f32 of `bytes`.
 fn f32_at(bytes: &[u8], i: usize) -> f32 {
     f32::from_le_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]])
 }
 
-fn pen_kind(pen: i16) -> Option<PathKind> {
-    match pen {
-        1 => Some(PathKind::Stroke),
-        2 => Some(PathKind::Fill),
-        _ => None,
-    }
-}
-
-/// Group consecutive points into paths; a point with pen 1 or 2 opens a new one.
-fn paths(points: impl Iterator<Item = ((f32, f32), i16)>) -> Vec<SymbolPath> {
-    points.fold(Vec::new(), |mut acc: Vec<SymbolPath>, (point, pen)| {
-        match (pen_kind(pen), acc.last_mut()) {
-            (None, Some(open)) => open.points.push(point),
-            (kind, _) => acc.push(SymbolPath { kind: kind.unwrap_or(PathKind::Fill), points: vec![point] }),
-        }
-        acc
-    })
+/// A blank- or NUL-padded name.
+fn padded_name(field: &[u8]) -> String {
+    String::from_utf8_lossy(field).trim_end_matches([' ', '\0']).to_string()
 }
 
 impl DrwLibrary {
+    /// Reads either variant of a library file.
     pub fn parse(bytes: &[u8]) -> Result<Self, DrwError> {
         if bytes.starts_with(COMPACT_MAGIC) {
-            return Self::parse_compact(bytes);
+            Self::parse_compact(bytes)
+        } else {
+            Self::parse_float(bytes)
         }
+    }
+
+    /// The float variant.
+    fn parse_float(bytes: &[u8]) -> Result<Self, DrwError> {
         if bytes.len() < HEADER_LEN {
             return Err(DrwError::TooShort);
         }
@@ -142,27 +130,22 @@ impl DrwLibrary {
         let xs = &data[..4 * n];
         let ys = &data[4 * n..8 * n];
         let pens = &data[8 * n..];
-        let point = |i: usize| ((f32_at(xs, i), f32_at(ys, i)), i16_at(pens, i));
-        let name = |k: usize| {
-            let raw = &bytes[OFFSETS_LEN + k * NAME_LEN..OFFSETS_LEN + (k + 1) * NAME_LEN];
-            String::from_utf8_lossy(raw).trim_end_matches([' ', '\0']).to_string()
-        };
-        let symbol = |k: usize| -> Result<Symbol, DrwError> {
-            let name = name(k);
+        let record = |i: usize| DrwRecord { x: f32_at(xs, i), y: f32_at(ys, i), pen: i16_at(pens, i) };
+        let symbol = |k: usize| {
+            let name = padded_name(&bytes[OFFSETS_LEN + k * NAME_LEN..][..NAME_LEN]);
             let (start, end) = (offsets[k], offsets[k + 1]);
-            if start > end || end > n {
-                if name.is_empty() {
-                    return Ok(Symbol { name, paths: Vec::new(), records: Vec::new() });
-                }
-                return Err(DrwError::BadOffsets);
+            match start <= end && end <= n {
+                true => Ok(Symbol { name, records: (start..end).map(record).collect() }),
+                false if name.is_empty() => Ok(Symbol { name, records: Vec::new() }),
+                false => Err(DrwError::BadOffsets),
             }
-            let records = (start..end).map(point).map(|((x, y), pen)| DrwRecord { x, y, pen }).collect();
-            Ok(Symbol { name, paths: paths((start..end).map(point)), records })
         };
         let symbols = (0..SYMBOLS).map(symbol).collect::<Result<_, _>>()?;
         Ok(Self { symbols })
     }
 
+    /// The compact variant. A slot whose offsets fall outside the point table
+    /// is empty.
     fn parse_compact(bytes: &[u8]) -> Result<Self, DrwError> {
         let records = fortran_records(&bytes[1..])?;
         let header = records.first().filter(|h| h.len() >= COMPACT_HEADER_LEN).ok_or(DrwError::TooShort)?;
@@ -180,17 +163,14 @@ impl DrwLibrary {
         }
         let record = |i: usize| DrwRecord { x: f32::from(words[3 * i]), y: f32::from(words[3 * i + 1]), pen: words[3 * i + 2] };
         let symbol = |k: usize| {
-            let raw_name = &header[OFFSETS_LEN + k * COMPACT_NAME_LEN..OFFSETS_LEN + (k + 1) * COMPACT_NAME_LEN];
-            let name = String::from_utf8_lossy(raw_name).trim_end_matches([' ', '\0']).to_string();
+            let name = padded_name(&header[OFFSETS_LEN + k * COMPACT_NAME_LEN..][..COMPACT_NAME_LEN]);
             let (start, end) = (first_points[k], first_points[k + 1]);
             let range = if start >= 1 && start <= end && end as usize <= count + 1 {
                 (start as usize - 1)..(end as usize - 1)
             } else {
                 0..0
             };
-            let records: Vec<DrwRecord> = range.map(record).collect();
-            let paths = paths(records.iter().map(|r| ((r.x, r.y), r.pen)));
-            Symbol { name, paths, records }
+            Symbol { name, records: range.map(record).collect() }
         };
         Ok(Self { symbols: (0..SYMBOLS).map(symbol).collect() })
     }

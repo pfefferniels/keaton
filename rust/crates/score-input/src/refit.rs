@@ -11,7 +11,7 @@
 //! Like the engine, `refit` expects the items sorted (the commands sort them first) and
 //! changes no item's place in the list.
 
-use score_format::{Item, Word};
+use score_format::Item;
 
 use crate::connect::{ConnectEntry, Connection};
 use crate::events::{Event, Head};
@@ -145,20 +145,11 @@ pub fn refit_staves(items: &[Item], (first, last): (i32, i32), area: (f32, f32),
 }
 
 fn rows_of(items: &[Item]) -> Vec<Vec<f32>> {
-    items.iter().map(|item| item.params().iter().map(|w| w.as_f32()).collect()).collect()
+    items.iter().map(|item| item.values()).collect()
 }
 
 fn items_of(items: &[Item], rows: &[Vec<f32>]) -> Vec<Item> {
-    items.iter().zip(rows).map(|(item, row)| rebuilt(item, row)).collect()
-}
-
-fn rebuilt(item: &Item, row: &[f32]) -> Item {
-    let params: Vec<Word> = row.iter().copied().map(Word::from_f32).collect();
-    if params == item.params() {
-        item.clone()
-    } else {
-        Item::new(params)
-    }
+    items.iter().zip(rows).map(|(item, row)| item.with_values(row)).collect()
 }
 
 fn set(row: &mut Vec<f32>, k: usize, value: f32) {

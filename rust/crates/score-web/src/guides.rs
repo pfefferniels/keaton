@@ -103,7 +103,7 @@ mod tests {
         assert!((words[4] - item.param(4).rem_euclid(100.0)).abs() < 1e-3, "{words:?}");
         assert!(words[5] > words[2]);
         let doc = Document::new(&file);
-        let staff = doc.staves.get(item.param(2) as i32);
+        let staff = doc.staves.get(item.staff());
         let y = staff.y(f64::from(words[4])) + f64::from(page_offset(staff.number).y);
         assert!((f64::from(words[3]) - y).abs() < 0.5);
     }

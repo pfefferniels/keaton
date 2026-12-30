@@ -1015,15 +1015,13 @@ impl Score {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use score_format::{Item, Word};
+    use score_format::Item;
 
     /// One scale step on a size-1 staff.
     const STEP: f64 = 175.0;
 
     fn file_with(items: &[&[f32]]) -> MusFile {
-        let mut file = MusFile::empty();
-        file.items = items.iter().map(|p| Item::new(p.iter().map(|&v| Word::from_f32(v)).collect())).collect();
-        file
+        MusFile { items: items.iter().map(|p| Item::from_values(p)).collect(), ..MusFile::empty() }
     }
 
     fn handle<'a>(found: &'a Handles, label: &str) -> &'a Handle {

@@ -36,7 +36,7 @@ impl Draft {
     }
 
     pub fn of(item: &Item) -> Self {
-        Self { params: item.params().iter().map(|w| w.as_f32()).collect(), text: item.text().to_vec() }
+        Self { params: item.values(), text: item.text().to_vec() }
     }
 
     /// P1.
@@ -129,7 +129,7 @@ impl Draft {
         let mut params: Vec<Word> = self.params.iter().map(|&p| Word::from_f32(zero_signless(p))).collect();
         params.resize(kept, Word::from_f32(0.0));
         if self.code() == TEXT_CODE {
-            Item::with_text(params, padded(&self.text))
+            Item::with_text(params, self.text.clone())
         } else {
             Item::new(params)
         }
@@ -152,13 +152,6 @@ fn zero_signless(value: f32) -> f32 {
     } else {
         value
     }
-}
-
-/// Text items store their characters blank-padded to whole words.
-fn padded(text: &[u8]) -> Vec<u8> {
-    let mut bytes = text.to_vec();
-    bytes.resize(text.len().div_ceil(4) * 4, b' ');
-    bytes
 }
 
 #[cfg(test)]
@@ -211,7 +204,7 @@ mod tests {
 
     #[test]
     fn a_texts_colour_goes_before_its_characters() {
-        let mut params = vec![0.0; 13];
+        let mut params = [0.0; 13];
         (params[0], params[11]) = (16.0, 5.0);
         let plain = Item::with_text(params.iter().map(|&p| Word::from_f32(p)).collect(), b"Hello   ".to_vec());
         let mut draft = Draft::of(&plain);
@@ -250,7 +243,7 @@ mod tests {
 
     #[test]
     fn describes_ignores_trailing_zeros() {
-        let item = Item::new([8.0, 1.0].map(Word::from_f32).to_vec());
+        let item = Item::from_values(&[8.0, 1.0]);
         assert!(Draft::new(&[8.0, 1.0, 0.0, 0.0]).describes(&item));
         assert!(!Draft::new(&[8.0, 2.0]).describes(&item));
     }

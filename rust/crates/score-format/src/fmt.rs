@@ -23,6 +23,7 @@ const TABLE_LEN: usize = 2 * GLYPHS;
 /// Size of every font metric file.
 pub const FILE_LEN: usize = 2 * NAME_LEN + 2 * TABLE_LEN;
 
+/// One font's names and character widths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontMetrics {
     /// e.g. `Times-Roman`.
@@ -35,8 +36,10 @@ pub struct FontMetrics {
     pub screen_widths: [i16; GLYPHS],
 }
 
+/// Why bytes are not a font metric file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FmtError {
+    /// The length, which is not [`FILE_LEN`].
     WrongLength(usize),
 }
 
@@ -56,11 +59,13 @@ fn name(field: &[u8]) -> String {
     String::from_utf8_lossy(text).trim_end().to_string()
 }
 
+/// The widths at the start of `bytes`.
 fn table(bytes: &[u8]) -> [i16; GLYPHS] {
     std::array::from_fn(|i| i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]))
 }
 
 impl FontMetrics {
+    /// Reads a font metric file.
     pub fn parse(bytes: &[u8]) -> Result<Self, FmtError> {
         if bytes.len() != FILE_LEN {
             return Err(FmtError::WrongLength(bytes.len()));
@@ -75,7 +80,8 @@ impl FontMetrics {
         })
     }
 
-    /// The PostScript width of glyph `index` in 1/1000 em.
+    /// The PostScript width of glyph `index` in 1/1000 em; `None` from
+    /// [`GLYPHS`] on.
     pub fn width(&self, index: usize) -> Option<i16> {
         self.widths.get(index).copied()
     }

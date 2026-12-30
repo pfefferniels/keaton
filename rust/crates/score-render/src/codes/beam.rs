@@ -8,7 +8,7 @@
 //! P14/P15, P14/P15 note offsets when P13 = 0, P17 thickness, P18 size, P20
 //! note width, P21 spacing. A beam reads no other item.
 
-use score_format::{Item, Word};
+use score_format::Item;
 
 use crate::canvas::Canvas;
 use crate::codes;
@@ -17,7 +17,7 @@ use crate::display::{print_pen, PEN};
 use crate::document::{Document, ItemRef};
 use crate::page::P3_UNIT;
 use crate::text::Font;
-use crate::units::{constant, real, trunc, Pos};
+use crate::units::{constant, integer, real, Pos};
 
 /// Note-head width in step units: the stem of an up-stem note stands this
 /// far right of its P3 (an engine global, 17 after start-up).
@@ -92,7 +92,7 @@ impl NoteTremolo {
         params[9] = self.beams as f32;
         params[11] = 3.0;
         params[16] = 0.7;
-        Item::new(params.iter().map(|&p| Word::from_f32(p)).collect())
+        Item::from_values(&params)
     }
 }
 
@@ -176,7 +176,7 @@ impl End {
     /// A partial end parameter and its truncation: 0 = free, -1 = the main
     /// beam's end, otherwise the position itself.
     fn from_param(value: f32, main_end: f64) -> Self {
-        match trunc(f64::from(value)) {
+        match integer(value) {
             0 => End::Free,
             -1 => End::At(main_end),
             _ => End::At(f64::from(value)),
@@ -247,7 +247,7 @@ impl Beam {
             p20 => f64::from(p20),
         };
         let (step, p4) = match item.p(18) {
-            0.0 => (origin.step, trunc(f64::from(item.p(4)))),
+            0.0 => (origin.step, item.ip(4)),
             p18 => (real(f64::from(p18) * origin.step), 0),
         };
         let cue = p4.abs() >= 100;
@@ -257,7 +257,7 @@ impl Beam {
             p17 => f64::from(p17),
         };
 
-        let offsets_from_p14 = trunc(f64::from(item.p(13))) == 0;
+        let offsets_from_p14 = item.ip(13) == 0;
         let note_offset = |end: f64, p: f32| match p {
             p if offsets_from_p14 && p != 0.0 => real(note_offset(p, unit, width) + end),
             _ => end,
@@ -265,7 +265,7 @@ impl Beam {
         let left = note_offset(f64::from(item.p(3)), item.p(14));
         let right = note_offset(f64::from(item.p(6)), item.p(15));
 
-        let p7 = trunc(f64::from(item.p(7))).abs();
+        let p7 = item.ip(7).abs();
         let up = p7 / 10 == STEMS_UP;
         let stem = real(unit * constant(49.0));
         let spacing = match item.p(21) {
@@ -283,7 +283,7 @@ impl Beam {
             (0.0, note_width, -stem, -spacing, thickness)
         };
 
-        let flags = trunc(f64::from(item.p(9)));
+        let flags = item.ip(9);
         let mut xl = real(P3_UNIT * left);
         let mut xr = real(P3_UNIT * right);
         if up {
@@ -301,7 +301,7 @@ impl Beam {
         let yl = if origin.stem_on_left { real(level + stem) } else { level };
         let yr = real(staff.y(f64::from(item.p(5))) + stem);
         let edge = Edge { left: Pos::new(xl, yl), right: Pos::new(xr, yr) };
-        let main = Line::through(match trunc(f64::from(item.p(7))) {
+        let main = Line::through(match item.ip(7) {
             p7 if p7 <= 0 => tremolo_edge(edge, item, unit, cue),
             _ => edge,
         });
@@ -340,7 +340,7 @@ impl Beam {
 
     /// The tuplet number P8 > 0, with its font from P8 = F0NN; smaller on cue beams.
     fn tuplet_number(&self, item: ItemRef<'_>) -> Option<BracketNumber> {
-        let p8 = trunc(f64::from(item.p(8)));
+        let p8 = item.ip(8);
         if p8 <= 0 {
             return None;
         }
@@ -364,9 +364,9 @@ impl Beam {
     }
 
     fn plan(&self, item: ItemRef<'_>) -> Plan {
-        let p7 = trunc(f64::from(item.p(7)));
-        let p10 = trunc(f64::from(item.p(10)));
-        let second = match trunc(f64::from(item.p(13))) {
+        let p7 = item.ip(7);
+        let p10 = item.ip(10);
+        let second = match item.ip(13) {
             0 => None,
             code => Some(Partial {
                 code,
@@ -398,9 +398,9 @@ impl Beam {
     /// P11, or across the stem at P3 when P11 = 0.
     fn tremolo(&self, item: ItemRef<'_>, code: i32) -> Partial {
         let half = real(self.unit * tremolo_half_width(item) / constant(25.0));
-        let across_stem = trunc(f64::from(item.p(11))) == 0;
+        let across_stem = item.ip(11) == 0;
         let centre = if across_stem { self.left } else { f64::from(item.p(11)) };
-        let left = match trunc(f64::from(item.p(11))) {
+        let left = match item.ip(11) {
             -1 => self.left,
             _ => real(centre - half),
         };
@@ -532,7 +532,7 @@ fn tremolo_half_width(item: ItemRef<'_>) -> f64 {
 fn tremolo_edge(edge: Edge, item: ItemRef<'_>, unit: f64, cue: bool) -> Edge {
     let scale = if cue { constant(0.6) } else { 1.0 };
     let length = real(scale * constant(1000.0) + edge.left.x);
-    if trunc(f64::from(item.p(11))) == 0 {
+    if item.ip(11) == 0 {
         let rise = real(unit * constant(2.9166) * tremolo_half_width(item));
         let y = edge.left.y;
         Edge { left: Pos::new(edge.left.x, real(y - rise)), right: Pos::new(length, real(rise + y)) }
@@ -546,7 +546,7 @@ fn tremolo_edge(edge: Edge, item: ItemRef<'_>, unit: f64, cue: bool) -> Edge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codes::note::tests::{file, shapes};
+    use crate::testing::{file, shapes};
 
     #[test]
     fn beams_take_the_print_pen_of_bmth() {

@@ -156,7 +156,7 @@ impl Score {
     pub fn item(&self, index: u32) -> Option<ItemInfo> {
         self.0.item(ItemId(index)).map(|item| ItemInfo {
             code: item.code(),
-            params: item.params().iter().map(|w| w.as_f32()).collect(),
+            params: item.values(),
             text: (item.code() == TEXT_CODE).then(|| decode_text(item.text())),
         })
     }

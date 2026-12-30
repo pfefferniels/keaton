@@ -294,6 +294,12 @@ fn clamp_item(n: f32, len: usize) -> Option<usize> {
     (len > 0).then(|| (n.max(1.0) as usize).min(len) - 1)
 }
 
+/// Where the first of `removed` was, counted among the items that are left.
+/// Each index is the item's own when it was removed, after those before it.
+fn gap_of_first(removed: &[Deleted]) -> usize {
+    removed.iter().map(|deleted| deleted.index).reduce(|gap, index| gap - usize::from(index < gap)).unwrap_or(0)
+}
+
 impl Run<'_, '_> {
     /// Executes one command line.
     pub fn line(&mut self, line: &str) -> Result<(), EditError> {
@@ -698,7 +704,7 @@ impl Run<'_, '_> {
             .into_iter()
             .filter_map(|id| self.tx.remove(id).map(|(index, item)| Deleted { index, id, item }))
             .collect();
-        let target = next.zip(removed.first()).and_then(|(next, first)| self.neighbour(first.index, next, first.item.code(), true));
+        let target = next.zip(removed.first()).and_then(|(next, first)| self.neighbour(gap_of_first(&removed), next, first.item.code(), true));
         self.session.remember_deleted(removed);
         self.session.select(self.tx.doc(), target.as_slice());
         Ok(())

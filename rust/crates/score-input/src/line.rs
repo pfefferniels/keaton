@@ -1,7 +1,7 @@
 //! One line of input as the engine holds it between passes: notes, rests and the other
 //! elements with their positions, plus the items passes 3-5 attach to them.
 
-use score_format::{Item, Word};
+use score_format::Item;
 
 use crate::chords::{accidental_offsets, dot_offsets, ChordHead};
 use crate::events::{Event, Head};
@@ -31,7 +31,7 @@ const GRACE_CHORD_MEMBER: f32 = 64.0;
 /// Builds an item; trailing zero parameters are dropped as the engine does.
 pub(crate) fn item(params: &[f32]) -> Item {
     let used = params.iter().rposition(|p| *p != 0.0).map_or(0, |i| i + 1);
-    Item::new(params[..used].iter().copied().map(Word::from_f32).collect())
+    Item::from_values(&params[..used])
 }
 
 /// A note or chord.

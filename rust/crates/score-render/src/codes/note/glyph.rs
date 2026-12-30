@@ -75,7 +75,7 @@ fn round_dot(canvas: &mut Canvas<'_>, at: Pos, size: (f64, f64), step: f64) {
 mod tests {
     use super::*;
     use crate::canvas::Stream;
-    use crate::codes::note::tests::{centre, file, points, shapes};
+    use crate::testing::{centre, file, points, shapes};
     use crate::display::{Colour, ItemId, Shape};
     use crate::symbols::SymbolLibrary;
 

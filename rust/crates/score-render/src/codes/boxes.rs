@@ -59,7 +59,7 @@ impl BoxCall {
     /// The parameters of a code-12 item.
     pub fn of(item: ItemRef<'_>) -> Self {
         let p = |n: usize| f64::from(item.p(n));
-        let ip = |n: usize| trunc(p(n));
+        let ip = |n: usize| item.ip(n);
         Self {
             kind: ip(5),
             width: p(6),
@@ -80,7 +80,7 @@ impl BoxCall {
 
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let call = BoxCall::of(item);
-    let marked = trunc(f64::from(item.p(26))) == MARKED;
+    let marked = item.ip(26) == MARKED;
     let call = if marked {
         canvas.colour = colour::of(MARKED_COLOUR, doc.options.medium);
         BoxCall { p8: f64::from(MARKED_THICKNESS), ip8: MARKED_THICKNESS, ..call }
@@ -111,7 +111,7 @@ const REGISTER_DOT: f32 = 1.4;
 fn draw_register(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, at: Pos, call: &BoxCall) {
     let staff = doc.staff_of(item);
     let step = staff.step;
-    let rows = match trunc(f64::from(item.p(7))) {
+    let rows = match item.ip(7) {
         0 => REGISTER_ROWS,
         r => r,
     };
@@ -147,7 +147,7 @@ fn draw_register(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>,
         fill: true,
         ..*call
     };
-    let digits = (trunc(f64::from(item.p(8))), trunc(f64::from(item.p(9))));
+    let digits = (item.ip(8), item.ip(9));
     register_dots(canvas, &staff, at.x, rows, size, factor, digits, p4, &dot);
 }
 
@@ -437,7 +437,6 @@ pub fn draw_box(canvas: &mut Canvas<'_>, at: Pos, step: f64, call: &BoxCall) {
     draw_box_as(canvas, at, step, call, Thickness::Pen);
 }
 
-
 /// How draw_box draws P8's thickness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Thickness {
@@ -560,6 +559,9 @@ impl Outline {
     }
 }
 
+/// Thickness rings drawn at most around a box or circle, wider than any page.
+const MAX_RINGS: i32 = 10_000;
+
 /// Boxes: the outline, then one more outline 25 units further out per
 /// thickness ring. Solid outlines continue one path (print clears the
 /// pen after the first point); a dashed box draws at most two outlines.
@@ -574,7 +576,7 @@ fn draw_rectangles(
     pen: Pen,
     thickness: Thickness,
 ) {
-    let rings = if call.ip8 == 0 { 0 } else { trunc(step * call.p8 / BOX_RING) };
+    let rings = if call.ip8 == 0 { 0 } else { trunc(step * call.p8 / BOX_RING).clamp(0, MAX_RINGS) };
     let rings = if call.kind == DASHED_BOX { rings.min(1) } else { rings };
     let rings = if thickness == Thickness::Pen { 0 } else { rings };
     let half_step = real(step * f64::from(HALF_SIDE));
@@ -587,7 +589,7 @@ fn draw_rectangles(
         top: real(half_y + at.y),
         slant,
     };
-    let outlines = std::iter::successors(Some(first), |o| Some(o.grown(BOX_RING))).take(rings.max(0) as usize + 1);
+    let outlines = std::iter::successors(Some(first), |o| Some(o.grown(BOX_RING))).take(rings as usize + 1);
     if thickness == Thickness::Band && call.kind == BOX && rings > 0 {
         let outer = outlines.last().unwrap_or(first);
         let paths = if call.fill { vec![outer.corners()] } else { vec![first.corners(), outer.corners()] };
@@ -606,6 +608,9 @@ fn draw_rectangles(
     });
 }
 
+/// Dashes drawn at most along one side of a box.
+const MAX_DASHES: i32 = 10_000;
+
 /// A dashed box outline: an odd number of dashes per side, each
 /// side's dashes as long as the integer side length allows, continuing
 /// round the corners. The vertical sides ignore the slant.
@@ -614,12 +619,12 @@ fn draw_dashed(canvas: &mut Canvas<'_>, outline: &Outline, p10: f64) {
     let width = trunc(outline.right - outline.left);
     let height = trunc(outline.top - outline.bottom);
     let dashes = |length: i32| {
-        let n = trunc(f64::from(length as f32) / (dash * f64::from(DASH)) + 0.5);
+        let n = trunc(f64::from(length as f32) / (dash * f64::from(DASH)) + 0.5).clamp(-MAX_DASHES, MAX_DASHES);
         if n % 2 == 0 { n - 1 } else { n }
     };
     let (across, up) = (dashes(width), dashes(height));
-    let dx = f64::from(width / across);
-    let dy = f64::from(height / up);
+    let dx = f64::from(width.wrapping_div(across));
+    let dy = f64::from(height.wrapping_div(up));
     let mut point = |x: f64, y: f64, pen: Pen| canvas.point(Pos::new(x, y), pen);
 
     let mut x = outline.left;
@@ -674,7 +679,7 @@ fn draw_circles(
     pen: Pen,
     thickness: Thickness,
 ) {
-    let rings = if call.ip8 >= 1 { trunc(step * call.p8 / BOX_RING) } else { 0 };
+    let rings = if call.ip8 >= 1 { trunc(step * call.p8 / BOX_RING).clamp(0, MAX_RINGS) } else { 0 };
     let rings = if thickness == Thickness::Pen { 0 } else { rings };
     let growth = real(f64::from(CIRCLE_RING) / step);
     let from = if call.ip10 < 0 { call.ip10 + FULL_TURN } else { call.ip10 };
@@ -690,7 +695,7 @@ fn draw_circles(
         sides
     };
     let (mut width, mut height, mut pen) = (width, height, pen);
-    let last_ring = if call.kind < 0 { 0 } else { rings.max(0) };
+    let last_ring = if call.kind < 0 { 0 } else { rings };
     if thickness == Thickness::Band && sides >= 1 && last_ring > 0 {
         let inner = radius_of(width, height);
         (0..last_ring).for_each(|_| {
@@ -789,22 +794,14 @@ fn trace_arc(
 
 #[cfg(test)]
 mod tests {
-    use score_format::{Item, MusFile, Word};
-
     use super::*;
-    use crate::display::{print_pen, ItemId, Point, Shape, ShapeKind};
+    use crate::display::{print_pen, Point, Shape, ShapeKind};
     use crate::document::{Medium, Options};
+    use crate::testing::{file, shapes_with};
 
     /// The shapes of `item` after a size-1 staff 1, drawn for `options`.
     fn shapes(item: &[f32], options: Options) -> Vec<Shape> {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(item)];
-        let list = crate::render(&Document::with_options(&file, options));
-        list.shapes.into_iter().filter(|s| s.source == Some(ItemId(1))).collect()
+        shapes_with(&file(&[item]), 1, options)
     }
 
     /// The width of the points in `path`.
@@ -847,5 +844,20 @@ mod tests {
         assert_eq!(arc_sides(70, 50.0, 1), 10);
         assert_eq!(arc_sides(77, 50.0, 1), 7);
         assert_eq!(arc_sides(360, 20_000.0, 2), 2);
+    }
+
+    #[test]
+    fn dashes_and_rings_of_damaged_boxes_are_bounded() {
+        let points = |item: &[f32]| -> usize { shapes(item, Options::default()).iter().flat_map(|s| &s.paths).map(Vec::len).sum() };
+        for size in [1e6, 1e30, f32::INFINITY, f32::NAN] {
+            let dashed = [12.0, 1.0, 100.0, 5.0, DASHED_BOX as f32, size, size, 1.0, 0.0, 1e-7];
+            assert!(points(&dashed) <= 10 * MAX_DASHES as usize, "size {size}");
+            for kind in [0.0, 1.0] {
+                let mut thick = [0.0; 26];
+                thick[..8].copy_from_slice(&[12.0, 1.0, 100.0, 5.0, kind, 2.0, 2.0, size]);
+                thick[25] = MARKED as f32;
+                assert!(points(&thick) < 1000, "a band of rings, thickness {size}");
+            }
+        }
     }
 }

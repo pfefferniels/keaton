@@ -16,13 +16,7 @@ use crate::canvas::{Canvas, Pen};
 use crate::display::print_pen;
 use crate::document::{Document, ItemRef};
 use crate::text::Font;
-use crate::units::{constant, real, trunc, Pos};
-
-
-/// trunc(Pn), the engine's IPn.
-fn ip(item: ItemRef<'_>, n: usize) -> i32 {
-    trunc(f64::from(item.p(n)))
-}
+use crate::units::{amod, constant, real, trunc, Pos};
 
 /// P4, P5, P9 and P12 keep further numbers in their hundreds.
 const HUNDREDS: i32 = 100;
@@ -124,13 +118,13 @@ pub(crate) struct Note {
 impl Note {
     /// None for tablature (P6 = -4 or below, outside -20 … -39).
     fn new(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Self> {
-        let head = match ip(item, 6) {
+        let head = match item.ip(6) {
             -3 => BREVE,
             h if h <= -3 && h / 20 != -1 => return None,
             h => h,
         };
         let staff = doc.staff_of(item);
-        let p4 = ip(item, 4);
+        let p4 = item.ip(4);
         let grace = (p4 / HUNDREDS).abs() == 1 && item.p(15) == 0.0;
         let width = match item.p(20) {
             0.0 => 1.0,
@@ -145,13 +139,13 @@ impl Note {
         let head_width = real(unit * constant(if wide { WIDE_HEAD_WIDTH } else { HEAD_WIDTH }) * width);
         let offset = match item.p(10) {
             0.0 => 0.0,
-            _ if ip(item, 10) == OFFSET_RIGHT_WITH_ACCIDENTAL => head_width,
+            _ if item.ip(10) == OFFSET_RIGHT_WITH_ACCIDENTAL => head_width,
             p10 if p10 == OFFSET_RIGHT => head_width,
             p10 if p10 == OFFSET_LEFT => -head_width,
             p10 => real(step * constant(OFFSET_UNIT) * f64::from(p10)),
         };
         let position = doc.position(item);
-        let p12 = ip(item, 12);
+        let p12 = item.ip(12);
         let (ledger_start, borrowed_staff) =
             if p12.abs() >= HUNDREDS { (p12 / HUNDREDS, (p12 % HUNDREDS).abs()) } else { (0, p12) };
         let y = match item.staff() - 2 * borrowed_staff + 3 {
@@ -160,7 +154,7 @@ impl Note {
             }
             _ => position.y,
         };
-        let p5 = ip(item, 5) % HUNDREDS;
+        let p5 = item.ip(5) % HUNDREDS;
         Some(Self {
             origin: Pos::new(if offset == 0.0 { position.x } else { real(offset + position.x) }, y),
             level: p4 % HUNDREDS,
@@ -174,10 +168,10 @@ impl Note {
             head,
             stem: Stem::from_digit(p5 / 10),
             accidental: p5 % 10,
-            tails: ip(item, 9) % 10,
+            tails: item.ip(9) % 10,
             ledger_start,
             borrowed_staff,
-            alpha: head::is_alpha(ip(item, 6)),
+            alpha: head::is_alpha(item.ip(6)),
         })
     }
 
@@ -226,10 +220,10 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
         Stem::None => 0.0,
         _ => stem(doc, item, &note, canvas),
     };
-    if ip(item, 9) >= 10 {
+    if item.ip(9) >= 10 {
         dots(doc, item, &note, canvas);
     }
-    if ip(item, 11) != 0 {
+    if item.ip(11) != 0 {
         mark::draw(doc, item, &note, stem_length, canvas);
     }
 }
@@ -247,7 +241,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 /// P8 without the 100 that asks for a grace-note slash.
 fn stem_extension(item: ItemRef<'_>) -> f64 {
     let p8 = f64::from(item.p(8));
-    match ip(item, 8) {
+    match item.ip(8) {
         p if p.abs() < HUNDREDS => p8,
         p if p < 0 => real(p8 + 100.0),
         _ => real(p8 - 100.0),
@@ -266,7 +260,7 @@ fn tail_room(note: &Note) -> f64 {
 /// amod(P4, 100): the level with the grace-note hundreds removed.
 fn level(item: ItemRef<'_>) -> f64 {
     let p4 = f64::from(item.p(4));
-    p4 - f64::from(trunc(p4 / 100.0) * 100)
+    amod(p4, 100.0)
 }
 
 /// Tails: symbol 20 at the stem end, mirrored for stems up
@@ -276,8 +270,7 @@ fn tails(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas
     let gap = real(-(note.unit * constant(STEPS)));
     let (x, gap, mirror) = if down { (note.origin.x, gap, 1.0) } else { (real(note.origin.x + note.drawn_head_width()), -gap, -1.0) };
     let p8 = f64::from(item.p(8));
-    let amod = p8 - f64::from(trunc(p8 / 100.0) * 100);
-    let first = real(amod * gap + note.origin.y + gap);
+    let first = real(amod(p8, 100.0) * gap + note.origin.y + gap);
     let first = if note.tails > 1 { real(first - gap / 2.0) } else { first };
     (0..note.tails).fold(first, |y, _| {
         glyph::clef(doc, item, canvas, TAIL_SYMBOL, Pos::new(x, y), (note.width, mirror), note.unit);
@@ -290,7 +283,7 @@ fn tails(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas
 /// It is outlined with the pen of a print-width marker of trunc(P28), on
 /// every medium (the engine sets the marker only when printing).
 fn accidental(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
-    let p5 = ip(item, 5);
+    let p5 = item.ip(5);
     let digit = note.accidental;
     let symbol = if digit > 5 || p5 / HUNDREDS == 1 { digit + SPECIAL_ACCIDENTALS } else { digit } + ACCIDENTAL_SYMBOLS;
     let shift = real(f64::from(item.p(5)) - f64::from(p5));
@@ -299,14 +292,14 @@ fn accidental(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut C
         s if s > constant(0.9) => real(real(constant(0.9) - s) * 60.0 * note.unit),
         s => real(s * 60.0 * note.unit),
     };
-    let follows_head = ip(item, 10) == OFFSET_RIGHT_WITH_ACCIDENTAL;
+    let follows_head = item.ip(10) == OFFSET_RIGHT_WITH_ACCIDENTAL;
     let shift = if item.p(10) == OFFSET_RIGHT && !follows_head { real(note.offset + shift) } else { shift };
     let size = match item.p(29) {
         0.0 => 1.0,
         p29 => f64::from(p29),
     };
     let at = Pos::new(real(note.origin.x - shift), note.origin.y);
-    let pixels = ip(item, 28);
+    let pixels = item.ip(28);
     if pixels != 0 {
         canvas.set_width(print_pen(pixels as f32));
     }
@@ -322,11 +315,11 @@ fn accidental(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut C
 /// signed length (0 for heads without a stem), which marks build on.
 fn stem(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) -> f64 {
     let extension = stem_extension(item);
-    if ip(item, 8).abs() >= HUNDREDS && note.tails != 0 {
+    if item.ip(8).abs() >= HUNDREDS && note.tails != 0 {
         slash(doc, item, note, extension, canvas);
     }
     let length = real((tail_room(note) + constant(STEPS) + extension) * note.unit * constant(STEPS));
-    let head_type = head::unparenthesised(ip(item, 6));
+    let head_type = head::unparenthesised(item.ip(6));
     if !has_stem(head_type) {
         return 0.0;
     }
@@ -359,7 +352,7 @@ fn stem_thickness(item: ItemRef<'_>, note: &Note) -> i32 {
     if note.alpha {
         return 0;
     }
-    trunc(f64::from(item.p(17)) / 100.0).abs()
+    (item.ip(17) / 100).abs()
 }
 
 /// The stem's x: the head's left edge for a stem down, its right edge for
@@ -386,7 +379,7 @@ fn stem_x(item: ItemRef<'_>, note: &Note) -> f64 {
 /// an editor's handle on it; `None` without a stem.
 pub fn stem_end(doc: &Document<'_>, item: ItemRef<'_>) -> Option<(Pos, f64)> {
     let note = Note::new(doc, item)?;
-    if note.stem == Stem::None || !has_stem(head::unparenthesised(ip(item, 6))) {
+    if note.stem == Stem::None || !has_stem(head::unparenthesised(item.ip(6))) {
         return None;
     }
     let per_step = real(note.unit * constant(STEPS));
@@ -419,7 +412,7 @@ fn stem_source(item: ItemRef<'_>, note: &Note, head_type: i32) -> f64 {
         (true, false) => constant(0.1),
         (false, _) => f64::from(item.p(17)),
     };
-    let p17 = if trunc(p17 / 100.0) != 0 { real(p17 - f64::from(trunc(p17 / 100.0) * 100)) } else { p17 };
+    let p17 = amod(p17, 100.0);
     if p17 != 0.0 {
         return real(p17 * constant(STEPS));
     }
@@ -457,6 +450,9 @@ fn slash(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, extension: f64, can
     canvas.point(point(columns[1], levels[1]), Pen::Continue);
 }
 
+/// Dots drawn at most beside one note; P9 has room for nine.
+const MAX_DOTS: i32 = 100;
+
 /// Rhythm dots (in draw_note): symbol 24, 18 units right of the head, half
 /// a scale step above a note on a line. P9's decimals move them right in
 /// units of 60 (.9x: left), +100 puts them below the line, +1000 one head
@@ -467,11 +463,11 @@ fn dots(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<
     let lift = if on_line { note.scale_step } else { 0.0 };
     let shift = real(p9 - f64::from(trunc(p9)));
     let shift = if shift > constant(0.9) { real(constant(0.9) - shift) } else { shift };
-    let code = ip(item, 9);
+    let code = item.ip(9);
     let (shift, code) = if code >= 1000 { (real(shift + constant(0.284)), code - 1000) } else { (shift, code) };
     let (lift, code) = if code >= HUNDREDS { (-lift, code - HUNDREDS) } else { (lift, code) };
     let stem = note.implied_stem();
-    let gap = if ip(item, 8) == 0 && note.tails != 0 && stem == Stem::Up { constant(16.2) } else { constant(18.0) };
+    let gap = if item.ip(8) == 0 && note.tails != 0 && stem == Stem::Up { constant(16.2) } else { constant(18.0) };
     let dx = real((shift * 60.0 + gap) * note.unit);
     let headless = note.head == HEADLESS || note.head == -1;
     let dx = if stem != Stem::Up && note.tails == 0 && headless { real(dx / 2.0) } else { dx };
@@ -489,7 +485,7 @@ fn dots(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<
             (real(x - (p31 - 1.0) * 238.0 * note.unit / 25.0), real(size * p31))
         }
     };
-    let count = (code / 10).max(1);
+    let count = (code / 10).clamp(1, MAX_DOTS);
     (0..count).fold(x, |x, _| {
         glyph::clef(doc, item, canvas, DOT_SYMBOL, Pos::new(x, y), (size, size), note.step);
         real(note.unit * 13.0 + x)
@@ -498,39 +494,11 @@ fn dots(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<
 
 /// Test files for notes, rests and beams.
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::display::{ItemId, Point, Shape, PEN};
-    use score_format::{Item, MusFile, Word};
-
-    /// A size-1 staff 1, then `items`.
-    pub(crate) fn file(items: &[&[f32]]) -> MusFile {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let staff: &[f32] = &[8.0, 1.0, 0.0, 0.0, 1.0];
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items = std::iter::once(staff).chain(items.iter().copied()).map(words).collect();
-        file
-    }
-
-    /// The shapes item `n` draws.
-    pub(crate) fn shapes(file: &MusFile, n: u32) -> Vec<Shape> {
-        let list = crate::render(&Document::new(file));
-        list.shapes.into_iter().filter(|s| s.source == Some(ItemId(n))).collect()
-    }
-
-    pub(crate) fn points(shape: &Shape) -> impl Iterator<Item = Point> + '_ {
-        shape.paths.iter().flatten().copied()
-    }
-
-    /// The middle of a shape's bounding box.
-    pub(crate) fn centre(shape: &Shape) -> (i32, i32) {
-        let (xs, ys): (Vec<i32>, Vec<i32>) = points(shape).map(|p| (p.x, p.y)).unzip();
-        let mid = |v: &[i32]| (v.iter().min().unwrap() + v.iter().max().unwrap()) / 2;
-        (mid(&xs), mid(&ys))
-    }
+    use crate::display::{ItemId, Shape, PEN};
+    use crate::testing::{centre, file, shapes};
+    use score_format::MusFile;
 
     /// A stemless note with a staccato dot on the stem side (P11 = -7).
     fn stemless_staccato(p14: f32) -> MusFile {
@@ -600,5 +568,14 @@ pub(crate) mod tests {
         assert_eq!(widths(&note(3.0)), [0.0, sharp, sharp, sharp, sharp]);
         assert_eq!(widths(&note(0.0)), [0.0; 5]);
         assert!(sharp > PEN);
+    }
+
+    #[test]
+    fn dots_are_counted_from_p9_up_to_a_limit() {
+        let shapes_with_p9 = |p9: f32| shapes(&file(&[&[1.0, 1.0, 50.0, 6.0, 10.0, 0.0, 1.0, 0.0, p9]]), 1).len();
+        let plain = shapes_with_p9(0.0);
+        let dot = shapes_with_p9(10.0) - plain;
+        assert_eq!(shapes_with_p9(20.0), plain + 2 * dot);
+        assert_eq!(shapes_with_p9(1e30), plain + MAX_DOTS as usize * dot);
     }
 }

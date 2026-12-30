@@ -16,8 +16,8 @@ use crate::codes::text::font_before;
 use crate::document::{Document, ItemRef};
 use crate::staff::Staff;
 use crate::symbols::{draw_library_symbol, ItemContext, SymbolCall};
-use crate::text::{self, draw_text, TextCall};
-use crate::units::{amod, real, trunc, Pos};
+use crate::text::{self, digit, draw_text, TextCall};
+use crate::units::{amod, real, Pos};
 
 use super::{draw_box, BoxCall};
 
@@ -49,7 +49,7 @@ const WITHOUT_NUT: i32 = -2;
 
 impl Chord {
     fn of(item: ItemRef<'_>) -> Self {
-        let ip = |n: usize| trunc(f64::from(item.p(n)));
+        let ip = |n: usize| item.ip(n);
         let chord = Self {
             kind: ip(5),
             root: ip(7),
@@ -370,7 +370,7 @@ fn grid_lines(
     let unit = real(step * p6 * c(0.075));
     let width_factor = if item.p(17) == 0.0 { 1.0 } else { width };
     let string_gap = real(unit * width_factor);
-    let p14 = trunc(f64::from(item.p(14)));
+    let p14 = item.ip(14);
     let gaps = match p14 / 10 - 1 {
         g if (1..=8).contains(&g) => g,
         _ => 5,
@@ -380,16 +380,12 @@ fn grid_lines(
         f => f,
     };
     let top = real(f64::from(frets * FRET) * unit + at.y);
-    let numbers = (chord.p18 > 0.0).then(|| FingerNumbers::new(item, staff, p6, small, chord.p18));
+    let numbers = (chord.p18 > 0.0).then(|| FingerNumbers::new(item, staff, p6, small));
     let string_x = |s: i32| real(f64::from(s * FRET) * string_gap + at.x);
-    let mut divisor = 100_000;
-    let mut digits = numbers.as_ref().map_or(0, |n| n.digits);
+    let mut digits = string_digits(chord.p18, MAX_STRING_DIGITS);
     (0..=gaps).for_each(|s| {
         let x = string_x(s);
-        if let (Some(numbers), true) = (&numbers, divisor != 0) {
-            let digit = digits / divisor;
-            digits %= divisor;
-            divisor /= 10;
+        if let (Some(numbers), Some(digit)) = (&numbers, digits.next()) {
             numbers.draw(doc, item, canvas, x, digit);
         }
         canvas.segment(Pos::new(x, at.y), Pos::new(x, top));
@@ -417,29 +413,27 @@ fn grid_lines(
 /// Finger numbers above the strings (P18, one digit per string from the
 /// left, 9 the thumb `T`; 5–7 are not drawn).
 struct FingerNumbers {
-    digits: i32,
     level: f64,
     size: f32,
     shift: f64,
 }
 
 impl FingerNumbers {
-    fn new(item: ItemRef<'_>, staff: &Staff, p6: f64, small: f64, p18: f32) -> Self {
+    fn new(item: ItemRef<'_>, staff: &Staff, p6: f64, small: f64) -> Self {
         let factor = real(small * p6);
         Self {
-            digits: trunc(f64::from(p18)),
             level: real(f64::from(item.p(4)) - factor * c(2.6)),
             size: real(factor * c(0.6)) as f32,
             shift: real(staff.step * c(0.032) * factor),
         }
     }
 
-    fn draw(&self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, x: f64, digit: i32) {
-        let glyph = match digit {
+    fn draw(&self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, x: f64, finger: i32) {
+        let glyph = match finger {
             5..=7 => return,
             8 => b'0',
             9 => b'T',
-            d => b'0' + d as u8,
+            d => digit(d),
         };
         let text = [FONT_PREFIX, &[glyph]].concat();
         let p3 = real(x / 150.0 - self.shift);
@@ -448,6 +442,22 @@ impl FingerNumbers {
         call.p3 = p3 as f32;
         draw_text(doc, item, canvas, &call);
     }
+}
+
+/// Strings at most that P13 and P18 hold a digit for.
+const MAX_STRING_DIGITS: i32 = 6;
+
+/// The digits of P13 or P18 from the left, one for each of `strings` strings
+/// but no more than [`MAX_STRING_DIGITS`]. The first also holds what is left
+/// of a number with too many digits.
+fn string_digits(number: f32, strings: i32) -> impl Iterator<Item = i32> {
+    let number = (number as i32).clamp(-999_999, 999_999);
+    (0..strings.min(MAX_STRING_DIGITS)).rev().scan(number, |rest, place| {
+        let unit = 10i32.pow(place as u32);
+        let digit = *rest / unit;
+        *rest %= unit;
+        Some(digit)
+    })
 }
 
 /// The nut: a filled bar 60/160 of a fret high on top of the grid.
@@ -465,13 +475,10 @@ fn draw_nut(canvas: &mut Canvas<'_>, grid: &mut Grid) {
 /// draws them: round, or with 10 degrees per side when there are finger
 /// numbers (P18), as the engine's screen draws them always.
 fn draw_fingering(canvas: &mut Canvas<'_>, grid: &Grid, call: &BoxCall, p6: f64, chord: &Chord) {
-    let mut digits = trunc(f64::from(chord.p13));
-    let mut divisor = if grid.gaps < 5 { 10i32.pow(grid.gaps as u32) } else { 100_000 };
     let dot_size = if p6 != 0.0 { real(p6 * c(1.3)) } else { c(1.3) };
     let string_step = real(grid.string_gap * 160.0);
-    let mut x = grid.x0;
-    (1..=(grid.gaps + 1).min(6)).for_each(|_| {
-        let fret = digits / divisor;
+    let strings = std::iter::successors(Some(grid.x0), |x| Some(real(string_step + x)));
+    string_digits(chord.p13, grid.gaps + 1).zip(strings).for_each(|(fret, x)| {
         if fret != 0 {
             let y = match fret {
                 8 => real(grid.unit * 95.0 + grid.top),
@@ -498,9 +505,6 @@ fn draw_fingering(canvas: &mut Canvas<'_>, grid: &Grid, call: &BoxCall, p6: f64,
                 draw_box(canvas, Pos::new(x, y), grid.step, &dot);
             }
         }
-        digits %= divisor;
-        divisor /= 10;
-        x = real(string_step + x);
     });
 }
 
@@ -566,36 +570,25 @@ fn draw_barre(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, gr
     draw_library_symbol(doc, &context, canvas, Pos::new(x, y), grid.step, &call);
 }
 
+/// Stands for the lowest fret where the end strings have none.
+const NO_FRET: i32 = 99;
+
 /// The lowest fret on the barre's end strings and the last open or muted
 /// string, as the fingering loop records them.
 fn barre_frets(grid: &Grid, chord: &Chord, from: i32, to: i32) -> (i32, Option<i32>) {
-    let mut digits = trunc(f64::from(chord.p13));
-    if digits == 0 {
-        return (99, None);
-    }
-    let mut divisor = if grid.gaps < 5 { 10i32.pow(grid.gaps as u32) } else { 100_000 };
-    let mut lowest = 99;
-    let mut open = None;
-    (1..=(grid.gaps + 1).min(6)).for_each(|string| {
-        let fret = digits / divisor;
-        if fret >= 8 {
-            open = Some(string);
-        } else if fret != 0 && (string == from || string == to) && fret < lowest {
-            lowest = fret;
-        }
-        digits %= divisor;
-        divisor /= 10;
-    });
-    (lowest, open)
+    let frets = || (1..).zip(string_digits(chord.p13, grid.gaps + 1));
+    let ends = frets().filter(|&(string, fret)| (string == from || string == to) && fret != 0 && fret < 8);
+    let open = frets().filter(|&(_, fret)| fret >= 8).last();
+    (ends.map(|(_, fret)| fret).min().unwrap_or(NO_FRET), open.map(|(string, _)| string))
 }
 
 /// Builds the chord name after the font prefix: root letter and accidental,
 /// then the dictionary's name or P8's type and P9–P11. `false` when the
 /// root letter is out of range, which ends the drawing.
 fn chord_name(text: &mut Vec<u8>, item: ItemRef<'_>, chord: &Chord) -> bool {
-    let font = trunc(f64::from(item.p(16)));
-    text[1] = b'0' + (font / 100) as u8;
-    text[2] = b'0' + ((font % 100) / 10) as u8;
+    let font = item.ip(16);
+    text[1] = digit(font / 100);
+    text[2] = digit((font % 100) / 10);
     let root = if chord.root < 0 { chord.given_root } else { chord.root };
     if root < 10 {
         return true;
@@ -611,7 +604,7 @@ fn chord_name(text: &mut Vec<u8>, item: ItemRef<'_>, chord: &Chord) -> bool {
         _ => None,
     };
     if let Some(a) = accidental {
-        text.extend([b'?', b'0' + a as u8]);
+        text.extend([b'?', digit(a)]);
     }
     if chord.root < 1 {
         dictionary_suffix(text, -chord.root, chord.chord_type);
@@ -664,7 +657,7 @@ fn type_suffix(text: &mut Vec<u8>, chord: &Chord) {
                 match s {
                     5 => b'-',
                     6 => b'8',
-                    s => b'0' + s as u8,
+                    s => digit(s),
                 },
             ]),
         }
@@ -680,7 +673,7 @@ fn type_suffix(text: &mut Vec<u8>, chord: &Chord) {
         }
         let rest = chord.p10 % 1000;
         if rest / 100 != 0 {
-            text.extend([b'?', b'0' + (rest / 100) as u8]);
+            text.extend([b'?', digit(rest / 100)]);
         }
         push_degree(text, rest % 100);
         if parenthesis {
@@ -696,7 +689,7 @@ fn type_suffix(text: &mut Vec<u8>, chord: &Chord) {
         }
         let rest = chord.p11 % 1000;
         if rest / 100 != 0 {
-            text.extend([b'?', b'0' + (rest / 100) as u8]);
+            text.extend([b'?', digit(rest / 100)]);
         }
         push_degree(text, rest % 100);
     }
@@ -708,14 +701,16 @@ fn push_degree(text: &mut Vec<u8>, degree: i32) {
         return;
     }
     if degree > 9 {
-        text.push(b'0' + (degree / 10) as u8);
+        text.push(digit(degree / 10));
     }
-    text.push(b'0' + (degree % 10) as u8);
+    text.push(digit(degree % 10));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display::ShapeKind;
+    use crate::testing::{file, shapes};
 
     #[test]
     fn dictionary_reads_guitar_dat() {
@@ -723,6 +718,24 @@ mod tests {
         assert_eq!(c_major, Fingering { frets: 932818, barre: 0, fingers: 732717 });
         assert_eq!(dictionary().entry(1, 1, 1).map(|f| f.barre), Some(3500));
         assert_eq!(&dictionary().name(2, 2).unwrap()[..4], b"D?1m");
+    }
+
+    /// C major from the dictionary, frets 932818: muted, fret 3, fret 2, open, fret 1, open.
+    #[test]
+    fn a_chord_shows_the_fret_of_every_string() {
+        let kinds: Vec<ShapeKind> = shapes(&file(&[&[12.0, 1.0, 50.0, 15.0, -4.0, 1.0, 10.0]]), 1).iter().map(|s| s.kind).collect();
+        let (cross, dot, open) = ([ShapeKind::Fill; 2], ShapeKind::Fill, ShapeKind::Stroke);
+        assert_eq!(kinds[kinds.len() - 7..], [&cross[..], &[dot, dot, open, dot, open]].concat());
+    }
+
+    #[test]
+    fn digits_of_strings() {
+        let digits = |number, strings| string_digits(number, strings).collect::<Vec<_>>();
+        assert_eq!(digits(320_003.0, 6), [3, 2, 0, 0, 0, 3]);
+        assert_eq!(digits(12_300.0, 9), [0, 1, 2, 3, 0, 0], "six at most");
+        assert_eq!(digits(2210.0, 4), [2, 2, 1, 0]);
+        assert_eq!(digits(122_210.0, 4), [122, 2, 1, 0]);
+        assert_eq!(digits(f32::NAN, 6), [0; 6]);
     }
 
     #[test]

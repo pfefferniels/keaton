@@ -21,7 +21,7 @@ use crate::page::P3_UNIT;
 use crate::staff::{Staff, STEP_UNIT, UNITS_PER_SCALE_STEP};
 use crate::symbols::{self, draw_library_symbol, draw_text_symbol, ItemContext, SymbolCall, TextSymbolCall};
 use crate::text::{self, Font};
-use crate::units::{constant, real, trunc, Pos};
+use crate::units::{constant, integer, real, Pos};
 
 const TRILL: i32 = 0;
 const HARP: i32 = 1;
@@ -121,7 +121,7 @@ impl<'a, 'd> Mark<'a, 'd> {
             staff: doc.staves.get(globals.context.staff),
             step: globals.step,
             at: globals.at,
-            kind: trunc(f64::from(params.p(7))),
+            kind: params.ip(7),
             size: match params.p(5) {
                 0.0 => 1.0,
                 p5 => f64::from(p5),
@@ -135,7 +135,7 @@ impl<'a, 'd> Mark<'a, 'd> {
     }
 
     fn ip(&self, n: usize) -> i32 {
-        trunc(f64::from(self.p(n)))
+        integer(self.p(n))
     }
 
     fn step(&self) -> f64 {

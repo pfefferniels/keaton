@@ -19,12 +19,7 @@ use crate::colour;
 use crate::document::{Document, ItemRef};
 use crate::page::{self, P3_UNIT};
 use crate::staff::Staff;
-use crate::units::{amod, constant, real, trunc, Pos};
-
-/// trunc(Pn), the engine's IPn.
-fn ip(item: ItemRef<'_>, n: usize) -> i32 {
-    trunc(f64::from(item.p(n)))
-}
+use crate::units::{amod, constant, integer, real, trunc, Pos};
 
 const H_BAR: i32 = -5;
 const REPEAT: i32 = -4;
@@ -98,7 +93,7 @@ struct Rest {
 impl Rest {
     /// None for the types the engine does not draw.
     fn new(doc: &Document<'_>, item: ItemRef<'_>, x_pos: f64) -> Option<Self> {
-        let p5 = ip(item, 5);
+        let p5 = item.ip(5);
         let parenthesised = p5.abs() >= 100;
         let kind = if parenthesised { p5 % 100 } else { p5 };
         let two_bar_repeat = kind == TWO_BAR_REPEAT;
@@ -106,18 +101,18 @@ impl Rest {
         if kind < -7 && !(-19..=-11).contains(&kind) {
             return None;
         }
-        let staff_number = match ip(item, 17) {
+        let staff_number = match item.ip(17) {
             0 => item.staff(),
             2 => item.staff() - 1,
             _ => item.staff() + 1,
         };
         let staff = if staff_number == item.staff() { doc.staff_of(item) } else { doc.staves.get(staff_number) };
-        let number_shift = if two_bar_repeat && ip(item, 8) != 0 {
+        let number_shift = if two_bar_repeat && item.ip(8) != 0 {
             real(-(staff.step * constant(3.2) / 25.0))
         } else {
             f64::from(item.p(16))
         };
-        let dots = match ip(item, 6) {
+        let dots = match item.ip(6) {
             -1 if doc.screen() => 0,
             d if d > 0 && (-7..-3).contains(&kind) => 0,
             d => d,
@@ -126,7 +121,7 @@ impl Rest {
             0.0 => staff.step,
             p15 => real(f64::from(p15) * staff.step),
         };
-        let p4 = ip(item, 4);
+        let p4 = item.ip(4);
         let p4 = if item.p(15) != 0.0 { p4 % 100 } else { p4 };
         let grace = p4.abs() >= 100;
         let level = f64::from(item.p(4));
@@ -135,12 +130,12 @@ impl Rest {
         Some(Self {
             staff,
             staff_number,
-            x: if ip(item, 17) == 0 { x_pos } else { page::x(item.p(3)) },
+            x: if item.ip(17) == 0 { x_pos } else { page::x(item.p(3)) },
             kind,
             parenthesised,
             two_bar_repeat,
             dots,
-            number: ip(item, 8),
+            number: item.ip(8),
             step,
             unit,
             size,
@@ -245,7 +240,7 @@ impl Centring {
 
 /// CW: P9 = -1 on a whole rest or longer (t = P5 + 8 <= 6).
 fn centred(item: ItemRef<'_>, t: i32) -> bool {
-    ip(item, 9) == -1 && t <= T_WHOLE
+    item.ip(9) == -1 && t <= T_WHOLE
 }
 
 /// P10 in P3 units: P10/25 of the rest's step unit.
@@ -291,7 +286,7 @@ fn neighbouring_bars(doc: &Document<'_>, item: ItemRef<'_>, p3: f64, unit: f64) 
         if f64::from(staff) >= f64::from(other_staff) + f64::from(span) {
             return;
         }
-        let bar_type = || match if len > 4 { trunc(f64::from(other.p(5))) } else { 0 } {
+        let bar_type = || match if len > 4 { other.ip(5) } else { 0 } {
             t if t > 6 => 0,
             t => t,
         };
@@ -349,7 +344,7 @@ impl Bars {
 
 /// P6 = -1 on the screen: draw_rest shows the rest in grey (P26 = 0.6).
 fn invisible_on_screen(doc: &Document<'_>, item: ItemRef<'_>) -> bool {
-    ip(item, 6) == -1 && doc.screen()
+    item.ip(6) == -1 && doc.screen()
 }
 
 /// draw_number's font 6 (the meter font), which rest numbers default to.
@@ -394,7 +389,7 @@ fn number_scale(item: ItemRef<'_>) -> f64 {
 fn number_call(doc: &Document<'_>, item: ItemRef<'_>, rest: &Rest, number: i32, size: f64) -> NumberCall {
     let (font, p14) = match item.p(14) {
         0.0 => (DEFAULT_NUMBER_FONT, constant(1.05)),
-        p14 => (trunc(f64::from(p14)), 0.0),
+        p14 => (integer(p14), 0.0),
     };
     NumberCall {
         value: number,
@@ -611,7 +606,7 @@ impl Drawing<'_, '_, '_> {
         let (sy, level) = if number == -2 { (-sx, 1.0) } else { (sx, 13.0) };
         let level = if item.p(4) > 0.0 { real(rest.level + level) } else { level };
         let y = rest.y(real(f64::from(item.p(11)) + level));
-        if ip(item, 8) == GENERAL_PAUSE {
+        if item.ip(8) == GENERAL_PAUSE {
             draw_text_symbol(self.doc, item, self.canvas, &general_pause_call(self.doc, item, &rest, size));
             return;
         }
@@ -695,7 +690,7 @@ impl Drawing<'_, '_, '_> {
         if !(T_WHOLE..=T_HALF).contains(&t) || self.item.p(30) < 0.0 {
             return;
         }
-        let level = ip(self.item, 4) % 100;
+        let level = self.item.ip(4) % 100;
         let i = (t - T_WHOLE) as usize;
         if level < LEDGER_FROM_ABOVE[i] && level > LEDGER_FROM_BELOW[i] {
             return;
@@ -722,7 +717,7 @@ impl Drawing<'_, '_, '_> {
         let y = rest.staff.y(amod(p4, 100.0));
         let left = real(real(p3 - unit * constant(PAREN_LEFT[k])) * P3_UNIT);
         glyph::library(self.doc, self.item, self.canvas, PARENTHESIS_SYMBOL, Pos::new(left, y), (size, size), rest.staff.step);
-        let right_units = if ip(item, 6) == 1 { real(constant(PAREN_RIGHT[k]) + constant(1.9)) } else { constant(PAREN_RIGHT[k]) };
+        let right_units = if item.ip(6) == 1 { real(constant(PAREN_RIGHT[k]) + constant(1.9)) } else { constant(PAREN_RIGHT[k]) };
         let right = real(real(unit * right_units + p3) * P3_UNIT);
         glyph::library(self.doc, self.item, self.canvas, PARENTHESIS_SYMBOL, Pos::new(right, y), (-size, size), rest.staff.step);
     }
@@ -732,18 +727,12 @@ impl Drawing<'_, '_, '_> {
 mod tests {
     use super::*;
     use crate::display::ItemId;
-    use score_format::{Item, MusFile, Word};
+    use crate::testing;
+    use score_format::MusFile;
 
     /// A size-1 staff 1 with barlines at P3 = 60 and 120, and `rest`.
     fn file(rest: &[f32]) -> MusFile {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items =
-            vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(&[14.0, 1.0, 60.0]), words(&[14.0, 1.0, 120.0]), words(rest)];
-        file
+        testing::file(&[&[14.0, 1.0, 60.0], &[14.0, 1.0, 120.0], rest])
     }
 
     fn rest<'a>(doc: &Document<'a>) -> ItemRef<'a> {

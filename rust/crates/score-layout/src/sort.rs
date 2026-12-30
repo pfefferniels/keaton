@@ -1,6 +1,6 @@
 //! The item sort the layout commands start with.
 
-use std::cmp::Ordering;
+use score_format::total_order;
 
 use crate::num::{nint, wide};
 use crate::rows::{Row, REST};
@@ -17,13 +17,13 @@ pub fn sort_rows(rows: &mut [Row]) -> Result<(), LayoutErrorKind> {
         // The engine's selection sort would then repeat the last item.
         return Err(LayoutErrorKind::P4TooLarge);
     }
-    rows.sort_by(|a, b| primary(a).cmp(&primary(b)).then(secondary(a).partial_cmp(&secondary(b)).unwrap_or(Ordering::Equal)));
+    rows.sort_by(|a, b| primary(a).cmp(&primary(b)).then(total_order(secondary(a), secondary(b))));
     Ok(())
 }
 
 fn primary(row: &Row) -> i64 {
     let key = (f64::from(row.staff()) * 1e6 + wide(row.x()) * 1000.0) as i64;
-    key + i64::from(row.par(1) > 2.0)
+    key.saturating_add(i64::from(row.par(1) > 2.0))
 }
 
 fn secondary(row: &Row) -> f32 {

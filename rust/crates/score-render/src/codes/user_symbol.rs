@@ -19,7 +19,6 @@ use crate::canvas::Canvas;
 use crate::document::{Document, ItemRef};
 use crate::symbols::library::{library_unit, shows_missing};
 use crate::symbols::{draw_missing_symbol, draw_scaled_symbol, ItemContext, SymbolCall};
-use crate::units::trunc;
 
 const NAME_FROM: usize = 14;
 const NAME_LENGTH: usize = 128;
@@ -28,15 +27,15 @@ const SYMBOLS_PER_FILE: i32 = 10;
 const SUPPRESSED: i32 = 99;
 
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
-    let number = trunc(f64::from(item.p(5)));
-    if trunc(f64::from(item.p(13))) == SUPPRESSED {
+    let number = item.ip(5);
+    if item.ip(13) == SUPPRESSED {
         return;
     }
     let call = SymbolCall {
         number,
         size_x: f64::from(item.p(6)),
         size_y: f64::from(item.p(7)),
-        thickness: trunc(f64::from(item.p(8))),
+        thickness: item.ip(8),
         rotation: f64::from(item.p(9)),
     };
     let name = file_name(item);
@@ -95,21 +94,21 @@ const SHIPPED: &[(&str, &[u8])] = scorlib!("KBRHY.DRW", "FAULT.DRW");
 #[cfg(test)]
 mod tests {
     use crate::display::ItemId;
-    use crate::document::{Document, Medium, Options};
-    use score_format::{Item, MusFile, Word};
+    use crate::document::{Document, Medium};
+    use crate::testing::{file, on};
+    use score_format::{Item, Word};
 
     /// A code-11 item for symbol `number` of file `name`, and what it draws:
     /// shapes and the strings of its texts.
     fn draw(number: f32, name: &str, medium: Medium) -> (usize, Vec<String>) {
-        let mut params: Vec<Word> = [11.0, 1.0, 20.0, 4.0, number].into_iter().map(Word::from_f32).collect();
+        let mut params: Vec<Word> = [11.0, 1.0, 20.0, 4.0, number].map(Word::from_f32).to_vec();
         params.resize(13, Word::from_f32(0.0));
         let mut bytes = name.as_bytes().to_vec();
         bytes.resize(bytes.len().div_ceil(4) * 4 + 4, 0);
         params.extend(bytes.chunks(4).map(|c| Word::from_bits(u32::from_le_bytes([c[0], c[1], c[2], c[3]]))));
-        let staff = Item::new([8.0, 1.0, 0.0, 0.0, 1.0].into_iter().map(Word::from_f32).collect());
-        let mut file = MusFile::empty();
-        file.items = vec![staff, Item::new(params)];
-        let list = crate::render(&Document::with_options(&file, Options { medium, ..Options::default() }));
+        let mut file = file(&[]);
+        file.items.push(Item::new(params));
+        let list = crate::render(&Document::with_options(&file, on(medium)));
         let shapes = list.shapes.iter().filter(|s| s.source == Some(ItemId(1))).count();
         let texts = list.texts.iter().filter(|t| t.source == Some(ItemId(1)));
         (shapes, texts.flat_map(|t| t.strings.iter().map(|s| s.text.clone())).collect())

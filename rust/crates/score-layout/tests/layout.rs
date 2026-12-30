@@ -76,7 +76,7 @@ fn run(case: &Case) -> Vec<Item> {
 }
 
 fn params(item: &Item) -> Vec<f32> {
-    item.params().iter().map(|w| w.as_f32()).collect()
+    item.values()
 }
 
 /// P9 of a whole-measure rest marked -1 for centring: the expected results hold the

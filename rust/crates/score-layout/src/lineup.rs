@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use score_format::total_order;
+
 use crate::events::{staff_events, StaffEvents, BARLINE_P12};
 use crate::grace::GracePass;
 use crate::merge::{drop_repeated_barlines, merge_durations, merge_markers, BARLINE};
@@ -15,6 +17,8 @@ use crate::LayoutErrorKind;
 
 const CLEF_MARKER: f32 = -3.0;
 const LOOP_LIMIT: usize = 100_000;
+/// The staves a page holds, and so the most a barline reaches through.
+const PAGE_STAVES: i32 = 256;
 
 /// An item whose position the interpolated items follow.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -120,14 +124,14 @@ impl<'a> Lineup<'a> {
             }
             raw.push(Anchor { staff, x, code, item: Some(i) });
             if code == 14 && row.len() > 3 {
-                let spanned = trunc(row.par(4) - 1.0);
+                let spanned = trunc(row.par(4) - 1.0).min(PAGE_STAVES);
                 raw.extend((staff + 1..=staff + spanned).map(|t| Anchor { staff: t, x, code, item: Some(i) }));
             }
         }
         if raw.last().is_some_and(far_from_right) {
             raw.push(right_anchor(current));
         }
-        raw.sort_by(|a, b| anchor_key(a).partial_cmp(&anchor_key(b)).unwrap_or(std::cmp::Ordering::Equal));
+        raw.sort_by(|a, b| total_order(anchor_key(a), anchor_key(b)));
         self.anchors = raw;
     }
 

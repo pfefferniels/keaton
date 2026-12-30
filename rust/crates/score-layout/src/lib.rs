@@ -22,7 +22,7 @@ mod spacing;
 
 use std::fmt;
 
-use score_format::Item;
+use score_format::{Item, STAFF_LIMIT};
 
 use crate::lineup::Lineup;
 use crate::prepare::{prepare, staff_steps};
@@ -40,7 +40,7 @@ pub struct StaffRange {
 impl StaffRange {
     /// The answer "lowest count": `lowest` and the `count - 1` staves above it.
     pub fn from_answer(lowest: i32, count: i32) -> Self {
-        StaffRange { first: lowest, last: lowest + count.max(1) - 1 }
+        StaffRange { first: lowest, last: lowest.saturating_add(count.max(1) - 1) }
     }
 }
 
@@ -143,7 +143,7 @@ pub fn line_up_and_justify(items: &[Item], range: StaffRange, options: &Options)
 /// question with the lowest and the highest such staff, and reads the second number as a
 /// count, as for a typed answer. Without notes or rests nothing changes.
 pub fn line_up_and_justify_all(items: &[Item], options: &Options) -> Result<Layout, LayoutError> {
-    let staves: Vec<i32> = items.iter().filter(|it| it.code() < 3 && it.params().len() > 6 && it.param(7) > 0.0).map(|it| it.param(2) as i32).collect();
+    let staves: Vec<i32> = items.iter().filter(|it| it.code() < 3 && it.params().len() > 6 && it.param(7) > 0.0).map(|it| it.staff()).collect();
     match (staves.iter().min(), staves.iter().max()) {
         (Some(&lowest), Some(&highest)) => line_up_and_justify(items, StaffRange::from_answer(lowest, highest), options),
         _ => Ok(Layout { items: items.to_vec(), source: (0..items.len()).collect() }),
@@ -176,7 +176,7 @@ fn on_rows(items: &[Item], work: impl FnOnce(&mut [Row]) -> Result<(), LayoutErr
 }
 
 fn layout_rows(rows: &mut [Row], command: Command, range: StaffRange, options: &Options) -> Result<(), LayoutErrorKind> {
-    let StaffRange { first: mut lo, last: hi } = range;
+    let [mut lo, hi] = [range.first, range.last].map(|staff| staff.clamp(-STAFF_LIMIT, STAFF_LIMIT));
     let Some(hi) = prepare(rows, lo, hi, options.right, options.source_box)? else {
         return Ok(());
     };

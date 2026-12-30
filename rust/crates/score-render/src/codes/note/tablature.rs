@@ -12,14 +12,13 @@
 //! the number in parentheses, P20 = 1 clears the line behind it.
 
 use super::head::white_box;
-use super::ip;
 use crate::canvas::Canvas;
 use crate::codes::text::font_before;
 use crate::document::{Document, ItemRef};
 use crate::page::P3_UNIT;
 use crate::staff::Staff;
 use crate::text::{draw_text, font_loaded as text_font_loaded, Font, TextCall};
-use crate::units::{amod, constant, real, trunc, Pos};
+use crate::units::{amod, constant, integer, real, trunc, Pos};
 
 /// String pitches by tuning (from index `first + 1`).
 const STRING_PITCHES: [i32; 20] = [-8, 76, 71, 67, 62, 57, 52, 47, 47, 74, 71, 67, 62, 79, 0, 0, 0, 0, 0, 0];
@@ -63,7 +62,7 @@ impl Strings {
             strings.0[..4].copy_from_slice(&FOUR_STRINGS);
         }
         let retune = |strings: &mut Strings, pair: usize, p: f32| {
-            let v = trunc(f64::from(p));
+            let v = integer(p);
             strings.retune(2 * pair, v / 100);
             strings.retune(2 * pair + 1, v % 100);
         };
@@ -86,9 +85,9 @@ impl Strings {
         };
     }
 
-    /// The first string tuned at or below `pitch`, or the last.
+    /// The first of `count` strings tuned at or below `pitch`, from 1; `count` when none is.
     fn for_pitch(&self, pitch: i32, count: i32) -> i32 {
-        (1..=count).find(|&n| pitch >= self.0[n as usize - 1]).unwrap_or(count)
+        (1..=count).zip(self.0).find(|&(_, tuned)| pitch >= tuned).map_or(count, |(n, _)| n)
     }
 }
 
@@ -101,10 +100,10 @@ struct Fingering {
 }
 
 fn fingering(item: ItemRef<'_>) -> Option<Fingering> {
-    let p6 = ip(item, 6);
+    let p6 = item.ip(6);
     let mut tuning = -p6 / 10;
     let count = -p6 % 10;
-    let mut level = ip(item, 4) % 100;
+    let mut level = item.ip(4) % 100;
     if let Some(shift) = match tuning {
         8 => Some(7),
         9 => Some(-7),
@@ -114,18 +113,18 @@ fn fingering(item: ItemRef<'_>) -> Option<Fingering> {
         level += shift;
         tuning = GUITAR;
     }
-    let forced = ip(item, 8);
+    let forced = item.ip(8);
     if tuning >= 4 {
-        return (forced != 0).then_some(Fingering { string: forced, fret: ip(item, 9), count });
+        return (forced != 0).then_some(Fingering { string: forced, fret: item.ip(9), count });
     }
-    let pitch = pitch(level, ip(item, 5) % 10, tuning);
-    let offset = if item.p(19) < 100.0 { ip(item, 19) } else { 0 };
+    let pitch = pitch(level, item.ip(5) % 10, tuning);
+    let offset = if item.p(19) < 100.0 { item.ip(19) } else { 0 };
     let offset = if tuning == LUTE { offset - 12 } else { offset };
     let mut strings = Strings::tuned(item, tuning, count);
     strings.0.iter_mut().take(count.clamp(0, 8) as usize).for_each(|s| *s += offset);
     let string = strings.for_pitch(pitch, count).max(forced % 100);
-    let fret = if ip(item, 9) >= 0 { pitch - strings.0[(string - 1).clamp(0, 7) as usize] } else { ip(item, 9) };
-    if ip(item, 10) == 999 {
+    let fret = if item.ip(9) >= 0 { pitch - strings.0[(string - 1).clamp(0, 7) as usize] } else { item.ip(9) };
+    if item.ip(10) == 999 {
         return None;
     }
     let string = if forced > 100 { string * 6 % 7 } else { string };
@@ -192,7 +191,7 @@ fn level(item: ItemRef<'_>, fingering: &Fingering, lettered: bool) -> f64 {
 
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     let Some(fingering) = fingering(item) else { return };
-    let (text, lettered) = label(fingering.fret, ip(item, 12) >= 100);
+    let (text, lettered) = label(fingering.fret, item.ip(12) >= 100);
     let level = level(item, &fingering, lettered);
     let step = step(doc, item);
     if item.p(20) == 1.0 {
@@ -205,7 +204,7 @@ pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
 /// The font the fret number leaves loaded.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
     let fingering = fingering(item)?;
-    let (text, lettered) = label(fingering.fret, ip(item, 12) >= 100);
+    let (text, lettered) = label(fingering.fret, item.ip(12) >= 100);
     let level = level(item, &fingering, lettered);
     text_font_loaded(doc, &text_call(doc, item, step(doc, item), &text, &fingering, level, lettered, Font::TIMES))
 }
@@ -224,7 +223,7 @@ fn text_call<'t>(
     lettered: bool,
     current_font: Font,
 ) -> TextCall<'t> {
-    let parenthesised = ip(item, 12) >= 100;
+    let parenthesised = item.ip(12) >= 100;
     let indent = match (fingering.fret > 9 && !lettered, parenthesised) {
         (true, true) => -8.0,
         (true, false) | (false, true) => -4.0,
@@ -239,9 +238,9 @@ fn text_call<'t>(
         0.0 => constant(SIZE),
         p15 => real(f64::from(p15) * constant(SIZE)),
     };
-    let size = if ip(item, 4).abs() > 99 { real(size * constant(GRACE_SIZE)) } else { size };
+    let size = if item.ip(4).abs() > 99 { real(size * constant(GRACE_SIZE)) } else { size };
     // draw_note reads P10 = 110 as 10 before anything else.
-    let p10 = if ip(item, 10) == 110 { 10.0 } else { item.p(10) };
+    let p10 = if item.ip(10) == 110 { 10.0 } else { item.p(10) };
     let colour = if item.p(26) != 0.0 || item.p(25) != 0.0 {
         Some(item.p(26))
     } else {

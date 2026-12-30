@@ -12,9 +12,7 @@
 //! the slurs are refitted. Last, it justifies every staff of the area (J,
 //! score-layout). Not done here: the enharmonic change (±99 half steps).
 
-use std::cmp::Ordering;
-
-use score_format::Item;
+use score_format::{total_order, Item};
 use score_input::RefitMode;
 use score_layout::{self as layout, Layout, LayoutErrorKind, Options, StaffRange};
 
@@ -163,11 +161,10 @@ pub fn transpose(
     how: &Transposition,
     mut leftover: Leftover,
 ) -> Result<Arranged, Unsupported> {
-    if how.half_steps.abs() == ENHARMONIC {
-        return Err(Unsupported::Enharmonic);
-    }
-    if how.half_steps.abs() > MAX_HALF_STEPS {
-        return Err(Unsupported::Interval(how.half_steps));
+    match how.half_steps.saturating_abs() {
+        ENHARMONIC => return Err(Unsupported::Enharmonic),
+        distance if distance > MAX_HALF_STEPS => return Err(Unsupported::Interval(how.half_steps)),
+        _ => {}
     }
     let mut rows = sorted(items)?;
     let area = Area { left: region.left, right: region.right };
@@ -423,7 +420,7 @@ fn mark_bar_starts(rows: &[Row], staff: i32, high: f32, entries: &mut [Entry]) {
     if bars.is_empty() {
         return;
     }
-    bars.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    bars.sort_by(|a, b| total_order(*a, *b));
     let set_start = |entry: &mut Entry| {
         if let Kind::Note { bar_start, .. } = &mut entry.kind {
             *bar_start = true;

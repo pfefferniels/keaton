@@ -19,7 +19,7 @@ use crate::symbols::{
     TextSymbolCall,
 };
 use crate::text::Font;
-use crate::units::{self, real, trunc, Pos};
+use crate::units::{self, real, Pos};
 
 /// A tablature clef: its P5, size factor and lift in scale steps above P4.
 struct Tablature {
@@ -82,7 +82,7 @@ struct Clef {
 impl Clef {
     fn of(doc: &Document<'_>, item: ItemRef<'_>) -> Self {
         let step = doc.staff_of(item).step;
-        let kind = trunc(f64::from(item.p(5)));
+        let kind = item.ip(5);
         let context = ItemContext::of(item);
         let placement =
             clef_placement(&context, doc.position(item), step, kind, f64::from(item.p(6)), f64::from(item.p(7)));
@@ -128,7 +128,7 @@ const OCTAVE_FONT: i32 = 11;
 impl Octave {
     /// Whether P5 asks for a number, and which.
     fn of(p5: f32) -> Option<Self> {
-        let hundredths = crate::units::nint(f64::from(p5) * 100.0).abs();
+        let hundredths = crate::units::nint(f64::from(p5).abs() * 100.0);
         if hundredths != BASS_OCTAVE && !(1..100).contains(&hundredths) {
             return None;
         }

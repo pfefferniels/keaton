@@ -145,12 +145,17 @@ fn source_attribute(source: Option<ItemId>) -> String {
     source.map_or_else(String::new, |id| format!(" data-item=\"{}\"", id.0))
 }
 
+/// `y` downwards from the top, as SVG counts it.
+fn flipped(y: i32) -> i64 {
+    -i64::from(y)
+}
+
 fn path_data(paths: &[Vec<Point>], close: bool) -> String {
     let path = |points: &Vec<Point>| -> String {
         let moves = points
             .iter()
             .enumerate()
-            .map(|(i, p)| format!("{}{} {}", if i == 0 { 'M' } else { 'L' }, p.x, -p.y))
+            .map(|(i, p)| format!("{}{} {}", if i == 0 { 'M' } else { 'L' }, p.x, flipped(p.y)))
             .collect::<String>();
         if close {
             moves + "Z"
@@ -303,8 +308,8 @@ fn strings(run: &TextRun) -> String {
         let drop = ascent(&run.font) * f64::from(run.height);
         return shown
             .map(|s| {
-                let (x, y) = (s.origin.x, -s.origin.y);
-                let turn = format!("rotate({} {x} {})", num(angle), num(f64::from(y) - drop));
+                let (x, y) = (s.origin.x, flipped(s.origin.y));
+                let turn = format!("rotate({} {x} {})", num(angle), num(y as f64 - drop));
                 text(&[s], Some(&turn))
             })
             .collect();
@@ -329,8 +334,8 @@ fn strings(run: &TextRun) -> String {
 /// not every viewer carries them over from the run's group.
 fn text(strings: &[&PlacedText], scale: f64, turn: Option<&str>, underline: bool) -> String {
     let first = strings[0].origin;
-    let y = -first.y;
-    let x = |at: Point| num(f64::from(first.x) + f64::from(at.x - first.x) / scale);
+    let y = flipped(first.y);
+    let x = |at: Point| num(f64::from(first.x) + (f64::from(at.x) - f64::from(first.x)) / scale);
     let xs = strings.iter().map(|s| x(s.origin)).collect::<Vec<_>>().join(" ");
     let widen = (scale != 1.0)
         .then(|| format!("matrix({} 0 0 1 {} 0)", fixed(scale, 4), num(f64::from(first.x) * (1.0 - scale))));

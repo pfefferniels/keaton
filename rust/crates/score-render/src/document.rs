@@ -12,7 +12,7 @@ use crate::display::{Colour, ItemId};
 use crate::page::{self, Page, P3_UNIT};
 use crate::staff::{Staff, StaffTable};
 use crate::symbols::SymbolLibrary;
-use crate::units::{real, trunc, Pos};
+use crate::units::{integer, real, Pos};
 
 /// Where the picture is going: the screen shows editing aids, print does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,14 +62,14 @@ impl ItemRef<'_> {
         self.item.param(n)
     }
 
-    /// IPn, the engine's integer copy of parameter `n`: trunc(Pn).
+    /// IPn, the engine's integer copy of parameter `n` (see [`integer`]).
     pub fn ip(&self, n: usize) -> i32 {
-        trunc(f64::from(self.p(n)))
+        integer(self.p(n))
     }
 
-    /// P2, the staff the item hangs on.
+    /// P2, the staff the item hangs on (see [`Item::staff`]).
     pub fn staff(&self) -> i32 {
-        self.p(2) as i32
+        self.item.staff()
     }
 
     /// The colour P26 asks for on `medium` (see [`colour::of`]).
@@ -99,9 +99,7 @@ impl ItemRef<'_> {
         let mut params: Vec<Word> = self.item.params().to_vec();
         params.resize(len, Word::from_f32(0.0));
         changes.iter().filter(|&&(n, _)| n >= 1).for_each(|&(n, value)| params[n - 1] = Word::from_f32(value));
-        let mut text = self.item.text().to_vec();
-        text.resize(text.len().div_ceil(4) * 4, b' ');
-        Item::with_text(params, text)
+        Item::with_text(params, self.item.text().to_vec())
     }
 
     /// The same item id with other parameters (see [`ItemRef::with_params`]).
@@ -168,7 +166,7 @@ impl<'a> Document<'a> {
             _ => x,
         };
         let p4 = f64::from(item.p(4));
-        let p4 = if P4_MOD_100_CODES.contains(&code) { p4 - f64::from(trunc(p4 / 100.0) * 100) } else { p4 };
+        let p4 = if P4_MOD_100_CODES.contains(&code) { p4 - (p4 / 100.0).trunc() * 100.0 } else { p4 };
         Pos::new(x, self.staff_of(item).y(p4))
     }
 }

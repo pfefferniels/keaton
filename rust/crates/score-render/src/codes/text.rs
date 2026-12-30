@@ -13,7 +13,6 @@ use crate::display::Colour;
 use crate::document::{Document, ItemRef};
 use crate::codes::{barline, beam, clef, meter, note, number, rest, slur, symbol, trill};
 use crate::text::{draw_text, font_loaded, Font, TextCall};
-use crate::units::trunc;
 
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     canvas.colour = Colour::BLACK;
@@ -25,10 +24,14 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
 const PARAMETERS: usize = 13;
 const COLOUR_PARAMETERS: usize = 16;
 
+/// Zeros drawn at most for the characters that P12 counts and the item does
+/// not store. A page is far narrower; P12 of a damaged item may be anything.
+const MAX_UNSTORED: usize = 1000;
+
 /// The characters as the engine reads them: P12 of
 /// them from the word after P13, or after P16 when P14 = -1, whatever the
 /// item stores there. Past the item's blank-padded characters the engine
-/// finds zeros in the cases checked.
+/// finds zeros in the cases checked; no more than [`MAX_UNSTORED`] are read.
 fn characters(item: ItemRef<'_>) -> Cow<'_, [u8]> {
     let first = if item.p(14) == -1.0 { COLOUR_PARAMETERS } else { PARAMETERS };
     let params = item.item.params();
@@ -40,6 +43,8 @@ fn characters(item: ItemRef<'_>) -> Cow<'_, [u8]> {
     let padding = (4 - text.len() % 4) % 4;
     let stored = params.get(first..).unwrap_or_default().iter().flat_map(|w| w.to_le_bytes());
     let skipped = 4 * first.saturating_sub(params.len());
+    let held = 4 * params.len().saturating_sub(first) + text.len() + padding;
+    let count = count.min(held + MAX_UNSTORED);
     let bytes = stored
         .chain(text.iter().copied())
         .chain(std::iter::repeat_n(b' ', padding))
@@ -73,7 +78,7 @@ pub fn text_call<'a>(doc: &Document<'_>, item: ItemRef<'_>, text: &'a [u8], curr
         spread: item.p(5),
         width: item.p(6),
         height: item.p(7),
-        font_override: trunc(f64::from(item.p(8))),
+        font_override: item.ip(8),
         rotation: item.p(9),
         space: item.p(10),
         shift: item.p(11),
@@ -120,4 +125,34 @@ fn shows_staff_number(doc: &Document<'_>, item: ItemRef<'_>) -> bool {
         && doc.options.staff_numbers
         && item.p(12) != 1.0
         && doc.staves.staff_for(item).is_some_and(|staff| staff.number >= 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use score_format::{Item, Word};
+
+    use super::*;
+    use crate::display::ItemId;
+
+    /// What the engine reads of a text item with `stored` parameters and P12 = `count`.
+    fn read(stored: usize, count: f32, text: &[u8]) -> Vec<u8> {
+        let mut params = vec![Word::from_f32(0.0); stored];
+        params[0] = Word::from_f32(16.0);
+        params[11] = Word::from_f32(count);
+        let item = Item::with_text(params, text.to_vec());
+        characters(ItemRef { id: ItemId(0), item: &item }).into_owned()
+    }
+
+    #[test]
+    fn characters_start_after_p13() {
+        assert_eq!(read(13, 5.0, b"Hello"), b"Hello");
+        assert_eq!(read(14, 9.0, b"Hello"), b"\0\0\0\0Hello", "P14 is read as characters");
+        assert_eq!(read(12, 5.0, b"Hello"), b"o   \0", "the first word is read as P13");
+    }
+
+    #[test]
+    fn a_damaged_count_reads_a_bounded_number_of_characters() {
+        assert_eq!(read(14, 1e30, b"Hello").len(), 4 + 8 + MAX_UNSTORED);
+        assert_eq!(read(14, f32::NAN, b"Hello").len(), 0);
+    }
 }

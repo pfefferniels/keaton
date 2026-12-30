@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use score_format::total_order;
+
 use crate::events::p14_or_p15;
 use crate::num::{amod, fmod, trunc, wide};
 use crate::rows::{Row, BARLINE, BEAM, CLEF, KEY, METER, NOTE, REST, STAFF};
@@ -132,9 +134,7 @@ struct State {
 impl State {
     /// P3..P14 into the P array (zeros beyond the item); returns the length.
     fn load(&mut self, row: &Row) -> usize {
-        for k in 3..=14 {
-            self.p[k] = if k <= row.len().min(14) { row.par(k) } else { 0.0 };
-        }
+        self.p[3..=14].iter_mut().zip(3..).for_each(|(p, k)| *p = row.par(k));
         self.p_staff = row.staff();
         if self.p[6] <= -4.0 && row.par(1) == 1.0 {
             self.p[5] = 0.0;
@@ -350,7 +350,7 @@ impl StaffColumns<'_, '_> {
                 picked.push((p[3], i));
             }
         }
-        picked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        picked.sort_by(|a, b| total_order(a.0, b.0));
         self.n = picked.len();
         self.xs = std::iter::once(0.0).chain(picked.iter().map(|e| e.0)).chain(std::iter::once(0.0)).collect();
         self.who = std::iter::once(0).chain(picked.iter().map(|e| e.1)).chain(std::iter::once(0)).collect();

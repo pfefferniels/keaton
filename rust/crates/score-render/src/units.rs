@@ -38,6 +38,17 @@ pub fn trunc(value: f64) -> i32 {
     }
 }
 
+/// Parameters as integers are codes, counts and levels, far below this. The
+/// two that hold a digit for each guitar string are read by the chord grid.
+const PARAMETER_LIMIT: i32 = 100_000;
+
+/// The engine's integer copy of a parameter: truncated toward zero and kept
+/// within ±10⁵, so that sums and multiples by up to 20 000 fit an i32 whatever
+/// a damaged item holds. NaN gives 0.
+pub fn integer(parameter: f32) -> i32 {
+    (parameter as i32).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT)
+}
+
 /// FORTRAN's NINT through ANINT: trunc(x ± 0.5) in f64, so halves
 /// go away from zero. Text positions use it.
 pub fn nint(value: f64) -> i32 {
@@ -77,6 +88,13 @@ mod tests {
         assert_eq!(trunc(37.5), 37);
         assert_eq!(trunc(-37.5), -37);
         assert_eq!(trunc(-23692.91), -23692);
+    }
+
+    #[test]
+    fn integers_of_parameters_leave_room_for_sums_and_multiples() {
+        assert_eq!((integer(37.9), integer(-37.9), integer(-0.5)), (37, -37, 0));
+        assert_eq!((integer(1e30), integer(-1e30)), (100_000, -100_000));
+        assert_eq!((integer(f32::INFINITY), integer(f32::NAN)), (100_000, 0));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! item4 column: unchanged).
 
 use score_edit::{Draft, Editor};
-use score_format::{CountWidth, Item, MusFile, Word};
+use score_format::{Item, MusFile};
 
 const CATALOGUE: &str = include_str!("catalogue.tsv");
 
@@ -55,12 +55,7 @@ fn rows() -> Vec<Row> {
 }
 
 fn base() -> Editor {
-    let words: [f32; 6] = [0.0, 0.0, 6.0, 0.0, 5.0, -9999.0];
-    let mut bytes = (words.len() as u16).to_le_bytes().to_vec();
-    bytes.extend(words.iter().flat_map(|w| w.to_le_bytes()));
-    let trailer = MusFile::parse(&bytes).unwrap().trailer;
-    let items = BASE.iter().map(|p| Item::new(p.iter().copied().map(Word::from_f32).collect())).collect();
-    Editor::new(MusFile { width: CountWidth::Short, items, trailer })
+    Editor::new(MusFile { items: BASE.iter().map(|p| Item::from_values(p)).collect(), ..MusFile::empty() })
 }
 
 fn params(item: &Item) -> Vec<f32> {

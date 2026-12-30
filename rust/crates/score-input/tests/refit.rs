@@ -65,7 +65,7 @@ fn run(case: &Case) -> Vec<Item> {
 }
 
 fn params(item: &Item) -> Vec<f32> {
-    item.params().iter().map(|w| w.as_f32()).collect()
+    item.values()
 }
 
 fn difference(ours: &Item, expected: &Item) -> Option<String> {

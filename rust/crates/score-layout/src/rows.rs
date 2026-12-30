@@ -1,7 +1,7 @@
 //! The item list as the layout routines work on it: each item's parameters as f32, with
 //! the index of the item it came from.
 
-use score_format::{Item, Word};
+use score_format::{Item, STAFF_LIMIT};
 
 use crate::num::trunc;
 
@@ -11,7 +11,6 @@ pub const CLEF: i32 = 3;
 pub const BEAM: i32 = 6;
 pub const STAFF: i32 = 8;
 pub const BARLINE: i32 = 14;
-pub const TEXT: i32 = 16;
 pub const KEY: i32 = 17;
 pub const METER: i32 = 18;
 
@@ -25,7 +24,7 @@ pub struct Row {
 
 impl Row {
     pub fn of(item: &Item, source: usize) -> Self {
-        Row { p: item.params().iter().map(|w| w.as_f32()).collect(), source, text_words: item.text().len().div_ceil(4) }
+        Row { p: item.values(), source, text_words: item.text().len().div_ceil(4) }
     }
 
     /// The words the item takes in the engine's item store, its length word included.
@@ -54,8 +53,9 @@ impl Row {
         trunc(self.par(1))
     }
 
+    /// P2, kept within ±[`STAFF_LIMIT`].
     pub fn staff(&self) -> i32 {
-        trunc(self.par(2))
+        trunc(self.par(2)).clamp(-STAFF_LIMIT, STAFF_LIMIT)
     }
 
     pub fn x(&self) -> f32 {
@@ -66,22 +66,8 @@ impl Row {
         self.set(3, x);
     }
 
-    /// The item to store: the original when nothing changed, else the new parameters (a
-    /// text item keeps its characters).
+    /// The item to store: `original` when nothing changed, else with the row's parameters.
     pub fn to_item(&self, original: &Item) -> Item {
-        let params: Vec<Word> = self.p.iter().copied().map(Word::from_f32).collect();
-        if params == original.params() {
-            original.clone()
-        } else if original.code() == TEXT {
-            Item::with_text(params, padded(original.text()))
-        } else {
-            Item::new(params)
-        }
+        original.with_values(&self.p)
     }
-}
-
-fn padded(text: &[u8]) -> Vec<u8> {
-    let mut bytes = text.to_vec();
-    bytes.resize(text.len().div_ceil(4) * 4, b' ');
-    bytes
 }

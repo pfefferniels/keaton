@@ -2,7 +2,7 @@
 //! under a beam of the staff whose stem goes the beam's way gets the stem length (P8) that
 //! reaches the beam, and loses its flags (the units digit of P9).
 
-use score_format::{Item, Word};
+use score_format::Item;
 
 use crate::num::{amod, par, trunc};
 use crate::staves::Neighbours;
@@ -22,20 +22,9 @@ const REACH: f32 = 0.1;
 /// The stems on `staff` (staff step `step`, staves around it `neighbours`) fitted to the
 /// staff's beams, on items.
 pub(crate) fn fit_items(items: &[Item], staff: i32, step: f32, neighbours: Neighbours) -> Vec<Item> {
-    let mut rows: Vec<Vec<f32>> = items.iter().map(|it| it.params().iter().map(|w| w.as_f32()).collect()).collect();
+    let mut rows: Vec<Vec<f32>> = items.iter().map(|it| it.values()).collect();
     fit(&mut rows, staff, step, neighbours);
-    items
-        .iter()
-        .zip(rows)
-        .map(|(item, row)| {
-            let params: Vec<Word> = row.into_iter().map(Word::from_f32).collect();
-            if params == item.params() {
-                item.clone()
-            } else {
-                Item::new(params)
-            }
-        })
-        .collect()
+    items.iter().zip(rows).map(|(item, row)| item.with_values(&row)).collect()
 }
 
 /// The stem fitting on parameter rows: the beams of `staff` with P3 in 1..200, in item order,

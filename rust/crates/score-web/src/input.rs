@@ -106,13 +106,14 @@ impl InputLine {
 
 /// The outcome of [`Score::check_input`]: the number of items the line
 /// would add, or the failing pass with the error's UTF-16 range in its text.
-#[wasm_bindgen(getter_with_clone)]
+#[wasm_bindgen]
 pub struct InputCheck {
     pub items: usize,
     /// 1 = notes … 5 = slurs; 0 = no error.
     pub pass: usize,
     pub start: usize,
     pub end: usize,
+    #[wasm_bindgen(getter_with_clone)]
     pub message: String,
 }
 
@@ -146,13 +147,9 @@ impl Score {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use score_format::Word;
 
     fn file(items: &[&[f32]]) -> MusFile {
-        let empty = [&5u16.to_le_bytes()[..], &[0u8; 4 * 3], &4.0f32.to_le_bytes(), &(-9999.0f32).to_le_bytes()].concat();
-        let mut file = MusFile::parse(&empty).unwrap();
-        file.items = items.iter().map(|params| Item::new(params.iter().copied().map(Word::from).collect())).collect();
-        file
+        MusFile { items: items.iter().map(|params| Item::from_values(params)).collect(), ..MusFile::empty() }
     }
 
     fn line(notes: &str, rhythms: &str) -> InputLine {

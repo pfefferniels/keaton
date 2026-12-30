@@ -14,7 +14,7 @@ use crate::text::{font_loaded as text_font_loaded, Font};
 use score_format::Item;
 use crate::page::P3_UNIT;
 use crate::document::{Document, ItemRef};
-use crate::units::{constant, real, trunc, Pos};
+use crate::units::{constant, real, Pos};
 
 const FIRST_HEAD_SYMBOL: i32 = 11;
 const HEADLESS: i32 = 7;
@@ -67,7 +67,7 @@ pub fn drawn(note: &Note) -> bool {
 }
 
 pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
-    let p6 = trunc(f64::from(item.p(6)));
+    let p6 = item.ip(6);
     if note.alpha {
         alpha_head(doc, item, note, canvas);
         return;
@@ -98,7 +98,7 @@ pub fn draw(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Can
 /// letter needs draw_number and is not drawn yet.
 fn alpha_head(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
     let staff = doc.staff_of(item);
-    let hollow = trunc(f64::from(item.p(6))) < 0;
+    let hollow = item.ip(6) < 0;
     if hollow && note.level % 2 != 0 {
         staff_line_mask(note, staff.step, canvas);
     }
@@ -149,7 +149,7 @@ fn alpha_size(item: ItemRef<'_>) -> f64 {
 
 /// The code-10 item the engine draws as the letter; None from P6 ±24 on.
 fn letter_item(item: ItemRef<'_>, note: &Note, size: f64) -> Option<Item> {
-    let kind = unparenthesised(trunc(f64::from(item.p(6)))).abs();
+    let kind = unparenthesised(item.ip(6)).abs();
     let clef_shift = match kind {
         21 => -5,
         22 => 1,
@@ -171,7 +171,7 @@ fn letter_item(item: ItemRef<'_>, note: &Note, size: f64) -> Option<Item> {
         (8, 0.0),
         (24, p24 as f32),
     ];
-    if trunc(p(6)) > 0 {
+    if item.ip(6) > 0 {
         changes.push((26, 0.99));
     }
     Some(item.with_params(&changes))
@@ -209,12 +209,12 @@ pub(super) fn white_box(canvas: &mut Canvas<'_>, centre: Pos, step: f64, size: (
 const MASK_COLOUR: Colour = Colour { r: 255, g: 255, b: 255 };
 
 fn parentheses(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut Canvas<'_>) {
-    let left = match trunc(f64::from(item.p(5))) % 10 {
+    let left = match item.ip(5) % 10 {
         0 => constant(LEFT_PARENTHESIS),
         DOUBLE_FLAT => real(real(constant(LEFT_PARENTHESIS) - constant(ACCIDENTAL_ROOM)) - constant(DOUBLE_FLAT_ROOM)),
         _ => real(constant(LEFT_PARENTHESIS) - constant(ACCIDENTAL_ROOM)),
     };
-    let p9 = trunc(f64::from(item.p(9)));
+    let p9 = item.ip(9);
     let right = match (p9 >= 10, p9 % 100 >= 20) {
         (_, true) => constant(RIGHT_PARENTHESIS_DOTS),
         (true, false) => constant(RIGHT_PARENTHESIS_DOT),
@@ -230,7 +230,7 @@ fn parentheses(doc: &Document<'_>, item: ItemRef<'_>, note: &Note, canvas: &mut 
 
 #[cfg(test)]
 mod tests {
-    use crate::codes::note::tests::{file, shapes};
+    use crate::testing::{file, shapes};
     use crate::display::Colour;
 
     #[test]

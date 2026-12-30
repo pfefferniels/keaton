@@ -187,26 +187,14 @@ impl Drop for Transaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use score_format::{CountWidth, Word};
 
     fn item(params: &[f32]) -> Item {
-        Item::new(params.iter().copied().map(Word::from_f32).collect())
+        Item::from_values(params)
     }
 
     fn doc() -> Document {
-        let bytes = score_format::MusFile {
-            width: CountWidth::Short,
-            items: vec![item(&[8.0, 1.0, 0.0]), item(&[1.0, 1.0, 100.0, 6.0, 10.0, 0.0, 1.0])],
-            trailer: score_format::MusFile::parse(&empty_file()).unwrap().trailer,
-        };
-        Document::new(bytes)
-    }
-
-    fn empty_file() -> Vec<u8> {
-        let words: [f32; 6] = [0.0, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = 6u16.to_le_bytes().to_vec();
-        bytes.extend(words.iter().flat_map(|w| w.to_le_bytes()));
-        bytes
+        let items = vec![item(&[8.0, 1.0, 0.0]), item(&[1.0, 1.0, 100.0, 6.0, 10.0, 0.0, 1.0])];
+        Document::new(MusFile { items, ..MusFile::empty() })
     }
 
     #[test]

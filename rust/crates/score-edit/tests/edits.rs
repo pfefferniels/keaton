@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use score_edit::group::TRANSPOSITION_PROMPT;
 use score_edit::{Draft, Editor};
-use score_format::{CountWidth, Item, MusFile, Word};
+use score_format::{Item, MusFile, Word};
 
 const CASES: &str = include_str!("edit_cases.txt");
 const EXPECTED: &str = include_str!("edit_expected.txt");
@@ -95,8 +95,7 @@ fn base_item(text: &str) -> Item {
     let params = parse_numbers(numbers).into_iter().map(Word::from_f32).collect();
     match characters {
         Some(chars) => {
-            let mut bytes: Vec<u8> = chars.chars().map(|c| c as u8).collect();
-            bytes.resize(bytes.len().div_ceil(4) * 4, b' ');
+            let bytes = chars.chars().map(|c| c as u8).collect();
             Item::with_text(params, bytes)
         }
         None => Item::new(params),
@@ -104,11 +103,7 @@ fn base_item(text: &str) -> Item {
 }
 
 fn mus_file(items: &[Item]) -> MusFile {
-    let words: [f32; 6] = [0.0, 0.0, 6.0, 0.0, 5.0, -9999.0];
-    let mut bytes = (words.len() as u16).to_le_bytes().to_vec();
-    bytes.extend(words.iter().flat_map(|w| w.to_le_bytes()));
-    let trailer = MusFile::parse(&bytes).expect("an empty .mus file").trailer;
-    MusFile { width: CountWidth::Short, items: items.to_vec(), trailer }
+    MusFile { items: items.to_vec(), ..MusFile::empty() }
 }
 
 fn stored(editor: &Editor) -> Vec<Stored> {

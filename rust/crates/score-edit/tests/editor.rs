@@ -7,6 +7,7 @@ use score_edit::group::{Region, TRANSPOSITION_PROMPT};
 use score_edit::score_layout::{Command as LayoutCommand, Options, StaffRange};
 use score_edit::transpose::Transposition;
 use score_edit::{Change, EditError, Editor, ItemId};
+use score_format::{Item, MusFile};
 
 fn sample(name: &str) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -14,11 +15,7 @@ fn sample(name: &str) -> Vec<u8> {
 }
 
 fn editor_with(items: &[&[f32]]) -> Editor {
-    let mut words: Vec<f32> = items.iter().flat_map(|i| std::iter::once(i.len() as f32).chain(i.iter().copied())).collect();
-    words.extend([0.0, 0.0, 6.0, 0.0, 5.0, -9999.0]);
-    let mut bytes = (words.len() as u16).to_le_bytes().to_vec();
-    bytes.extend(words.iter().flat_map(|w| w.to_le_bytes()));
-    Editor::open(&bytes).unwrap()
+    Editor::new(MusFile { items: items.iter().map(|params| Item::from_values(params)).collect(), ..MusFile::empty() })
 }
 
 /// A staff and two quarter notes.
@@ -220,6 +217,23 @@ fn ids_survive_deleting_earlier_items() {
     e.undo();
     assert_eq!(e.index_of(first), Some(1));
     assert_eq!(e.selection(), [first]);
+}
+
+/// Four notes at P3 = 50, 70, 90, 110 after a staff.
+fn row() -> Editor {
+    let notes = [50.0, 70.0, 90.0, 110.0].map(|x| [1.0, 1.0, x, 5.0, 10.0]);
+    editor_with(&[&[8.0, 1.0, 0.0], &notes[0], &notes[1], &notes[2], &notes[3]])
+}
+
+#[test]
+fn deleting_goes_on_beside_the_item_selected_first() {
+    for (first, second, command, next) in [(3, 1, "DEB", 2), (3, 1, "DE", 4), (4, 3, "DEB", 2), (1, 2, "DE", 3)] {
+        let mut e = row();
+        let ids = [first, second, next].map(|index| e.id_at(index).unwrap());
+        e.select(&ids[..2]);
+        let change = e.execute(command).unwrap();
+        assert_eq!((change.removed.len(), change.selection), (2, vec![ids[2]]), "{command} with {first} and {second}");
+    }
 }
 
 #[test]

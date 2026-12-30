@@ -13,6 +13,8 @@ const UP: i32 = 10;
 const DOWN: i32 = 20;
 /// Steepest beam slope in steps per P3 unit (a preference, 0.1 by default).
 const MAX_SLOPE: f32 = 0.1;
+/// Slopes are tried up to here: between notes at the same P3 a beam has no slope at all.
+const STEEPEST: f32 = 1000.0;
 
 /// A note, chord or rest as the automatic beaming sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -178,16 +180,13 @@ fn beam_line(levels: &[f32], xs: &[f32], (x1, x2): (f32, f32), direction: i32) -
         end = extreme;
     }
 
-    let rising;
-    if direction == DOWN {
-        start = start.min(14.0);
-        end = end.min(14.0);
-        rising = start < end;
+    let rising = if direction == DOWN {
+        (start, end) = (start.min(14.0), end.min(14.0));
+        start < end
     } else {
-        start = start.max(0.0);
-        end = end.max(0.0);
-        rising = end < start;
-    }
+        (start, end) = (start.max(0.0), end.max(0.0));
+        end < start
+    };
     let mut difference = (start - end).abs();
     if difference > 1.5 && MAX_SLOPE < difference / span {
         if difference >= 3.0 {
@@ -201,7 +200,7 @@ fn beam_line(levels: &[f32], xs: &[f32], (x1, x2): (f32, f32), direction: i32) -
         }
         let (fixed_start, fixed_end) = (start, end);
         let mut slope = MAX_SLOPE;
-        while slope < difference / span {
+        while slope < (difference / span).min(STEEPEST) {
             let mut excess = difference - span * slope;
             if direction == DOWN {
                 excess = -excess;
@@ -529,7 +528,7 @@ impl Beamer<'_> {
     fn attach_tremolos(&mut self, numbers: std::ops::RangeInclusive<usize>, beam: &[f32; 9], direction: i32) {
         let notes: Vec<(f32, i32)> = numbers.filter_map(|n| self.line.note(n)).map(|n| (n.x, n.rhythm.tails())).collect();
         for tremolo in self.line.attachments.iter_mut() {
-            let p: Vec<f32> = tremolo.params().iter().map(|w| w.as_f32()).collect();
+            let p: Vec<f32> = tremolo.values();
             let is_tremolo = p.first() == Some(&6.0) && p.get(6).is_some_and(|v| *v < 0.0);
             let Some(&(x, tails)) = notes.iter().find(|(x, _)| is_tremolo && p.get(2) == Some(x)) else {
                 continue;

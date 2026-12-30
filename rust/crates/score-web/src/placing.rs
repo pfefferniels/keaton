@@ -112,7 +112,7 @@ mod tests {
     /// `file` with a staff item of `number` moved by `p4`, and that staff's middle line.
     fn with_staff(file: &MusFile, number: i32, p4: f32) -> f64 {
         let mut moved = file.clone();
-        moved.items.push(score_format::Item::new([8.0, number as f32, 0.0, p4].into_iter().map(score_format::Word::from).collect()));
+        moved.items.push(score_format::Item::from_values(&[8.0, number as f32, 0.0, p4]));
         staff_mid(&moved, number)
     }
 

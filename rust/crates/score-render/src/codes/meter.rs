@@ -19,7 +19,7 @@ use crate::display::Colour;
 use crate::document::{Document, ItemRef};
 use crate::symbols::{draw_clef, draw_library_symbol, ItemContext, SymbolCall};
 use crate::text::{draw_text, font_loaded as text_font_loaded, Font};
-use crate::units::{real, trunc, Pos};
+use crate::units::{real, Pos};
 
 /// P5 from this value on selects a symbol instead of a number.
 const FIRST_SYMBOL_P5: i32 = 91;
@@ -31,7 +31,7 @@ const PLUS_SYMBOL: i32 = 38;
 const METER_FONT_P13: i32 = 6;
 
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
-    let p5 = trunc(f64::from(item.p(5)));
+    let p5 = item.ip(5);
     if p5 >= FIRST_SYMBOL_P5 {
         draw_meter_symbol(doc, item, canvas, p5);
         return;
@@ -48,7 +48,7 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
 
 /// The font a numeric meter leaves loaded: none in the meter font.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
-    let p5 = trunc(f64::from(item.p(5)));
+    let p5 = item.ip(5);
     if p5 >= FIRST_SYMBOL_P5 {
         return None;
     }
@@ -65,7 +65,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 /// What draw_meter hands draw_number for one number: P5 = the
 /// number, P6 = the size, IP8 = 0, IP7 from P13.
 fn number_call(item: ItemRef<'_>, value: i32, size: f64) -> NumberCall {
-    let font = match trunc(f64::from(item.p(13))) {
+    let font = match item.ip(13) {
         0 => METER_FONT_P13,
         p13 => p13,
     };
@@ -179,7 +179,7 @@ impl Frame<'_> {
 
 impl Layout {
     fn of(doc: &Document<'_>, item: ItemRef<'_>) -> Self {
-        let ip = |n: usize| trunc(f64::from(item.p(n)));
+        let ip = |n: usize| item.ip(n);
         let staff = doc.staff_of(item);
         let x = doc.position(item).x;
         // The outline digits drawn here keep the setting the engine's screen
@@ -322,17 +322,14 @@ fn number_extent(doc: &Document<'_>, item: ItemRef<'_>, value: i32, at: Pos, siz
 #[cfg(test)]
 mod tests {
     use crate::display::{DisplayList, ItemId, Point};
-    use crate::document::{Document, Medium, Options};
-    use score_format::{Item, MusFile, Word};
+    use crate::document::{Document, Medium};
+    use crate::testing::{file, on};
 
     /// The middle line of staff 1 on the page.
     const MIDDLE: i32 = 3648;
 
     fn render(meter: &[f32], medium: Medium) -> DisplayList {
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        let mut file = MusFile::empty();
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(meter)];
-        crate::render(&Document::with_options(&file, Options { medium, ..Options::default() }))
+        crate::render(&Document::with_options(&file(&[meter]), on(medium)))
     }
 
     /// The middles of the numbers above and below the middle line.

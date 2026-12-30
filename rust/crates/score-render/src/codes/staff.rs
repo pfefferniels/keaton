@@ -16,7 +16,7 @@ use crate::document::{Document, ItemRef};
 use crate::geometry::print_width;
 use crate::page::{self, RECTO_SHIFT};
 use crate::staff::Staff;
-use crate::units::{nint, real, trunc, Pos};
+use crate::units::{nint, real, Pos};
 
 /// Which lines of a normal staff are drawn (P7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,9 +99,9 @@ const PRINT_THICKNESS: i32 = 99;
 /// when P11 is 0; nothing for P11 = 99 or invisible staves (IP7 < 0). The
 /// table keeps IP11 or -1 for ledger lines (STAFF_THICK0).
 fn print_pixels(item: ItemRef<'_>, staff: &Staff) -> i32 {
-    let ip11 = trunc(f64::from(item.p(11)));
+    let ip11 = item.ip(11);
     let pixels = if ip11 == 0 && (staff.size as f32) < THIN_STAFF { -1 } else { ip11 };
-    if pixels == PRINT_THICKNESS || trunc(f64::from(item.p(7))) < 0 {
+    if pixels == PRINT_THICKNESS || item.ip(7) < 0 {
         0
     } else {
         pixels
@@ -162,13 +162,9 @@ mod tests {
 
     #[test]
     fn print_thickness_from_p11_and_size() {
-        use score_format::{Item, MusFile, Word};
+        use score_format::{Item, MusFile};
         let staff = |params: &[f32]| {
-            let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-            let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-            bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-            let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-            file.items = vec![Item::new(params.iter().map(|&p| Word::from_f32(p)).collect())];
+            let file = MusFile { items: vec![Item::from_values(params)], ..MusFile::empty() };
             let list = crate::render(&Document::new(&file));
             list.shapes.iter().map(|s| s.width).collect::<Vec<f32>>()
         };

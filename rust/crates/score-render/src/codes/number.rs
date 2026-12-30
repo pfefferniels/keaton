@@ -15,8 +15,8 @@ use crate::canvas::Canvas;
 use crate::codes::boxes::{draw_box, BoxCall};
 use crate::codes::text::font_before;
 use crate::document::{Document, ItemRef};
-use crate::text::{self, draw_text, Font, TextCall};
-use crate::units::{amod, real, trunc, Pos};
+use crate::text::{self, digit, draw_text, Font, TextCall};
+use crate::units::{amod, integer, real, Pos};
 
 /// What draw_number reads from P() and IP() besides the position: the
 /// item's parameters for a code-10 item, the caller's settings otherwise.
@@ -66,7 +66,7 @@ impl NumberCall {
     /// The parameters of a code-10 item.
     pub fn of(item: ItemRef<'_>) -> Self {
         let p = |n: usize| item.p(n);
-        let ip = |n: usize| trunc(f64::from(item.p(n)));
+        let ip = |n: usize| item.ip(n);
         Self {
             value: ip(5),
             p5: p(5),
@@ -279,7 +279,7 @@ pub fn number_text(value: i32, p5: f32, p17: i32, p18: f32) -> Vec<u8> {
     let (text, thousandths) = if whole > LAST_NUMBER {
         (rehearsal_letter(whole, p18), fraction_digits(magnitude, whole))
     } else if p18.abs() >= 1000.0 {
-        let extended = p18 as i32;
+        let extended = integer(p18);
         let text = fortran_int(extended, if extended < 0 { 5 } else { 4 });
         (text, fraction_digits(p18.abs(), extended.abs()))
     } else {
@@ -291,7 +291,7 @@ pub fn number_text(value: i32, p5: f32, p17: i32, p18: f32) -> Vec<u8> {
 /// The integer part, a letter after it (P17) and the sign.
 fn whole_number(whole: i32, negative: bool, p17: i32) -> Vec<u8> {
     let mut text = match whole {
-        w if w < 10 => vec![b'0' + w as u8],
+        w if w < 10 => vec![digit(w)],
         w if w < 100 => fortran_int(w, 2),
         w => fortran_int(w, 3),
     };
@@ -310,7 +310,7 @@ fn rehearsal_letter(whole: i32, p18: f32) -> Vec<u8> {
     let letter = if whole > LAST_UPPER { whole - UPPER_TO_LOWER } else { whole };
     let mut text = vec![(letter - LETTER_BASE) as u8];
     if p18 != 0.0 {
-        text.extend(rehearsal_suffix(p18 as i32));
+        text.extend(rehearsal_suffix(integer(p18)));
     }
     text
 }
@@ -382,22 +382,11 @@ fn trim_end(mut text: Vec<u8>) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::render;
-    use score_format::{Item, MusFile, Word};
-
-    /// A size-1 staff 1 and `number`.
-    fn file(number: &[f32]) -> MusFile {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(number)];
-        file
-    }
+    use crate::testing::file;
 
     #[test]
     fn a_framed_number_draws_its_text_once() {
-        let boxed = file(&[10.0, 1.0, 50.0, 12.0, 7.0, 1.0, 0.0, 2.0]);
+        let boxed = file(&[&[10.0, 1.0, 50.0, 12.0, 7.0, 1.0, 0.0, 2.0]]);
         let list = render(&Document::new(&boxed));
         assert_eq!(list.texts.iter().filter(|t| t.source == Some(crate::ItemId(1))).count(), 1);
     }

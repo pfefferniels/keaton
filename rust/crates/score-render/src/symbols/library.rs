@@ -65,7 +65,7 @@ pub struct ItemContext {
 
 impl ItemContext {
     pub fn of(item: ItemRef<'_>) -> Self {
-        let ip = |n: usize| trunc(f64::from(item.p(n)));
+        let ip = |n: usize| item.ip(n);
         let pixels = match item.code() {
             codes::NUMBER | codes::METER => ip(16),
             _ => ip(10),
@@ -267,7 +267,7 @@ pub fn draw_missing_symbol(canvas: &mut Canvas<'_>, staff: i32, at: Pos, unit: S
         outline: false,
     };
     let box_colour = std::mem::replace(&mut canvas.colour, MISSING_LABEL);
-    canvas.text(&style, [TextString { at: Point::new(x, baseline - TEXT_BASELINE), text: label.to_string() }]);
+    canvas.text(&style, [TextString { at: Point::new(x, baseline).shifted(0, -TEXT_BASELINE), text: label.to_string() }]);
     canvas.colour = box_colour;
 }
 
@@ -314,19 +314,11 @@ mod tests {
     use crate::display::{ItemId, Shape, ShapeKind};
     use crate::document::{Medium, Options};
     use crate::symbols::SymbolLibrary;
-    use score_format::{Item, MusFile, Word};
-
-    /// A size-1 staff 1 and a code-9 item with parameters `symbol`.
-    fn file(symbol: &[f32]) -> MusFile {
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        let mut file = MusFile::empty();
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(symbol)];
-        file
-    }
+    use crate::testing::{file, on, shapes_with};
+    use score_format::MusFile;
 
     fn shapes(file: &MusFile, medium: Medium) -> Vec<Shape> {
-        let list = crate::render(&Document::with_options(file, Options { medium, ..Options::default() }));
-        list.shapes.into_iter().filter(|s| s.source == Some(ItemId(1))).collect()
+        shapes_with(file, 1, on(medium))
     }
 
     fn points(shapes: &[Shape]) -> usize {
@@ -338,7 +330,7 @@ mod tests {
     /// engine's screen draws five copies.
     #[test]
     fn pixel_thickness_is_a_pen_not_copies() {
-        let fermata = file(&[9.0, 1.0, 20.0, 4.0, 31.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        let fermata = file(&[&[9.0, 1.0, 20.0, 4.0, 31.0, 0.0, 0.0, 0.0, 0.0, 1.0]]);
         let records = SymbolLibrary::bundled().symbol(31).expect("the fermata").records.len();
         for medium in [Medium::Screen, Medium::Print] {
             let shapes = shapes(&fermata, medium);
@@ -350,11 +342,11 @@ mod tests {
 
     #[test]
     fn copies_become_a_round_pen_and_outlines_stay_outlines() {
-        let thick = shapes(&file(&[9.0, 1.0, 20.0, 4.0, 31.0, 0.0, 0.0, 101.0]), Medium::Screen);
+        let thick = shapes(&file(&[&[9.0, 1.0, 20.0, 4.0, 31.0, 0.0, 0.0, 101.0]]), Medium::Screen);
         assert_eq!(thick.len(), 2);
         let reach = COPY_STEP * 2.0 / PI * 2.0_f32.sqrt();
         assert!(thick.iter().all(|s| (s.width - (PEN + 2.0 * reach)).abs() < 1e-3), "{}", thick[0].width);
-        let outline = shapes(&file(&[9.0, 1.0, 20.0, 4.0, 31.0, 0.0, 0.0, -1.0]), Medium::Screen);
+        let outline = shapes(&file(&[&[9.0, 1.0, 20.0, 4.0, 31.0, 0.0, 0.0, -1.0]]), Medium::Screen);
         assert!(outline.iter().all(|s| s.kind == ShapeKind::Stroke && s.width == 0.0));
         assert!(outline.iter().flat_map(|s| &s.paths).all(|p| p.first() == p.last()), "closed outlines");
     }
@@ -365,9 +357,9 @@ mod tests {
         assert_eq!(symbol_pen(0, 0), None);
         assert_eq!(symbol_pen(0, -1), Some(print_pen(-1.0)));
         assert_eq!(symbol_pen(0, -9), Some(MIN_PEN));
-        let forte = shapes(&file(&[9.0, 1.0, 20.0, 4.0, 56.0]), Medium::Screen);
+        let forte = shapes(&file(&[&[9.0, 1.0, 20.0, 4.0, 56.0]]), Medium::Screen);
         assert!(forte.iter().all(|s| s.width == print_pen(-1.0)));
-        let dot = shapes(&file(&[9.0, 1.0, 20.0, 4.0, 24.0]), Medium::Screen);
+        let dot = shapes(&file(&[&[9.0, 1.0, 20.0, 4.0, 24.0]]), Medium::Screen);
         assert!(dot.iter().all(|s| s.width == 0.0));
     }
 
@@ -375,7 +367,7 @@ mod tests {
     /// without draws with it.
     #[test]
     fn the_callers_pen_comes_back() {
-        let f = file(&[9.0, 1.0, 20.0, 4.0, 56.0]);
+        let f = file(&[&[9.0, 1.0, 20.0, 4.0, 56.0]]);
         let doc = Document::new(&f);
         let item = doc.item(ItemId(1)).expect("the symbol");
         let mut stream = Stream::default();
@@ -393,7 +385,7 @@ mod tests {
 
     #[test]
     fn missing_symbols_show_a_box_on_the_screen_only() {
-        let missing = file(&[9.0, 1.0, 20.0, 4.0, 710.0]);
+        let missing = file(&[&[9.0, 1.0, 20.0, 4.0, 710.0]]);
         let list = crate::render(&Document::new(&missing));
         let shapes: Vec<&Shape> = list.shapes.iter().filter(|s| s.source == Some(ItemId(1))).collect();
         assert_eq!(shapes.len(), 1);

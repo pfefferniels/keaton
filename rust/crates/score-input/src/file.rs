@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use score_format::{Item, Word};
+use score_format::Item;
 
 use crate::notes::Clef;
 use crate::{run_with_motives, ErrorKind, InputError, Motives, Neighbours, Options, Pass, Passes, Span};
@@ -47,7 +47,7 @@ impl StaffArgs {
     /// The code-8 staff item IN creates when staff `number` does not exist yet; the engine
     /// stores the values as typed, zeros included.
     pub fn staff_item(&self) -> Item {
-        Item::new([8.0, f32::from(self.number), self.left, self.offset, self.size, self.right].map(Word::from_f32).to_vec())
+        Item::from_values(&[8.0, f32::from(self.number), self.left, self.offset, self.size, self.right])
     }
 }
 

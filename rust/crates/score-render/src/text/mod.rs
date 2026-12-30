@@ -73,6 +73,12 @@ pub struct TextCall<'t> {
     pub current_font: Font,
 }
 
+/// The character `n` places after `0`, as the engine's CHAR(48 + n) gives it:
+/// the digit for 0 to 9, some other byte beyond.
+pub fn digit(n: i32) -> u8 {
+    (i32::from(b'0') + n) as u8
+}
+
 /// draw_text: the string's text records and symbol glyphs.
 pub fn draw_text(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, call: &TextCall<'_>) {
     if call.p3 < HIDDEN_P3 {
@@ -373,10 +379,10 @@ impl<'c> Text<'c> {
         let (sin, cos) = (real(radians.sin()), real(radians.cos()));
         let (dx, dy) = self.record_shift();
         let centre = Point::new(nint(f64::from(self.x)), nint(self.call.origin.y));
-        let (ox, oy) = (real(f64::from(at.x - centre.x)), real(f64::from(at.y - centre.y)));
-        let x = centre.x + nint(cos * ox + sin * oy);
-        let y = centre.y + nint(cos * oy - sin * ox);
-        Point::new(trunc(f64::from(x) + dx), trunc(f64::from(y) - dy))
+        let from_centre = at.shifted(centre.x.wrapping_neg(), centre.y.wrapping_neg());
+        let (ox, oy) = (real(f64::from(from_centre.x)), real(f64::from(from_centre.y)));
+        let turned = centre.shifted(nint(cos * ox + sin * oy), nint(cos * oy - sin * ox));
+        Point::new(trunc(f64::from(turned.x) + dx), trunc(f64::from(turned.y) - dy))
     }
 
     /// What the rotation adds to x and takes from y after the turn: the
@@ -454,7 +460,7 @@ impl<'c> Text<'c> {
         let context = ItemContext { code: TEXT_ITEM, pixels: 0, ..ItemContext::of(item) };
         let call = SymbolCall { number, size_x, size_y, thickness: 0, rotation: 0.0 };
         if !self.rotated() {
-            let origin = Pos::new(f64::from(at.x - recto), self.call.origin.y);
+            let origin = Pos::new(f64::from(at.shifted(-recto, 0).x), self.call.origin.y);
             draw_library_symbol(doc, &context, canvas, origin, self.step, &call);
             return;
         }
@@ -463,7 +469,7 @@ impl<'c> Text<'c> {
         // turned about itself. (The engine draws it at the unturned position
         // and, in a text item, turns it about (150·P3, Y_POS).)
         let (dx, dy) = self.record_shift();
-        let origin = Pos::new(f64::from(at.x - recto) - dx, f64::from(at.y) + dy);
+        let origin = Pos::new(f64::from(at.shifted(-recto, 0).x) - dx, f64::from(at.y) + dy);
         let start = canvas.buffer_mut().len();
         draw_library_symbol(doc, &context, canvas, origin, self.step, &call);
         rotate_points(&mut canvas.buffer_mut()[start..], origin.to_point(), self.call.rotation);
@@ -496,7 +502,7 @@ const DEGREE: f32 = 57.29578;
 
 fn push_string(runs: &mut [(TextStyle, Vec<TextString>)], at: Point, text: String) {
     if let Some((_, strings)) = runs.last_mut() {
-        strings.push(TextString { at: Point::new(at.x, at.y - RECORD_DROP), text });
+        strings.push(TextString { at: at.shifted(0, -RECORD_DROP), text });
     }
 }
 
@@ -593,20 +599,13 @@ mod tests {
     use crate::display::{DisplayList, ItemId};
     use crate::document::{Medium, Options};
     use crate::render;
+    use crate::testing::file;
     use score_format::{Item, MusFile, Word};
-
-    /// A file without items: every staff is a size-1 staff.
-    fn empty_file() -> MusFile {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        MusFile::parse(&bytes).expect("an empty file parses")
-    }
 
     /// The engine's JR offsets (Times, P3 units).
     #[test]
     fn right_bearings_match_the_engine() {
-        let file = empty_file();
+        let file = MusFile::empty();
         let doc = Document::new(&file);
         let bearing = |text: &[u8], width: f32| {
             let call = TextCall { text, staff: 1, width, ..TextCall::default() };
@@ -628,16 +627,13 @@ mod tests {
     /// Staff 1 and a text item on `staff` at P3 = 50 with `text` and the
     /// parameters `changes` (P14 = -1 needs P16).
     fn text_file(staff: f32, text: &[u8], changes: &[(usize, f32)]) -> MusFile {
-        let mut file = empty_file();
-        let words = |params: &[f32]| params.iter().map(|&p| Word::from_f32(p)).collect::<Vec<_>>();
+        let mut file = file(&[]);
         let mut params = vec![16.0, staff, 50.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, text.len() as f32, 0.0];
         changes.iter().for_each(|&(n, v)| {
             params.resize(params.len().max(n), 0.0);
             params[n - 1] = v;
         });
-        let mut padded = text.to_vec();
-        padded.resize(text.len().div_ceil(4) * 4, b' ');
-        file.items = vec![Item::new(words(&[8.0, 1.0, 0.0, 0.0, 1.0])), Item::with_text(words(&params), padded)];
+        file.items.push(Item::with_text(params.into_iter().map(Word::from_f32).collect(), text.to_vec()));
         file
     }
 

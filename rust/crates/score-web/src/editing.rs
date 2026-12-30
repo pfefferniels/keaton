@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use score_edit::clipboard::Placement;
 use score_edit::{Change, EditError};
-use score_format::{CountWidth, Item, MusFile};
+use score_format::{Item, MusFile};
 use score_render::ItemId;
 use wasm_bindgen::prelude::*;
 
@@ -24,12 +24,7 @@ fn indices(items: &[ItemId]) -> Vec<u32> {
 
 /// `items` as a `.mus` file of their own, the form copied items travel in.
 fn clip_file(items: Vec<Item>) -> Vec<u8> {
-    let file = MusFile { items, ..MusFile::empty() };
-    let bytes = file.to_bytes();
-    if (bytes.len() - 2) / 4 <= usize::from(u16::MAX) {
-        return bytes;
-    }
-    MusFile { width: CountWidth::Long, ..file }.to_bytes()
+    MusFile { items, ..MusFile::empty() }.to_bytes()
 }
 
 /// What an action did.

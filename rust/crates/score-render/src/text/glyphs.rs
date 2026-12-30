@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn ascii_codes_index_the_metric_tables() {
-        assert_eq!([b'0', b'A', b'.', b'a', b' ', b'#', b'@'].map(char_code), [0, 10, 36, 40, 94, 132, 140]);
+        assert_eq!(b"0A.a #@".map(char_code), [0, 10, 36, 40, 94, 132, 140]);
         assert_eq!(char_code(b'_'), UNDERSCORE);
         assert_eq!(glyph_char(char_code(b'z')), b'z');
     }

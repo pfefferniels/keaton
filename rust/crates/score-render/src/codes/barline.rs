@@ -20,7 +20,7 @@ use crate::staff::{Staff, STEP_UNIT, UNITS_PER_SCALE_STEP};
 use crate::symbols::{draw_clef, ItemContext};
 use crate::text::Font;
 use score_format::Item;
-use crate::units::{constant, real, trunc, Pos};
+use crate::units::{constant, integer, real, Pos};
 
 /// The highest staff number a barline may reach.
 const LAST_STAFF: i32 = 256;
@@ -90,12 +90,12 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 /// [`render`] places it, for an editor's handle on its top.
 pub fn reach(doc: &Document<'_>, item: ItemRef<'_>) -> (Pos, Pos, i32) {
     let low = doc.staff_of(item);
-    let span = match trunc(f64::from(item.p(4))) {
+    let span = match item.ip(4) {
         999 => doc.staves.highest().unwrap_or(item.staff()) - item.staff() + 1,
         span => span.abs(),
     };
     let span = span.min(LAST_STAFF - low.number + 1).max(1);
-    let kind = if item.p(4) < 0.0 { DASHED } else { trunc(f64::from(item.p(5))) };
+    let kind = if item.p(4) < 0.0 { DASHED } else { item.ip(5) };
     let (bottom_level, top_level) = match kind {
         SQUARE_BRACKET => (7.0, 7.0),
         k if k >= BRACKET => (1.0, 13.0),
@@ -116,11 +116,11 @@ pub fn reach(doc: &Document<'_>, item: ItemRef<'_>) -> (Pos, Pos, i32) {
 }
 
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
-    let mut kind = trunc(f64::from(item.p(5)));
+    let mut kind = item.ip(5);
     if kind == TWO_BAR_REPEAT {
         kind = 0;
     }
-    let mut span = trunc(f64::from(item.p(4)));
+    let mut span = item.ip(4);
     let mut p4 = item.p(4);
     let (mut p10, mut p11) = (item.p(10), item.p(11));
     if span == 999 {
@@ -166,7 +166,7 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
         unit,
         span,
         low,
-        ip8: trunc(f64::from(item.p(8))),
+        ip8: item.ip(8),
         p4,
         dash,
     };
@@ -241,7 +241,7 @@ impl Barline {
         let staff = &self.low;
         let top_level = real((self.top - f64::from(staff.level0)) / (staff.step * 7.0));
         let default = |p: f32, value: f32| if p == 0.0 { value } else { p };
-        let thickness = match trunc(f64::from(item.p(6))) {
+        let thickness = match item.ip(6) {
             0 => 1,
             ip6 => ip6,
         };
@@ -311,7 +311,7 @@ impl Barline {
         };
         let at = Pos::new(self.x_pos, real(self.bottom - step * 21.0));
         // draw_clef reads IP4 (mini clefs) and IP10 (pixels); the brace routine sets IP10 = 0.
-        let context = ItemContext { ip4: trunc(f64::from(self.p4)), pixels: 0, ..ItemContext::of(item) };
+        let context = ItemContext { ip4: integer(self.p4), pixels: 0, ..ItemContext::of(item) };
         draw_clef(doc, &context, canvas, at, step, BRACE_SYMBOL, (width, height));
     }
 
@@ -357,7 +357,7 @@ impl Barline {
     /// (x lower, yz upper). Leaves IP8 = 0.
     fn dots(&mut self, doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>, f: f64) {
         let x = real(self.unit * f + self.x_pos);
-        let (lower, rise) = match trunc(f64::from(item.p(16))) {
+        let (lower, rise) = match item.ip(16) {
             0 => (6, 2),
             xyz => (xyz / 100, xyz % 100 - xyz / 100),
         };
@@ -476,22 +476,14 @@ fn gap(item: ItemRef<'_>, bar: &Barline, canvas: &mut Canvas<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use score_format::{Item, MusFile, Word};
-
     use super::*;
-    use crate::display::{print_pen, ItemId, Shape, ShapeKind};
+    use crate::display::{print_pen, Shape, ShapeKind};
     use crate::document::{Medium, Options};
+    use crate::testing::{file, shapes_with};
 
     /// The shapes of `item` after a size-1 staff 1, drawn for `options`.
     fn shapes(item: &[f32], options: Options) -> Vec<Shape> {
-        let trailer = [0.0_f32, 0.0, 6.0, 0.0, 5.0, -9999.0];
-        let mut bytes = (trailer.len() as u16).to_le_bytes().to_vec();
-        bytes.extend(trailer.iter().flat_map(|w| w.to_le_bytes()));
-        let mut file = MusFile::parse(&bytes).expect("an empty file parses");
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(item)];
-        let list = crate::render(&Document::with_options(&file, options));
-        list.shapes.into_iter().filter(|s| s.source == Some(ItemId(1))).collect()
+        shapes_with(&file(&[item]), 1, options)
     }
 
     #[test]

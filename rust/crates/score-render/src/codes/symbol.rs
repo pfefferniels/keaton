@@ -21,10 +21,10 @@ use crate::document::{Document, ItemRef};
 use crate::symbols::library::{is_missing, is_text_symbol, library_unit, normal_size, shows_missing};
 use crate::symbols::{self, ItemContext, SymbolCall, TextSymbolCall};
 use crate::text::{self, draw_text, Font, TextCall};
-use crate::units::{amod, constant, real, trunc};
+use crate::units::{amod, constant, integer, real};
 
 pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
-    let ip = |n: usize| trunc(f64::from(item.p(n)));
+    let ip = |n: usize| item.ip(n);
     let number = ip(5).max(0);
     let call = SymbolCall {
         number,
@@ -153,7 +153,7 @@ fn term_call<'t>(doc: &Document<'_>, item: ItemRef<'_>, text: &'t [u8], current_
         spread: if p(16) != 0.0 { p(16) } else { TERM_SCALE },
         width: scaled(size_x),
         height: scaled(size_y),
-        font_override: trunc(f64::from(p(8))),
+        font_override: integer(p(8)),
         rotation: p(9),
         space: if p(17) != 0.0 { p(17) } else { p(10) },
         shift: 0.0,
@@ -165,7 +165,7 @@ fn term_call<'t>(doc: &Document<'_>, item: ItemRef<'_>, text: &'t [u8], current_
 /// The font a code-9 item leaves loaded (draw_item makes it the
 /// current font): that of the last text record a term or text symbol draws.
 pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
-    let number = trunc(f64::from(item.p(5))).max(0);
+    let number = item.ip(5).max(0);
     if TERMS.contains(&number) {
         let text = TermLibrary::bundled().term(number)?;
         text::font_loaded(doc, &term_call(doc, item, text, Font::TIMES))

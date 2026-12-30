@@ -9,12 +9,16 @@
 
 use std::collections::BTreeMap;
 
+use score_format::total_order;
+
 use crate::events::LONG_VALUE;
 use crate::num::{amod, wide};
 use crate::rows::{Row, BARLINE, METER};
 
 /// Accidental widths by P5 mod 10.
 const ACCIDENTAL: [f32; 12] = [0.0, 1.0, 4.2, 4.6, 4.2, 5.7, 4.6, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// Entries beyond this x are left out of the widths.
+const FURTHEST: f32 = 9999.0;
 /// The kind of an anchor that stands for the start or end of the staff.
 const VIRTUAL: i32 = -99;
 
@@ -82,6 +86,10 @@ impl<'a> GracePass<'a> {
         self.e = vec![Entry { x: 0.0, item: None, staff: 0, mark: 0, kind: 0, left: 0.0, right: 0.0 }];
         self.collect_bars();
         self.collect_groups();
+        if self.e.len() == 1 {
+            // The grace notes are on staves the line-up passed over.
+            return;
+        }
         self.snap();
         self.provisional();
         self.barlines_between();
@@ -190,28 +198,21 @@ impl<'a> GracePass<'a> {
         }
     }
 
+    /// Entries less than 0.01 apart move to the x of the first of them.
     fn snap(&mut self) {
-        let len = self.e.len();
-        for k in 1..len.saturating_sub(1) {
+        for k in 1..self.e.len() {
             let v = self.e[k].x;
-            for m in k + 1..len {
-                if (wide(self.e[m].x) - wide(v)).abs() < wide(0.01) {
-                    self.e[m].x = v;
-                }
-            }
+            let near = |later: &&mut Entry| (wide(later.x) - wide(v)).abs() < wide(0.01);
+            self.e[k + 1..].iter_mut().filter(near).for_each(|later| later.x = v);
         }
     }
 
     /// Grace notes provisionally 0.11 apart in front of their after anchor.
     fn provisional(&mut self) {
-        let mut c = self.e.len() - 1;
+        let last = self.e.len() - 1;
         let mut prev = 0.0f32;
-        let mut cur = self.e[c].x;
-        loop {
-            c -= 1;
-            if c == 0 {
-                return;
-            }
+        let mut cur = self.e[last].x;
+        for c in (1..last).rev() {
             if self.e[c].kind < 0 {
                 prev = 0.0;
                 cur = self.e[c].x;
@@ -346,24 +347,12 @@ impl<'a> GracePass<'a> {
         (left, right)
     }
 
-    /// Entry indices by x (the last of equal minima first); marks negated.
+    /// Entry indices by x, the last of equal ones first; negates their marks.
     fn sort(&mut self) -> Vec<usize> {
-        let mut order = Vec::new();
-        loop {
-            let mut best = 9999.0f32;
-            let mut at = 0;
-            for c in 1..self.e.len() {
-                if !(self.e[c].mark < 0 || best < self.e[c].x) {
-                    best = self.e[c].x;
-                    at = c;
-                }
-            }
-            if at == 0 {
-                return order;
-            }
-            order.push(at);
-            self.e[at].mark = -self.e[at].mark;
-        }
+        let mut order: Vec<usize> = (1..self.e.len()).rev().filter(|&c| self.e[c].x <= FURTHEST).collect();
+        order.sort_by(|&a, &b| total_order(self.e[a].x, self.e[b].x));
+        order.iter().for_each(|&c| self.e[c].mark = -self.e[c].mark);
+        order
     }
 
     /// Entries at the same x share the largest widths.

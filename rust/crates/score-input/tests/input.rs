@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use score_format::Item;
-use score_input::InputFile;
+use score_input::{run, InputFile, Options, Passes};
 
 const CASES: &str = include_str!("input_cases.txt");
 const EXPECTED: &str = include_str!("input_expected.txt");
@@ -21,7 +21,7 @@ fn blocks(text: &str) -> Vec<(&str, &str)> {
 }
 
 fn params(item: &Item) -> Vec<f32> {
-    item.params().iter().map(|w| w.as_f32()).collect()
+    item.values()
 }
 
 fn format(params: &[f32]) -> String {
@@ -63,4 +63,17 @@ fn input_gives_the_expected_items() {
         })
         .collect();
     assert!(failures.is_empty(), "{} of {} cases differ:\n{}", failures.len(), cases.len(), failures.join("\n"));
+}
+
+/// Slips of the pen that ask for something endless, such as a slur to note 501.
+#[test]
+fn mistyped_lines_come_to_an_end() {
+    let lines = [
+        ["BA/SO/G3/BS/AF/AN4/RD/SD/AN/CS3;", "32/E/G;", "C- 1.25 1/S 2:3/ACT 1;", "1 2;S", "2 3;"],
+        ["SU/G3/A/B/C4/D/E/F/G/A/B/C5/D/E/F/G/A/B/C6;", "32/4/8..;", "O 1 1;", "B;", "1 2/501 3/+2 3;"],
+        ["SD/G3/-A/B/C4/:/E$/F/G/A/B/CC5/D/E/F/G/A/B/C6;", "T/16/32/1/T/S/8./1/12/12/8/G;", ";", "1 3/-305 7/9 -11;", ";"],
+    ];
+    for [notes, rhythms, marks, beams, slurs] in lines {
+        let _items_or_error = run(&Passes { notes, rhythms, marks, beams, slurs }, &Options::default());
+    }
 }

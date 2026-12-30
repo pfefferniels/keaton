@@ -55,7 +55,7 @@ impl Region {
     /// up through staves) takes the whole width.
     pub fn from_page_box(file: &MusFile, corner: (f64, f64), other: (f64, f64)) -> Self {
         let doc = score_render::Document::new(file);
-        let used: Vec<i32> = file.items.iter().map(|item| item.param(2) as i32).collect();
+        let used: Vec<i32> = file.items.iter().map(|item| item.staff()).collect();
         let origin = page_offset(VERSO_STAFF);
         let (x0, x1) = (corner.0.min(other.0) - f64::from(origin.x), corner.0.max(other.0) - f64::from(origin.x));
         let recto = x0 > RECTO_SEARCH || x1 > RECTO_SEARCH;

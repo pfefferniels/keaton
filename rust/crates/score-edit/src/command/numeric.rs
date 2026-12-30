@@ -47,9 +47,9 @@ fn pair(p: f32, value: f32) -> Result<ParamOp, EditError> {
         return Err(EditError::NoSuchParam(p));
     }
     let whole = p as u32;
-    if whole >= TRANSFER_FACTOR && whole % TRANSFER_FACTOR == 0 {
+    if whole >= TRANSFER_FACTOR && whole.is_multiple_of(TRANSFER_FACTOR) {
         Ok(ParamOp::Copy { to: param_number((whole / TRANSFER_FACTOR) as f32)?, from: param_number(value)? })
-    } else if whole >= RELATIVE_FACTOR && whole % RELATIVE_FACTOR == 0 {
+    } else if whole >= RELATIVE_FACTOR && whole.is_multiple_of(RELATIVE_FACTOR) {
         Ok(ParamOp::Add { n: param_number((whole / RELATIVE_FACTOR) as f32)?, delta: value })
     } else {
         Ok(ParamOp::Set { n: param_number(p)?, value })

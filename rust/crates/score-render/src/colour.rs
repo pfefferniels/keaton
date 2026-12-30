@@ -70,6 +70,7 @@ mod tests {
     use super::*;
     use crate::display::ItemId;
     use crate::document::{Document, Options};
+    use crate::testing::file;
     use score_format::{Item, MusFile, Word};
 
     fn printed_rgb(p26: f32, medium: Medium) -> (u8, u8, u8) {
@@ -147,9 +148,8 @@ mod tests {
             if code == 1.0 {
                 params.push(1.0);
             }
-            let words = |params: &[f32]| params.iter().map(|&p| Word::from_f32(p)).collect::<Vec<_>>();
-            let mut file = MusFile::empty();
-            file.items = vec![Item::new(words(&[8.0, 1.0, 0.0, 0.0, 1.0])), Item::with_text(words(&params), text)];
+            let mut file = file(&[]);
+            file.items.push(Item::with_text(params.into_iter().map(Word::from_f32).collect(), text));
             for medium in [Medium::Screen, Medium::Print] {
                 let doc = Document::with_options(&file, Options { medium, staff_numbers: false });
                 let list = crate::render(&doc);
@@ -172,8 +172,7 @@ mod tests {
         let opacity_with = |code: f32, p24: f32| {
             let mut params = [0.0; 26];
             (params[0], params[23], params[24]) = (code, p24, 0.4);
-            let mut file = MusFile::empty();
-            file.items = vec![Item::new(params.iter().map(|&p| Word::from_f32(p)).collect())];
+            let file = MusFile { items: vec![Item::from_values(&params)], ..MusFile::empty() };
             let doc = Document::new(&file);
             let opacity = doc.items().next().unwrap().opacity();
             opacity
@@ -186,12 +185,10 @@ mod tests {
 
     #[test]
     fn ledger_lines_go_with_the_staff() {
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
         let mut note = vec![0.0; 26];
         note[..7].copy_from_slice(&[1.0, 1.0, 20.0, 1.0, 10.0, 0.0, 1.0]);
         note[24] = 0.4;
-        let mut file = MusFile::empty();
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(&note)];
+        let file = file(&[&note]);
         let list = crate::render(&Document::new(&file));
         let opacities: Vec<f32> = list.shapes.iter().filter(|s| s.source == Some(ItemId(1))).map(|s| s.opacity).collect();
         assert_eq!(opacities[0], 1.0);

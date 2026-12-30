@@ -30,7 +30,7 @@ pub fn render(doc: &Document<'_>, item: ItemRef<'_>, canvas: &mut Canvas<'_>) {
     }
     let at = doc.position(item);
     let step = doc.staff_of(item).step;
-    if trunc(f64::from(item.p(11))) == BOUNDING_BOX_READ {
+    if item.ip(11) == BOUNDING_BOX_READ {
         bounding_box(item, at, step, canvas);
     } else {
         placeholder(item, at, step, canvas);
@@ -89,20 +89,13 @@ fn placeholder(item: ItemRef<'_>, at: Pos, step: f64, canvas: &mut Canvas<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::display::ItemId;
-    use crate::document::{Medium, Options};
-    use crate::Document;
-    use score_format::{Item, MusFile, Word};
+    use crate::document::Medium;
+    use crate::testing::{file, on, shapes_with};
 
     #[test]
     fn the_box_shows_on_the_screen_only() {
-        let words = |params: &[f32]| Item::new(params.iter().map(|&p| Word::from_f32(p)).collect());
-        let mut file = MusFile::empty();
-        file.items = vec![words(&[8.0, 1.0, 0.0, 0.0, 1.0]), words(&[15.0, 1.0, 20.0, 4.0])];
-        let boxes = |medium: Medium| {
-            let list = crate::render(&Document::with_options(&file, Options { medium, ..Options::default() }));
-            list.shapes.iter().filter(|s| s.source == Some(ItemId(1))).count()
-        };
+        let picture = file(&[&[15.0, 1.0, 20.0, 4.0]]);
+        let boxes = |medium: Medium| shapes_with(&picture, 1, on(medium)).len();
         assert_eq!(boxes(Medium::Screen), 1);
         assert_eq!(boxes(Medium::Print), 0);
     }

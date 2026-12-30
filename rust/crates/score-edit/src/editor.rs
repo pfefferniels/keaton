@@ -186,7 +186,7 @@ impl Editor {
     /// within `radius` page units if given.
     pub fn pick_at(&self, x: f64, y: f64, radius: Option<f64>) -> Option<ItemId> {
         let staves = RenderDocument::new(self.doc.file()).staves;
-        let items = self.doc.file().items.iter().map(|item| (item, staves.get(item.param(2) as i32)));
+        let items = self.doc.file().items.iter().map(|item| (item, staves.get(item.staff())));
         pick::nearest(items, PagePoint { x, y }, radius).and_then(|i| self.doc.id_at(i))
     }
 
@@ -456,7 +456,7 @@ impl Editor {
             .iter()
             .filter_map(|&id| {
                 let start = self.doc.item(id)?.clone();
-                let staff = staves.get(start.param(2) as i32);
+                let staff = staves.get(start.staff());
                 Some(Dragged { id, start, staff })
             })
             .collect();
