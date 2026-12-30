@@ -308,7 +308,7 @@ impl Score {
     /// from 1 up.
     #[wasm_bindgen(js_name = insertItem)]
     pub fn insert_item(&mut self, params: Vec<f32>, label: &str) -> Result<Outcome, JsError> {
-        if params.len() < 4 || params[0] < 1.0 {
+        if params.len() < 4 || !params.first().is_some_and(|&code| code >= 1.0) {
             return Err(JsError::new("a new item needs a code and P2 to P4"));
         }
         let result = self.0.editor_mut().insert_item(&params, label);

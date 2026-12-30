@@ -2,7 +2,7 @@
 
 use score_format::{Item, MusFile};
 use score_input::notes::Clef;
-use score_input::{run_with_motives, InputError, Motives, Neighbours, Options, Passes, StaffArgs};
+use score_input::{run_with_motives, InputError, Motives, Neighbours, Options, Passes, Span, StaffArgs};
 use score_render::codes;
 use wasm_bindgen::prelude::*;
 
@@ -22,21 +22,19 @@ pub struct PassError {
     pub message: String,
 }
 
-/// The UTF-16 code units of `text` before byte `byte`, not counting a
-/// character that the byte lies in; past the end, all of them.
-fn utf16_offset(text: &str, byte: usize) -> usize {
-    text[..text.floor_char_boundary(byte)].encode_utf16().count()
+/// The UTF-16 code units of `text` before `span` and up to its end, all of
+/// a character that either lies in belonging to it; past the end of the
+/// text, up to there.
+fn utf16_range(text: &str, span: Span) -> (usize, usize) {
+    let units = |end: usize| text[..end].encode_utf16().count();
+    (units(text.floor_char_boundary(span.start)), units(text.ceil_char_boundary(span.end)))
 }
 
 /// `err` with its range as offsets into the text of its pass, one of `texts`.
 fn pass_error(texts: &[&str; 5], err: &InputError) -> PassError {
     let text = texts[err.pass.number() - 1];
-    PassError {
-        pass: err.pass.number(),
-        start: utf16_offset(text, err.span.start),
-        end: utf16_offset(text, err.span.end),
-        message: err.to_string(),
-    }
+    let (start, end) = utf16_range(text, err.span);
+    PassError { pass: err.pass.number(), start, end, message: err.to_string() }
 }
 
 /// Whether `item` has code `code` and belongs to staff `staff`.
@@ -227,8 +225,10 @@ mod tests {
     }
 
     #[test]
-    fn offsets_count_utf16_units() {
-        assert_eq!(["é/x", "𝄞/x"].map(|text| utf16_offset(text, text.len() - 1)), [2, 3]);
-        assert_eq!([0, 1, 2, 99].map(|byte| utf16_offset("é/x", byte)), [0, 0, 1, 3]);
+    fn ranges_count_utf16_units_and_whole_characters() {
+        let range = |text, start, end| utf16_range(text, Span { start, end });
+        assert_eq!((range("é/x", 3, 4), range("𝄞/x", 5, 6)), ((2, 3), (3, 4)));
+        assert_eq!((range("é/x", 0, 1), range("é/x", 1, 1)), ((0, 1), (0, 1)), "an end within a character");
+        assert_eq!(range("é/x", 99, 99), (3, 3));
     }
 }

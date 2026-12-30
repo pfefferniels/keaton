@@ -627,7 +627,7 @@ fn peer_sizes(doc: &Document<'_>, item: ItemRef<'_>, sizes: &Sizes) -> Vec<f32> 
     let mut found: Vec<f32> = doc
         .items()
         .filter(|other| other.code() == item.code() && other.id != item.id)
-        .map(|other| width_of(other.p(sizes.x), sizes).1)
+        .map(|other| width_of(other.p(sizes.x), sizes).2)
         .filter(|&s| s > 0.0)
         .collect();
     if sizes.zero > 0.0 {
@@ -1073,6 +1073,20 @@ mod tests {
         let pull = dot(arm, arm).sqrt() * 0.1;
         assert_eq!(near(1.95, pull), Adjusted { values: vec![(6, -2.0)], readout: "Size 2 · as another".into() });
         assert_eq!(near(0.0, 1.0).values, [(6, -0.05)]);
+    }
+
+    /// Peers count by their size alone, whatever sign and parts share its
+    /// parameter; items of other codes do not.
+    #[test]
+    fn peer_sizes_are_those_of_the_other_items_of_the_code() {
+        let symbol = |p6: f32| [9.0, 1.0, 50.0, 5.0, 31.0, p6];
+        let file = file_with(&[STAFF, &symbol(3.0), &symbol(2.0), &symbol(-1.5), &symbol(0.0), &[12.0, 1.0, 50.0, 5.0, 0.0, 7.0]]);
+        let found = handles(&file, 1);
+        let peers = found.handles.iter().find_map(|h| match &h.action {
+            Action::Scale(scaling) => Some(scaling.peers.clone()),
+            _ => None,
+        });
+        assert_eq!(peers, Some(vec![1.0, 1.5, 2.0]));
     }
 
     /// The same drag of a box's corner sets width and height apart, or keeps
