@@ -21,9 +21,9 @@ export function nextName(name: string, taken: Iterable<string>): string {
   const used = new Set([...taken].map((n) => n.toLowerCase()));
   const [, stem = name, extension = ''] = /^(.*?)(\.[^.]*)?$/.exec(name) ?? [];
   const [, base = stem, digits = ''] = /^(.*?)(\d*)$/.exec(stem) ?? [];
-  let number = digits ? Number(digits) : 1;
+  let number = BigInt(digits || 1);
   for (;;) {
-    number += 1;
+    number += 1n;
     const candidate = `${base}${String(number).padStart(digits.length, '0')}${extension || '.mus'}`;
     if (!used.has(candidate.toLowerCase())) return candidate;
   }

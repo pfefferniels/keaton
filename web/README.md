@@ -26,6 +26,8 @@ The same build is the Mac app (`desktop/README.md`): `src/desktop.ts` finds Taur
 
 Environment variables: `CARGO_TARGET_DIR` (default `rust/target`), `WASM_PROFILE` (default `release`).
 
+Checks: `npm test` (the modules, after `npm run wasm`), `npm run check-fields` (the side panel's settings), and `npm run build && npm run smoke` (the built app in a browser).
+
 Frame times while dragging: `npm run build && npm run perf [FILE.mus …]` (default the largest sample); it fails if a frame during the drag takes more than 50 ms. Drags re-render only the moved items (`rust/crates/score-web/src/live.rs`); the full render follows on drop.
 
 Screenshots of the built app: `npm run build && node scripts/screenshots.mjs OUT_DIR [name='sample=mozart.mus&zoom=200' …]` (needs `npx playwright install chromium` once).
@@ -73,11 +75,14 @@ The page is drawn by the Rust renderer alone. The app bar holds Undo and Redo, t
 | Path | What |
 |---|---|
 | `src/main.ts` | app state, file handling, controls |
+| `src/page.ts`, `src/pages.ts` | one page of the score and its unsaved edits; the pages opened together, their names and tabs |
 | `src/editor.ts` | the editing operations the UI uses, backed by score-edit through score-web |
 | `src/interaction.ts` | pointer, touch and keyboard gestures → editor calls; presses in an insertion mode |
+| `src/gestures.ts`, `src/keys.ts` | what gestures and keys come to, apart from the events: selections, glides, commands |
 | `src/tools.ts` | the insertion modes: their keys, options and the parameters of the items they put down |
 | `src/toolbar.ts` | the palette of modes beside the page, the bar of the mode's options, their keys |
 | `src/preview.ts` | where an insertion mode's item would go, drawn over the page |
+| `src/insertion.ts` | what a press in an insertion mode comes to: the preview, the ends of the new item |
 | `src/question.ts` | a group command's question over the page, answered with the mouse or numbers |
 | `src/handles.ts` | the selected item's handles: placing, hit-testing, cursors, painting |
 | `src/guides.ts` | smart guides: what a drag lines up with, snapping, painting |
@@ -91,13 +96,19 @@ The page is drawn by the Rust renderer alone. The app bar holds Undo and Redo, t
 | `src/paint.ts` | display-list painter |
 | `src/display.ts` | decoding of score-web's flat display-list encoding |
 | `src/view.ts` | page ↔ device transform, zoom levels |
+| `src/staves.ts`, `src/items.ts` | the staves and items of a page: levels, ledger lines, the clef in force |
 | `src/panel.ts` | side panel: the selected item's actions and settings, the grip that sizes it under the page |
 | `src/item-fields.ts` | the settings of each item code: labels, controls, and how they read and write the parameters |
 | `src/fonts.ts`, `src/fonts.css` | engine font names → bundled faces |
 | `src/desktop.ts` | the desktop app's side: file panels, files, alerts, the menu bar's commands, files opened from outside, closing |
 | `src/mcp.ts` | the desktop app's MCP server: the tools AI assistants read and edit the open score with (`desktop/README.md`); `window.keaton.mcp` answers its messages in any build, for tests |
 | `src/mcp-script.ts` | the MCP tool `run_script`: JavaScript an assistant writes, run against an API over the page shown as one undo step |
+| `src/mcp-rpc.ts`, `src/mcp-args.ts` | the protocol’s messages; the arguments of the tools, read and checked |
+| `src/mcp-items.ts`, `src/mcp-settings.ts` | items as assistants name, read and change them; the side panel’s settings by name |
+| `src/mcp-dialog.ts`, `src/command-list.ts` | the desktop app’s MCP dialog; the `?` dialog with every command, the keys and gestures |
 | `src/print.ts`, `src/svg-fonts.ts` | print and SVG export: the page's SVG in the document for print, its faces embedded in exported files |
+| `src/memo.ts`, `src/files.ts`, `src/dom.ts`, `src/errors.ts` | small helpers: remembered results, bytes and file names, elements, messages |
 | `scripts/` | wasm build, asset copy, screenshots, the smoke test (`smoke.mjs`), the demo videos (`demo.mjs`, `demo/`) |
+| `test/` | unit tests of the modules, without a browser (`npm test`) |
 
 The flat encoding (`Uint32Array` shape records, `Int32Array` coordinates, text runs as JSON) is documented in `rust/crates/score-web/src/encode.rs`.
