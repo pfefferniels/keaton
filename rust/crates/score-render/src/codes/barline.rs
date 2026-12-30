@@ -127,7 +127,7 @@ pub fn reach(doc: &Document<'_>, item: ItemRef<'_>) -> (Pos, Pos, i32) {
         span => span.abs(),
     };
     let span = span.min(LAST_STAFF - low.number + 1).max(1);
-    let kind = if item.p(4) < 0.0 { DASHED } else { item.ip(5) };
+    let kind = if item.ip(4) < 0 { DASHED } else { item.ip(5) };
     let (bottom_level, top_level) = end_levels(kind);
     let level = |n: usize, default: f64| match item.p(n) {
         _ if item.ip(4) == ALL_STAVES => default,
@@ -566,5 +566,6 @@ mod tests {
         assert_eq!(reached(&[14.0, 1.0, 100.0, 999.0]), (bottom, top(4.0), 4));
         assert_eq!(reached(&[14.0, 1.0, 100.0, 500.0]).2, LAST_STAFF);
         assert_eq!(reached(&[14.0, 1.0, 100.0, 1.0, 9.0]), (bottom - 350.0, top(1.0) + 350.0, 1), "a bracket");
+        assert_eq!(reached(&[14.0, 1.0, 100.0, -0.5, 9.0]), (bottom - 350.0, top(1.0) + 350.0, 1), "P4 counts whole staves, so this one is not invisible");
     }
 }

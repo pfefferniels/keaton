@@ -146,7 +146,7 @@ fn general_pause<'t>(doc: &Document<'_>, call: &TextSymbolCall, base: TextCall<'
     let x = real(((f64::from(call.p16) + f64::from(p3)) - indent) * page::P3_UNIT);
     TextCall {
         origin: Pos::new(x, y),
-        font_override: GP_FONT_BASE + call.p14 as i32,
+        font_override: GP_FONT_BASE.saturating_add(call.p14 as i32),
         spread: 0.0,
         rotation,
         ..base

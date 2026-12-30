@@ -182,6 +182,7 @@ pub fn font_loaded(doc: &Document<'_>, item: ItemRef<'_>) -> Option<Font> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{file, shapes};
 
     #[test]
     fn terms_follow_line_order() {
@@ -202,6 +203,15 @@ mod tests {
         let doc = Document::new(&file);
         let item = doc.items().find(|i| i.code() == crate::codes::SYMBOL).expect("a code-9 item");
         font_loaded(&doc, item)
+    }
+
+    #[test]
+    fn a_font_number_too_large_to_exist_still_draws_the_symbol() {
+        let mut item = [0.0; 14];
+        item[..5].copy_from_slice(&[9.0, 1.0, 50.0, 0.0, 276.0]);
+        item[13] = 1e10;
+        let drawn = |item: &[f32]| shapes(&file(&[&[8.0, 1.0], item]), 1).len();
+        assert_eq!(drawn(&item), drawn(&item[..13]));
     }
 
     #[test]
