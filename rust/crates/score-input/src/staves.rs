@@ -7,16 +7,18 @@ const STAFF_CODE: i32 = 8;
 /// The highest staff number (MAX_STAFF).
 const LAST_STAFF: u16 = 256;
 
-/// A staff's place: STAFF_Y, the level of its P4 = 0, and its step.
+/// A staff's place, in engine units of 1/4000 inch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StaffPlace {
+    /// STAFF_Y, the height of its P4 = 0.
     pub y: f32,
+    /// Its size: 25 for a normal staff, a seventh of a scale step.
     pub step: f32,
 }
 
 impl StaffPlace {
-    /// A staff from its code-8 item: vertical offset P4 in its own scale steps, size P5
-    /// (0 for 1).
+    /// Staff `number` as its code-8 item places it: vertical offset P4 in its own scale
+    /// steps, size P5 (0 for 1).
     pub fn new(number: u16, offset: f32, size: f32) -> Self {
         let step = 25.0 * if size == 0.0 { 1.0 } else { size };
         let bottom = base(number) as f32 + offset * 7.0 * step;
@@ -28,7 +30,7 @@ impl StaffPlace {
         StaffPlace { y: (base(number) - 525) as f32, step: 25.0 }
     }
 
-    /// Staff `number` as the items place it.
+    /// Staff `number` as the first staff item for it places it, else at its default place.
     fn of(items: &[Item], number: u16) -> Self {
         items
             .iter()
@@ -57,6 +59,7 @@ pub struct Neighbours {
 }
 
 impl Neighbours {
+    /// The distances from `this` to the two others, in scale steps of `this`.
     fn between(this: StaffPlace, above: Option<StaffPlace>, below: Option<StaffPlace>) -> Self {
         let steps = |other: StaffPlace| (other.y - this.y) / (7.0 * this.step);
         Neighbours { above: above.map(steps), below: below.map(steps) }
@@ -83,5 +86,16 @@ mod tests {
     fn default_staves_are_18_steps_apart() {
         assert_eq!(Neighbours::defaults(1), Neighbours { above: Some(18.0), below: None });
         assert_eq!(Neighbours::defaults(2), Neighbours { above: Some(18.0), below: Some(-18.0) });
+    }
+
+    #[test]
+    fn staff_items_move_the_neighbours() {
+        let raised = Item::from_values(&[8.0, 2.0, 0.0, 3.0]);
+        assert_eq!(Neighbours::from_items(std::slice::from_ref(&raised), 1).above, Some(21.0));
+        // In steps of the staff itself: 42 of half the size between the bottom lines, and
+        // from there 3 to its own P4 = 0 and 6 to the other's.
+        let small = Item::from_values(&[8.0, 1.0, 0.0, 0.0, 0.5]);
+        let above = Neighbours::from_items(&[small, raised], 1).above.unwrap();
+        assert!((above - 39.0).abs() < 0.01, "{above}");
     }
 }

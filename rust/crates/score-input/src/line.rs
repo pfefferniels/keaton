@@ -16,8 +16,9 @@ use crate::{Neighbours, Options, Outline};
 pub(crate) const MIDDLE_LINE: i32 = 7;
 /// A normal stem is one octave long.
 pub(crate) const STEM: i32 = 7;
-const STEM_UP: i32 = 10;
-const STEM_DOWN: i32 = 20;
+/// Stem directions as P5 and P7 of beams hold them, in the tens.
+pub(crate) const STEM_UP: i32 = 10;
+pub(crate) const STEM_DOWN: i32 = 20;
 /// P10 of a chord note moved one head width to the right (stem up) or left (stem down).
 const SHIFT_RIGHT: f32 = 10.0;
 const SHIFT_LEFT: f32 = 20.0;
@@ -28,19 +29,36 @@ const CAUTIONARY: i32 = 100;
 /// P7 of the further heads of a grace chord (the stem head has 65).
 const GRACE_CHORD_MEMBER: f32 = 64.0;
 
-/// Builds an item; trailing zero parameters are dropped as the engine does.
+/// An item with these parameters, P1 first; trailing zeros are dropped as the engine does.
 pub(crate) fn item(params: &[f32]) -> Item {
     let used = params.iter().rposition(|p| *p != 0.0).map_or(0, |i| i + 1);
     Item::from_values(&params[..used])
 }
 
-/// A note or chord.
+/// The stem direction pass 1 gives a note or chord with its heads between levels `low` and
+/// `high`: down from the middle line up, unless `mode` fixes it.
+fn stem_down(mode: StemMode, low: i32, high: i32) -> bool {
+    match mode {
+        StemMode::Up => false,
+        StemMode::Down => true,
+        StemMode::Ordinary => low + high >= 2 * MIDDLE_LINE,
+    }
+}
+
+/// Heads sorted from the lowest level up, in the order from the top; heads on one level
+/// keep their order.
+fn from_the_top(heads: &[Head]) -> Vec<Head> {
+    heads.chunk_by(|a, b| a.level == b.level).rev().flatten().copied().collect()
+}
+
+/// A note or chord, with at least one head.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Note {
     pub x: f32,
     /// In item order: the head carrying the stem first (lowest first for an up stem).
     pub heads: Vec<Head>,
     pub rhythm: Rhythm,
+    /// The stem points down.
     pub down: bool,
     /// The stem direction the heads are laid out for (seconds, accidentals, dots); differs
     /// from `down` only after `turn_heads`.
@@ -54,6 +72,7 @@ pub(crate) struct Note {
     pub tails: i32,
     /// P11 of the head that carries the stem (marks from pass 3).
     pub mark: f32,
+    /// The staff the note was placed on (P12).
     pub shift: StaffShift,
     /// SU/SD/SO in force when the note was typed.
     pub stem_mode: StemMode,
@@ -89,6 +108,9 @@ struct HeadLayout {
 }
 
 impl Note {
+    /// The note as passes 1 and 2 leave it: heads in item order, the stem's direction and
+    /// length. `heads` are sorted from the lowest level up. The P3 `x` is set later, by
+    /// the line.
     fn new(x: f32, heads: Vec<Head>, rhythm: Rhythm, stems: StemMode, shift: StaffShift) -> Self {
         let mut note = Note {
             x,
@@ -112,17 +134,12 @@ impl Note {
             explicit_layout: None,
         };
         note.laid_out_heads = note.heads.len();
-        let down = match stems {
-            StemMode::Up => false,
-            StemMode::Down => true,
-            StemMode::Ordinary => note.lowest() + note.highest() >= 2 * MIDDLE_LINE,
-        };
+        let down = stem_down(stems, note.lowest(), note.highest());
         // Pass 2 turns grace stems up unless SD fixed them, after spacing the heads in the
         // order pass 1 sorted them.
         note.spaced_from_top = down && note.is_grace() && stems != StemMode::Down;
         if down && (!note.is_grace() || stems == StemMode::Down) {
-            // From the top, but heads on the same level keep the order they were typed in.
-            note.heads = note.heads.chunk_by(|a, b| a.level == b.level).rev().flatten().copied().collect();
+            note.heads = from_the_top(&note.heads);
             note.down = true;
             note.heads_down = true;
         }
@@ -144,29 +161,21 @@ impl Note {
     }
 
     /// A chord whose notes reach pass 1 in two runs (the refit sends a stem code before a
-    /// stem head that is not the chord's first note). The builder sorts only the first run
-    /// and appends the rest; the stem then goes up when the last note is above the first,
-    /// down when below, and for a unison by the stem of the note before it; P8 spans from
-    /// the first note; the chord layout lays out the heads up to that last comparison.
+    /// stem head that is not the chord's first note); replaces the heads, the stem and
+    /// P8. The builder sorts only the first run and appends the rest; the stem then goes
+    /// up when the last note is above the first, down when below, and for a unison by the
+    /// stem of the note before it; P8 spans from the first note; the chord layout lays
+    /// out the heads up to that last comparison. The two runs hold at least one head.
     pub fn set_pass1_chord(&mut self, run: &[Head], rest: &[Head]) {
         let mut sorted = run.to_vec();
         sorted.sort_by_key(|h| h.level);
         let (low, high) = (sorted.first().map_or(0, |h| h.level), sorted.last().map_or(0, |h| h.level));
-        let ascending = match self.stem_mode {
-            StemMode::Up => true,
-            StemMode::Down => false,
-            StemMode::Ordinary => 2 * MIDDLE_LINE - (low + high) > 0,
-        };
-        if !ascending {
-            sorted = sorted.chunk_by(|a, b| a.level == b.level).rev().flatten().copied().collect();
+        if stem_down(self.stem_mode, low, high) {
+            sorted = from_the_top(&sorted);
         }
         let heads: Vec<Head> = sorted.into_iter().chain(rest.iter().copied()).collect();
         let first = heads[0].level;
-        let first_down = match self.stem_mode {
-            StemMode::Up => false,
-            StemMode::Down => true,
-            StemMode::Ordinary => first >= MIDDLE_LINE,
-        };
+        let first_down = stem_down(self.stem_mode, first, first);
         // (sign, distance) of the last comparison with the first note.
         let last = heads.iter().enumerate().skip(1).fold((if first_down { -1 } else { 1 }, 0usize), |_, (j, h)| {
             let previous_down = j == 1 && first_down;
@@ -188,26 +197,22 @@ impl Note {
         self.table_extension = self.extension;
     }
 
-    /// A grace chord as pass 2 leaves it inside the refit. The chord layout skips the
-    /// part that only runs in the IN pass 2 (sorting the heads, clearing P10, rounding P5),
-    /// so: the heads keep pass 1's order, the lowest swapped to the front when the stem is
-    /// free; P10 values stay at their places while P4 and P5 move; the
-    /// accidental offsets of pass 1 and pass 2 add up; P8 comes from a value the engine left
-    /// at 0 for the grace note.
+    /// A grace chord as pass 2 leaves it inside the refit; other notes stay. The chord
+    /// layout skips the part that only runs in the IN pass 2 (sorting the heads, clearing
+    /// P10, rounding P5), so: the heads keep pass 1's order, the lowest swapped to the
+    /// front when the stem is free; P10 values stay at their places while P4 and P5 move;
+    /// the accidental offsets of pass 1 and pass 2 add up; P8 comes from a value the
+    /// engine left at 0 for the grace note.
     fn lay_out_grace_chord_for_refit(&mut self) {
         if !self.is_grace() || self.heads.len() < 2 {
             return;
         }
         let side = |down: bool| if down { SHIFT_LEFT } else { SHIFT_RIGHT };
-        let pass1_down = match self.stem_mode {
-            StemMode::Up => false,
-            StemMode::Down => true,
-            StemMode::Ordinary => self.lowest() + self.highest() >= 2 * MIDDLE_LINE,
-        };
+        let pass1_down = stem_down(self.stem_mode, self.lowest(), self.highest());
         let mut heads = self.heads.clone();
         heads.sort_by_key(|h| h.level);
         if pass1_down {
-            heads = heads.chunk_by(|a, b| a.level == b.level).rev().flatten().copied().collect();
+            heads = from_the_top(&heads);
         }
         let stem = if pass1_down { STEM_DOWN } else { STEM_UP };
         let (shifts, offsets) = Self::refit_layout_pass(&heads, &[], pass1_down, side(pass1_down));
@@ -257,8 +262,7 @@ impl Note {
             .map(|(k, s)| if s { side } else { previous.get(k).copied().unwrap_or(0.0) })
             .collect();
         let left: Vec<bool> = shifts.iter().map(|s| *s == SHIFT_LEFT).collect();
-        let refs: Vec<&Head> = heads.iter().collect();
-        let offsets = positional_accidental_offsets(&refs, &left, down);
+        let offsets = positional_accidental_offsets(heads, &left, down);
         (shifts, offsets)
     }
 
@@ -276,10 +280,12 @@ impl Note {
         length + SMALL_LEVEL as f32
     }
 
+    /// The level of the lowest head.
     pub fn lowest(&self) -> i32 {
         self.heads.iter().map(|h| h.level).min().unwrap_or(0)
     }
 
+    /// The level of the highest head.
     pub fn highest(&self) -> i32 {
         self.heads.iter().map(|h| h.level).max().unwrap_or(0)
     }
@@ -289,6 +295,7 @@ impl Note {
         self.heads.first().map_or(0, |h| h.level)
     }
 
+    /// Whether pass 2 made it a grace note.
     pub fn is_grace(&self) -> bool {
         self.rhythm == Rhythm::Grace
     }
@@ -344,8 +351,8 @@ impl Note {
         self.laid_out_heads = run;
     }
 
-    /// Turns the stem; the engine reverses the chord's heads, so the head that
-    /// carried the stem ends up last.
+    /// Turns the stem to `down` and fits its length; the engine reverses the chord's
+    /// heads, so the head that carried the stem ends up last.
     pub fn set_stem(&mut self, down: bool) {
         if self.down != down {
             self.reverse_run(down);
@@ -354,10 +361,11 @@ impl Note {
         self.fit_stem();
     }
 
-    /// The beam routine reverses the heads of every chord in a beam group that goes the other
-    /// way, also when SU/SD or an earlier beam fixed its stem. Such a chord keeps its stem
-    /// direction and flags but lays out its heads for the beam's direction and loses its
-    /// stem extension. Grace chords are left alone.
+    /// The beam routine reverses the heads of every chord in a beam group that goes the
+    /// other way, also when SU/SD or an earlier beam fixed its stem. Such a chord keeps
+    /// its stem direction and flags but lays out its heads for the beam's direction and
+    /// loses its stem extension. Grace chords, single notes and chords laid out that way
+    /// already stay. `first_entry` is the chord's first entry in the work table.
     pub fn turn_heads(&mut self, down: bool, first_entry: usize) {
         if self.heads.len() > 1 && !self.is_grace() && self.heads_down != down {
             self.reverse_run(down);
@@ -367,20 +375,28 @@ impl Note {
         }
     }
 
-    /// P8 that spans the chord and reaches the middle line.
+    /// Sets P8 so that the stem spans the chord and reaches the middle line.
     fn fit_stem(&mut self) {
         let (low, high) = (self.lowest(), self.highest());
         let to_middle = if self.down { high - STEM - MIDDLE_LINE } else { MIDDLE_LINE - STEM - low };
         self.extension = (high - low).max(to_middle).max(0) as f32;
     }
 
-    /// The heads in item order: the head carrying the stem first.
-    pub fn ordered_heads(&self) -> Vec<&Head> {
-        self.heads.iter().collect()
+    /// The tens of P5 of head `i` (in item order): the stem on the first head, 0 on the
+    /// others.
+    fn stem_tens(&self, i: usize) -> i32 {
+        match (i, self.down) {
+            (0, true) => STEM_DOWN,
+            (0, false) => STEM_UP,
+            _ => 0,
+        }
     }
 
+    /// The note's entries in the work table, one per head in item order. `number` is its
+    /// note number, and `staff_steps` what its placement on another staff adds to its
+    /// levels.
     fn work_entries(&self, number: usize, staff_steps: f32) -> Vec<WorkEntry> {
-        self.ordered_heads()
+        self.heads
             .iter()
             .enumerate()
             .map(|(i, head)| {
@@ -389,11 +405,7 @@ impl Note {
                     code: 1,
                     x: self.x,
                     level: head.level,
-                    stem: match (stem_head, self.down) {
-                        (false, _) => 0,
-                        (true, true) => STEM_DOWN,
-                        (true, false) => STEM_UP,
-                    },
+                    stem: self.stem_tens(i),
                     accidental: head.accidental.map_or(0, |a| a.code()),
                     extension: if stem_head { self.table_extension % 100.0 } else { 0.0 },
                     dotted: stem_head && self.rhythm.dots() > 0,
@@ -406,17 +418,16 @@ impl Note {
             .collect()
     }
 
+    /// What the note counts for in the spacing, one entry per head in the order pass 2
+    /// has them.
     fn spacing_entries(&self) -> Vec<Entry> {
         let quarters = if self.is_grace() { GRACE_DURATION } else { self.rhythm.quarters() };
-        let mut heads = self.ordered_heads();
+        let entry = |(i, head): (usize, &Head)| Entry::Note { quarters, accidental: head.accidental.is_some(), first: i == 0 };
         if self.spaced_from_top {
-            heads.reverse();
+            self.heads.iter().rev().enumerate().map(entry).collect()
+        } else {
+            self.heads.iter().enumerate().map(entry).collect()
         }
-        heads
-            .iter()
-            .enumerate()
-            .map(|(i, head)| Entry::Note { quarters, accidental: head.accidental.is_some(), first: i == 0 })
-            .collect()
     }
 
     /// P5 of each head in item order: the stem on the stem head, the accidental, and the
@@ -439,27 +450,23 @@ impl Note {
         if let Some(layout) = &self.explicit_layout {
             return layout.clone();
         }
-        let ordered = self.ordered_heads();
-        let levels: Vec<i32> = ordered.iter().map(|h| h.level).collect();
+        let levels: Vec<i32> = self.heads.iter().map(|h| h.level).collect();
         let shifted = self.shifted();
-        let covered = self.laid_out_heads.min(ordered.len());
-        let mut offsets = self.accidental_offsets(&ordered[..covered], &shifted[..covered]);
-        offsets.resize(ordered.len(), 0);
+        let covered = self.laid_out_heads.min(self.heads.len());
+        let left: Vec<bool> = shifted[..covered].iter().map(|s| *s && self.heads_down).collect();
+        let mut offsets = positional_accidental_offsets(&self.heads[..covered], &left, self.heads_down);
+        offsets.resize(self.heads.len(), 0);
         let dots = self.dot_offsets(&levels, &shifted);
         let side = if self.heads_down { SHIFT_LEFT } else { SHIFT_RIGHT };
-        let mut layouts: Vec<HeadLayout> = ordered
+        let mut layouts: Vec<HeadLayout> = self
+            .heads
             .iter()
             .enumerate()
             .map(|(i, head)| {
-                let stem = match (i == 0, self.down) {
-                    (false, _) => 0,
-                    (true, true) => STEM_DOWN,
-                    (true, false) => STEM_UP,
-                };
                 // The head carrying a grace note's stem drops the parentheses.
                 let parentheses = if head.cautionary && !(self.is_grace() && i == 0) { CAUTIONARY } else { 0 };
                 HeadLayout {
-                    p5: (f64::from(offsets[i]) / 1000.0 + f64::from(stem + parentheses + head.accidental.map_or(0, |a| a.code())))
+                    p5: (f64::from(offsets[i]) / 1000.0 + f64::from(self.stem_tens(i) + parentheses + head.accidental.map_or(0, |a| a.code())))
                         as f32,
                     shift: if shifted[i] { side } else { 0.0 },
                     dots: dots[i],
@@ -472,8 +479,8 @@ impl Note {
         layouts
     }
 
+    /// The note's items, the head with the stem first.
     fn items(&self, staff: f32) -> Vec<Item> {
-        let ordered = self.ordered_heads();
         let layouts = self.head_layouts();
         let dots = 10 * i32::from(self.rhythm.dots());
         let staff_shift = match self.shift {
@@ -481,7 +488,7 @@ impl Note {
             StaffShift::Above => 1.0,
             StaffShift::Below => 2.0,
         };
-        ordered
+        self.heads
             .iter()
             .enumerate()
             .map(|(i, head)| {
@@ -535,18 +542,12 @@ impl Note {
         let heads = self.run_len();
         self.redotted = Some((heads + 2).saturating_sub(first_entry).clamp(2, heads.max(2)));
     }
-
-    /// Accidental offsets (thousandths of P5) in item order.
-    fn accidental_offsets(&self, ordered: &[&Head], shifted: &[bool]) -> Vec<i32> {
-        let left: Vec<bool> = shifted.iter().map(|s| *s && self.heads_down).collect();
-        positional_accidental_offsets(ordered, &left, self.heads_down)
-    }
 }
 
 /// The accidental layout on heads in item order, `left` marking the heads with
 /// P10 = 20: it works through them from the first for a down stem, from the last for an up
 /// stem (from the top, when the heads are sorted).
-fn positional_accidental_offsets(heads: &[&Head], left: &[bool], down: bool) -> Vec<i32> {
+fn positional_accidental_offsets(heads: &[Head], left: &[bool], down: bool) -> Vec<i32> {
     let mut walk: Vec<ChordHead> = heads
         .iter()
         .zip(left)
@@ -575,6 +576,7 @@ fn second_shifts(levels: &[i32]) -> Vec<bool> {
         .collect()
 }
 
+/// A note, rest or sign on the line. `x` is its P3.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Element {
     Note(Note),
@@ -599,6 +601,7 @@ impl Element {
         }
     }
 
+    /// What the element counts for in the spacing.
     fn spacing_entries(&self) -> Vec<Entry> {
         match self {
             Element::Note(note) => note.spacing_entries(),
@@ -610,7 +613,8 @@ impl Element {
         }
     }
 
-    /// Takes the positions of this element's entries (one per chord member).
+    /// Takes the positions of this element's entries, as [`Element::spacing_entries`]
+    /// gives them.
     fn place(&mut self, member_xs: &[f32]) {
         let first = member_xs.first().copied().unwrap_or(0.0);
         match self {
@@ -624,6 +628,8 @@ impl Element {
         }
     }
 
+    /// The element's items: one per head of a chord, none for a key signature of 0
+    /// accidentals.
     fn items(&self, staff: f32) -> Vec<Item> {
         match self {
             Element::Note(note) => note.items(staff),
@@ -656,6 +662,7 @@ impl Element {
     }
 }
 
+/// P4 of a rest at normal size.
 fn rest_level(rest: Rest) -> f32 {
     match rest.shift {
         Some(Direction::Up) => 6.0,
@@ -721,18 +728,30 @@ pub(crate) enum Reached {
     LastHead,
 }
 
-/// A pass-1 event with the rhythm pass 2 gave it (chords and rests only).
+/// A pass-1 event with the rhythm pass 2 gave it; `None` for events that take none or got
+/// none.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Timed<'a> {
     pub event: &'a Event,
     pub rhythm: Option<Rhythm>,
 }
 
+/// The events in order, each that takes one with the next of `rhythms`; those beyond the
+/// last rhythm get none.
+pub(crate) fn timed<'a>(events: &'a [Event], rhythms: &[Rhythm]) -> Vec<Timed<'a>> {
+    let mut rhythms = rhythms.iter().copied();
+    events.iter().map(|event| Timed { event, rhythm: if event.is_rhythmic() { rhythms.next() } else { None } }).collect()
+}
+
+/// The line as the passes build it up: [`Line::new`] makes the elements from passes 1 and
+/// 2, passes 3 to 5 change the notes and add attachments.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Line {
+    /// P2 of every item.
     pub staff: f32,
     /// Size factor of the staff (STAFF_STEP / 25).
     pub size: f32,
+    /// In the order typed.
     pub elements: Vec<Element>,
     /// Items created by passes 3-5 (marks, beams, slurs), in creation order.
     pub attachments: Vec<Item>,
@@ -740,6 +759,8 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    /// The line of the events, spaced over the input range of `options`. Chords and rests
+    /// without a rhythm are left out.
     pub fn new(timed: &[Timed], options: &Options) -> Self {
         let mut stems = StemMode::Ordinary;
         // Q+ turns automatic stems up, Q- goes back to the mode SU/SD/SO chose.
@@ -818,7 +839,7 @@ impl Line {
         }
     }
 
-    /// Sets every element's P3 from the engine's spacing of the work-table entries.
+    /// Sets every element's P3 from the engine's spacing over `begin..end`.
     fn space(&mut self, begin: f32, end: f32) {
         let entries: Vec<Vec<Entry>> = self.elements.iter().map(Element::spacing_entries).collect();
         let flat: Vec<Entry> = entries.iter().flatten().copied().collect();
@@ -835,7 +856,8 @@ impl Line {
         self.notes_mut().for_each(Note::lay_out_grace_chord_for_refit);
     }
 
-    /// Puts the notes at the given positions, one per note: the refit keeps every P3.
+    /// Puts the notes at the given positions, one per note, all heads of a chord
+    /// together: the refit keeps every P3.
     pub fn place_notes(&mut self, xs: &[f32]) {
         for (note, &x) in self.notes_mut().zip(xs) {
             note.x = x;
@@ -851,6 +873,7 @@ impl Line {
         })
     }
 
+    /// As [`Line::notes`], to change them.
     pub fn notes_mut(&mut self) -> impl Iterator<Item = &mut Note> {
         self.elements.iter_mut().filter_map(|e| match e {
             Element::Note(note) => Some(note),
@@ -858,20 +881,23 @@ impl Line {
         })
     }
 
+    /// The number of notes and chords.
     pub fn note_count(&self) -> usize {
         self.notes().count()
     }
 
-    /// Note `number` (1-based), if it exists.
+    /// Note `number` (from 1), if it exists.
     pub fn note(&self, number: usize) -> Option<&Note> {
         number.checked_sub(1).and_then(|i| self.notes().nth(i))
     }
 
+    /// Note `number` (from 1), to change it.
     pub fn note_mut(&mut self, number: usize) -> Option<&mut Note> {
         number.checked_sub(1).and_then(|i| self.notes_mut().nth(i))
     }
 
-    /// 1-based work-table index of the first entry of note `number`.
+    /// 1-based work-table index of the first entry of note `number`; `None` without such
+    /// a note.
     pub fn first_entry(&self, number: usize) -> Option<usize> {
         let mut notes = 0;
         let mut entries = 0;
@@ -901,7 +927,7 @@ impl Line {
 
     /// The staff placement on one head of note `number` as a beam or slur reaches it: the
     /// steps the note's placement adds to its level. A placement on a staff that cannot
-    /// exist counts as none, and that head's P12 is dropped.
+    /// exist counts as none, and that head's P12 is dropped. 0 without such a note.
     pub fn placement_steps(&mut self, number: usize, head: Reached) -> f32 {
         let Some(shift) = self.note(number).map(|n| n.shift) else { return 0.0 };
         self.staff_steps(shift).unwrap_or_else(|| {
@@ -965,6 +991,8 @@ impl Line {
             .collect()
     }
 
+    /// The line's items: those of the elements in order, then the attachments. Rests that
+    /// stand for a whole measure get their middle as P9.
     pub fn items(&self) -> Vec<Item> {
         let bars: Vec<f32> = self.elements.iter().filter_map(|e| if let Element::Bar { x, .. } = e { Some(*x) } else { None }).collect();
         self.elements
@@ -996,4 +1024,55 @@ fn centre(kind: RestKind, x: f32, size: f32, bars: &[f32]) -> f32 {
     let less = if kind == RestKind::RepeatSign { 0.137f32 } else { 0.056f32 };
     let measure = right - left;
     ((measure as f64 * 0.5 + left as f64) - step as f64 * less as f64) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notes::Accidental;
+
+    fn head(level: i32) -> Head {
+        Head::new(level, None)
+    }
+
+    #[test]
+    fn items_end_with_their_last_parameter_that_is_not_zero() {
+        assert_eq!(item(&[1.0, 0.0, 2.0, 0.0, 0.0]).values(), [1.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn stems_go_down_from_the_middle_line_up() {
+        let down = |low, high| stem_down(StemMode::Ordinary, low, high);
+        assert_eq!([down(6, 6), down(7, 7), down(1, 12), down(1, 13)], [false, true, false, true]);
+        assert!(!stem_down(StemMode::Up, 12, 12));
+        assert!(stem_down(StemMode::Down, 1, 1));
+    }
+
+    #[test]
+    fn heads_from_the_top_keep_their_order_on_one_level() {
+        let sharp = Head::new(3, Some(Accidental::Sharp));
+        assert_eq!(from_the_top(&[head(1), head(3), sharp, head(5)]), [head(5), head(3), sharp, head(1)]);
+    }
+
+    #[test]
+    fn every_second_head_of_a_cluster_moves_over() {
+        assert_eq!(second_shifts(&[1, 2, 3, 5]), [false, true, false, false]);
+        assert_eq!(second_shifts(&[9, 9, 7]), [false, true, false]);
+    }
+
+    #[test]
+    fn rhythms_go_to_the_events_that_take_one() {
+        let events = [Event::Chord(vec![head(1)]), Event::Clef(Clef::Bass), Event::Rest(Rest::new(RestKind::Normal)), Event::Chord(vec![head(2)])];
+        let quarter = Rhythm::Value { quarters: 1.0, dots: 0 };
+        let rhythms: Vec<_> = timed(&events, &[quarter, Rhythm::Grace]).iter().map(|t| t.rhythm).collect();
+        assert_eq!(rhythms, [Some(quarter), None, Some(Rhythm::Grace), None]);
+    }
+
+    #[test]
+    fn whole_rests_stand_in_the_middle_of_their_measure() {
+        assert!((centre(RestKind::Whole, 12.0, 1.0, &[10.0, 110.0]) - 58.6).abs() < 1e-3);
+        // A barline further than 7 to the left does not count.
+        assert!((centre(RestKind::Whole, 50.0, 1.0, &[10.0, 110.0]) - 76.35).abs() < 1e-3);
+        assert_eq!(centre(RestKind::Whole, 12.0, 1.0, &[10.0]), -1.0);
+    }
 }

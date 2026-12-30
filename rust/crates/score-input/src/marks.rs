@@ -14,7 +14,7 @@ use crate::scan::{entries, Cursor, Entry};
 
 const PASS: Pass = Pass::Marks;
 
-/// How a P11 mark keeps clear of the staff when it sits on the note-head side.
+/// How a P11 mark keeps clear of the staff on the note-head side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Clearance {
     None,
@@ -24,15 +24,17 @@ pub enum Clearance {
     Accent,
 }
 
+/// What a mark becomes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MarkKind {
-    /// Stored in the note's P11.
+    /// Stored in the note's P11, by the engine's code.
     Head { code: i32, clearance: Clearance },
-    /// A code-9 library symbol above or below the staff; `numbered` for `Nk`.
+    /// A code-9 item with number `library` of the symbol library, above or below the staff;
+    /// `numbered` for `Nk`.
     Symbol { library: i32, above: bool, numbered: bool },
-    /// A code-6 tremolo beam on the stem.
+    /// A code-6 tremolo beam on the stem, `offset` steps back from the stem's end.
     Tremolo { beams: i32, offset: i32 },
-    /// A code-7 wavy trill line, P8 = accidental.
+    /// A code-7 wavy trill line; P8 is the accidental's code.
     Trill { accidental: i32 },
     /// A code-7 octave line (8va above, 8ba below).
     Ottava { below: bool },
@@ -41,7 +43,8 @@ pub enum MarkKind {
 }
 
 impl MarkKind {
-    /// The kind of mark number m; `Nk` gives m = -k.
+    /// The kind of mark number m of the engine's table; `Nk` gives m = -k. `None` for a
+    /// number without a mark.
     fn of(m: i32) -> Option<Self> {
         let above = |library: i32| matches!(library, 66 | 67);
         Some(match m {
@@ -56,29 +59,33 @@ impl MarkKind {
         })
     }
 
+    /// Whether the mark goes from one point to another and takes pairs of numbers.
     fn is_line(self) -> bool {
         matches!(self, MarkKind::Trill { .. } | MarkKind::Ottava { .. } | MarkKind::Hairpin { .. })
     }
 }
 
+/// What a mark is put on, in note numbers as typed (from 1, not checked).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
     /// One number: the nearest note for note marks, a place between notes for symbols.
     At(f32),
-    /// Notes `first..=last` (`a:b`).
+    /// Notes `first..=last` (`a:b`); an end before the first counts as the first.
     Notes { first: u32, last: u32 },
     /// A line from position `start` to `end` in note numbers, fractions in between.
     Span { start: f32, end: f32 },
 }
 
+/// One mark of pass 3.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mark {
     pub kind: MarkKind,
+    /// `-` before the mark: the other side of the note.
     pub flipped: bool,
     pub target: Target,
 }
 
-/// A note number as the parser leaves it in the token list; `a:` starts a range.
+/// A note number as typed; `range_start` when a `:` follows it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Number {
     value: f32,
@@ -91,9 +98,19 @@ struct MarkItem {
     kind: MarkKind,
     flipped: bool,
     numbers: Vec<Number>,
+    /// Where the item was typed.
     entry: Entry,
 }
 
+/// The marks of a pass-3 text, in order; see the module's text for the grammar. An empty
+/// item puts the mark before it on its last note again.
+///
+/// # Errors
+///
+/// - [`ErrorKind::MissingSemicolon`], and those of motives.
+/// - [`ErrorKind::Unexpected`] for an unknown mark, or for anything but numbers after it.
+/// - [`ErrorKind::ExpectedNumber`] for a mark without a note, a two-point mark with an odd
+///   count of numbers, or an `a:` without its end.
 pub fn parse(text: &str, motives: &mut Motives) -> Result<Vec<Mark>, InputError> {
     let pieces: Vec<Entry> = entries(text, PASS, motives)?.iter().flat_map(reader_items).collect();
     let mut items: Vec<MarkItem> = Vec::new();
@@ -108,6 +125,7 @@ pub fn parse(text: &str, motives: &mut Motives) -> Result<Vec<Mark>, InputError>
 }
 
 /// An empty item repeats the last token of the list, the previous item's last number.
+/// Nothing happens without a previous item.
 fn repeat_last_number(items: &mut [MarkItem]) {
     if let Some(last) = items.last_mut() {
         if let Some(&number) = last.numbers.last() {
@@ -149,6 +167,14 @@ fn reader_items(entry: &Entry) -> Vec<Entry> {
     }
 }
 
+/// `[ "-" | "+" ] name number { number }`, the name as [`mark_number`] reads it once
+/// [`SPELLINGS`] are applied; `None` for an empty item. Whether the numbers suit the mark
+/// is left to [`targets`].
+///
+/// # Errors
+///
+/// [`ErrorKind::Unexpected`] for an unknown name, [`ErrorKind::ExpectedNumber`] for no
+/// numbers, and those of [`numbers`].
 fn parse_item(entry: &Entry) -> Result<Option<MarkItem>, InputError> {
     let mut c = entry.cursor(PASS);
     c.skip_spaces();
@@ -201,8 +227,9 @@ fn spelled_short(text: &str) -> String {
     format!("{short}{rest}")
 }
 
-/// The mark number of a mark name: its first letter and the characters right
-/// after it, as far as they count. The parser takes any character there, digits included.
+/// Takes a mark name and gives its number for [`MarkKind::of`]: its first letter and the
+/// characters right after it, as far as they count. The parser takes any character there,
+/// digits included. Fails with [`ErrorKind::Unexpected`] at the name's start.
 fn mark_number(c: &mut Cursor) -> Result<i32, InputError> {
     let reject = c.error_here(ErrorKind::Unexpected("mark name".into()));
     let first = c.bump().ok_or_else(|| reject.clone())?;
@@ -299,8 +326,8 @@ fn adjacent(c: &mut Cursor) -> Option<u8> {
     c.bump()
 }
 
-/// After an `F`: `FP`, `FE` (fermata), `FI` + F/S/N (musica ficta), `F0`…`F9` (fingering),
-/// `FF`, `FFF`; anything else right after it is refused.
+/// After an `F`: `FP`, `FE` (fermata), `FI` + F/S/N (musica ficta), `F0` to `F9`
+/// (fingering), `FF`, `FFF`; `None` for anything else right after it, which is refused.
 fn dynamic_f(c: &mut Cursor) -> Option<i32> {
     let Some(second) = adjacent(c) else {
         return Some(56);
@@ -340,7 +367,8 @@ fn trill(c: &mut Cursor) -> i32 {
     m
 }
 
-/// The note numbers after the mark name, each with an optional sign; `a:b` is a range.
+/// `{ [ "+" ] [ "-" ] number [ ":" | "'" ] }` with spaces between them, up to the end of
+/// the item. Fails with [`ErrorKind::Unexpected`] for anything else.
 fn numbers(c: &mut Cursor) -> Result<Vec<Number>, InputError> {
     let mut out = Vec::new();
     loop {
@@ -357,8 +385,9 @@ fn numbers(c: &mut Cursor) -> Result<Vec<Number>, InputError> {
     }
 }
 
-/// The marks of one item: pairs for the two-point marks (`:` only separates there), ranges
-/// and single numbers for the others.
+/// The marks of one item: pairs for the two-point marks (`:` only separates there),
+/// ranges and single numbers for the others. Fails with [`ErrorKind::ExpectedNumber`] at
+/// the item when the second number of a pair or range is missing.
 fn targets(item: &MarkItem) -> Result<Vec<Mark>, InputError> {
     let mark = |target| Mark { kind: item.kind, flipped: item.flipped, target };
     let unpaired = || item.entry.error(PASS, ErrorKind::ExpectedNumber);
@@ -387,6 +416,7 @@ fn targets(item: &MarkItem) -> Result<Vec<Mark>, InputError> {
     Ok(marks)
 }
 
+/// A range's end as the builder reads it: truncated, 0 for a negative one.
 fn end_of_range(value: f32) -> u32 {
     value.max(0.0) as u32
 }
@@ -451,8 +481,9 @@ fn covered(line: &Line, start: f32, end: f32) -> Vec<&Note> {
 /// the last note lie.
 pub(crate) type Edges = (f32, f32);
 
-/// P3 of a position given in note numbers; a fraction interpolates towards the
-/// next note, or the staff's right end after the last note.
+/// P3 of a position given in note numbers; a fraction interpolates towards the next note,
+/// or the staff's right end after the last note. Below 1 it starts from the staff's left
+/// end.
 fn position(line: &Line, at: f32, (left, right): Edges) -> f32 {
     let whole = at.trunc();
     let x_of = |n: f32| if n < 1.0 { left } else { line.note(n as usize).map_or(right, |note| note.x) };
@@ -465,11 +496,13 @@ fn position(line: &Line, at: f32, (left, right): Edges) -> f32 {
     }
 }
 
-/// The note a number stands for: the nearest one, at least the first, at most the last.
+/// The note a number stands for: the nearest one, at least the first, at most the last (1
+/// in a line without notes).
 fn nearest_note(line: &Line, at: f32) -> usize {
     (at.round() as i64).clamp(1, line.note_count().max(1) as i64) as usize
 }
 
+/// The error for note `at`; it has no place in the text.
 fn no_such_note(at: f32) -> InputError {
     InputError::new(PASS, Span::default(), ErrorKind::NoSuchNote(at))
 }
@@ -477,6 +510,12 @@ fn no_such_note(at: f32) -> InputError {
 /// Code-7 lines end this far right of the note they end on.
 const LINE_END_OVERHANG: f32 = 25.0 / 6.0;
 
+/// The item of a line mark from `start` to `end` (note numbers), above or below the staff
+/// and clear of the notes it covers. `flipped` moves a hairpin above the staff.
+///
+/// # Panics
+///
+/// When `kind` is no line mark.
 fn line_item(line: &Line, kind: MarkKind, flipped: bool, (start, end): (f32, f32), edges: Edges) -> score_format::Item {
     let x1 = position(line, start, edges);
     let x2 = position(line, end, edges);
@@ -492,34 +531,10 @@ fn line_item(line: &Line, kind: MarkKind, flipped: bool, (start, end): (f32, f32
         MarkKind::Trill { accidental } => {
             item(&[7.0, staff, x1, above(2.0, 12.5), 1.0, x2 + LINE_END_OVERHANG, 0.0, accidental as f32])
         }
-        MarkKind::Ottava { below: false } => item(&[
-            7.0,
-            staff,
-            x1,
-            above(2.0, 12.5),
-            1.0,
-            x2 + LINE_END_OVERHANG,
-            8.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            -1.0,
-        ]),
-        MarkKind::Ottava { below: true } => item(&[
-            7.0,
-            staff,
-            x1,
-            below(5.0, -1.5),
-            1.0,
-            x2 + LINE_END_OVERHANG,
-            -8.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-        ]),
+        MarkKind::Ottava { below: under } => {
+            let (level, octave, hook) = if under { (below(5.0, -1.5), -8.0, 1.0) } else { (above(2.0, 12.5), 8.0, -1.0) };
+            item(&[7.0, staff, x1, level, 1.0, x2 + LINE_END_OVERHANG, octave, 0.0, 0.0, 0.0, 0.0, hook])
+        }
         MarkKind::Hairpin { closing } => {
             let level = if flipped { above(3.5, 14.0) } else { below(3.5, 0.0) };
             item(&[4.0, staff, x1, level, 999.0, x2, if closing { -1.0 } else { 0.0 }])
@@ -549,6 +564,7 @@ fn symbol_level(note: &Note, library: i32, above: bool) -> f32 {
 /// P15 of the symbols named by letters (not of `Nk`).
 const NAMED_SYMBOL_P15: f32 = -0.5;
 
+/// The code-9 item of library symbol `library` at `x`, placed for `note`.
 fn symbol_item(note: &Note, x: f32, staff: f32, library: i32, above: bool, numbered: bool) -> score_format::Item {
     let mut params = [0.0; 15];
     params[..6].copy_from_slice(&[9.0, staff, x, symbol_level(note, library, above), library as f32, 1.0]);
@@ -558,8 +574,9 @@ fn symbol_item(note: &Note, x: f32, staff: f32, library: i32, above: bool, numbe
     item(&params)
 }
 
-/// P7 is the negated P5 of the stem head (stem plus accidental), and a flagged
-/// note gets half a step more stem with the tremolo moved clear of the flags.
+/// The code-6 item of a tremolo on the note's stem. P7 is the negated P5 of the stem head
+/// (stem plus accidental). A flagged note gets half a step more stem, and the tremolo moves
+/// clear of the flags.
 fn tremolo_item(note: &mut Note, staff: f32, beams: i32, offset: i32) -> score_format::Item {
     let stem = note.p5s()[0] % 100.0;
     let up = stem < 20.0;
@@ -583,6 +600,12 @@ fn tremolo_item(note: &mut Note, staff: f32, beams: i32, offset: i32) -> score_f
     item(&params)
 }
 
+/// Puts the marks on the line in order: P11 marks into its notes, the items of the others
+/// into its attachments. Numbers beyond the last note mean the last.
+///
+/// # Errors
+///
+/// [`ErrorKind::NoSuchNote`] when there are marks but no notes.
 pub(crate) fn apply(line: &mut Line, marks: &[Mark], edges: Edges) -> Result<(), InputError> {
     if line.note_count() == 0 && !marks.is_empty() {
         return Err(no_such_note(1.0));
@@ -610,7 +633,11 @@ pub(crate) fn apply(line: &mut Line, marks: &[Mark], edges: Edges) -> Result<(),
 }
 
 /// A mark on note `number`; a symbol given by a single number stands at its position `x`,
-/// which can lie between notes.
+/// which can lie between notes. Fails with [`ErrorKind::NoSuchNote`] without such a note.
+///
+/// # Panics
+///
+/// When the mark is a line mark.
 fn apply_to_note(line: &mut Line, mark: &Mark, number: usize, x: Option<f32>) -> Result<(), InputError> {
     let staff = line.staff;
     let note = line.note_mut(number).ok_or_else(|| no_such_note(number as f32))?;
@@ -634,6 +661,10 @@ fn apply_to_note(line: &mut Line, mark: &Mark, number: usize, x: Option<f32>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::{Event, Head};
+    use crate::line::timed;
+    use crate::rhythm::Rhythm;
+    use crate::Options;
 
     fn parsed(text: &str) -> Vec<Mark> {
         parse(text, &mut Motives::new()).unwrap()
@@ -679,6 +710,31 @@ mod tests {
         assert_eq!(targets("C 1 2 3 4;"), [Target::Span { start: 1.0, end: 2.0 }, Target::Span { start: 3.0, end: 4.0 }]);
         assert_eq!(targets("C 1:3;"), [Target::Span { start: 1.0, end: 3.0 }]);
         assert_eq!(parsed("S 1A 2;").len(), 2);
+    }
+
+    #[test]
+    fn errors_name_what_is_wrong() {
+        let kind = |text: &str| parse(text, &mut Motives::new()).unwrap_err().kind;
+        assert_eq!(kind("S 1"), ErrorKind::MissingSemicolon);
+        assert_eq!([kind("S;"), kind("S 1:;"), kind("C 1 2 3;")], [const { ErrorKind::ExpectedNumber }; 3]);
+        assert!(matches!(kind("Y 1;"), ErrorKind::Unexpected(_)));
+    }
+
+    #[test]
+    fn an_empty_item_marks_the_same_note_again() {
+        assert_eq!(parsed("S 1 2/;").iter().map(|m| m.target).collect::<Vec<_>>(), [Target::At(1.0), Target::At(2.0), Target::At(2.0)]);
+        assert!(parsed("/;").is_empty());
+    }
+
+    #[test]
+    fn positions_lie_between_the_notes() {
+        let quarter = Rhythm::Value { quarters: 1.0, dots: 0 };
+        let events = [1, 2].map(|level| Event::Chord(vec![Head::new(level, None)]));
+        let mut line = Line::new(&timed(&events, &[quarter; 2]), &Options::default());
+        line.place_notes(&[20.0, 60.0]);
+        let at = |number| position(&line, number, (0.0, 200.0));
+        assert_eq!([at(0.0), at(0.5), at(1.0), at(1.25), at(2.0), at(2.5), at(7.0)], [0.0, 10.0, 20.0, 30.0, 60.0, 130.0, 200.0]);
+        assert_eq!([-1.0, 0.0, 1.4, 1.5, 9.0].map(|number| nearest_note(&line, number)), [1, 1, 1, 2, 2]);
     }
 
     #[test]

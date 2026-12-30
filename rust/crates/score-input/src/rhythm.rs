@@ -21,8 +21,10 @@ pub const GRACE_P7: f32 = 65.0;
 /// Values per whole note of `G`. The engine also gives this token (64 quarters) to the notes
 /// pass 2 leaves without a value.
 const GRACE_PER_WHOLE: f32 = 0.0625;
+/// What a dot adds to a token.
 const DOT_TOKEN: f32 = 1000.0;
 
+/// What pass 2 gives a note, chord or rest.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Rhythm {
     /// `quarters` (P7) includes the dots.
@@ -31,8 +33,9 @@ pub enum Rhythm {
 }
 
 impl Rhythm {
-    /// The engine's reading of a token. An infinite duration (the value `0`) is a grace note:
-    /// the engine's x87 comparison with 1/16 takes an unordered result for equal.
+    /// The engine's reading of a token (duration in quarters plus 1000 per dot). An
+    /// infinite duration (the value `0`) is a grace note: the engine's x87 comparison
+    /// with 1/16 takes an unordered result for equal.
     pub fn from_token(token: f32) -> Self {
         let quarters = amod(token, DOT_TOKEN);
         if !quarters.is_finite() {
@@ -55,6 +58,7 @@ impl Rhythm {
         }
     }
 
+    /// The augmentation dots; none for a grace note.
     pub fn dots(self) -> u8 {
         match self {
             Rhythm::Value { dots, .. } => dots,
@@ -96,7 +100,7 @@ impl Rhythm {
     }
 }
 
-/// The duration without its dots.
+/// The duration without the `dots` it includes.
 fn undotted(quarters: f32, dots: u8) -> f32 {
     if dots == 0 {
         return quarters;
@@ -105,18 +109,34 @@ fn undotted(quarters: f32, dots: u8) -> f32 {
     (scale * f64::from(quarters) / (scale * 2.0 - 1.0)) as f32
 }
 
+/// An item of pass 2.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Item {
+    /// A value, `copies` times.
     Value { token: f32, copies: u32 },
     /// `X n m`: the last `items` values repeated to `times` copies in all.
     Repeat { items: u32, times: u32 },
+    /// Nothing typed: the value before again.
     RepeatPrevious,
 }
 
-/// The rhythms of `needed` notes and rests. A pass of one value written in at most two
-/// characters (`4`, `8.`, `T16` read as `TS`) sets all of them; notes left without a value
-/// become grace notes; values beyond the last note are not used, as the engine ends the
-/// pass by itself after the last note's value.
+/// The rhythms of `needed` notes and rests; see the module's text for what a value is. A
+/// pass of one value written in at most two characters (`4`, `8.`, `T16` read as `TS`) sets
+/// all of them; notes left without a value become grace notes; values beyond the last note
+/// are not used, as the engine ends the pass by itself after the last note's value.
+///
+/// # Errors
+///
+/// - [`ErrorKind::MissingSemicolon`], [`ErrorKind::UnknownMotive`].
+/// - [`ErrorKind::Unexpected`] for what is no value.
+/// - [`ErrorKind::ExpectedNumber`] for an `X` or `REP` without its counts (1 or more), or a
+///   ratio without its second number.
+/// - [`ErrorKind::NothingToRepeat`] for a repeat that reaches back before the first value.
+/// - [`ErrorKind::OutOfRange`] for more than 255 dots.
+///
+/// # Complexity
+///
+/// Linear in the values the text asks for, unused ones included: nothing limits a count.
 pub fn parse(text: &str, needed: usize, motives: &mut Motives) -> Result<Vec<Rhythm>, InputError> {
     let tokens = tokens(text, motives)?;
     let tokens = match tokens.as_slice() {
@@ -128,20 +148,21 @@ pub fn parse(text: &str, needed: usize, motives: &mut Motives) -> Result<Vec<Rhy
 }
 
 /// The number of values a pass gives before [`parse`] fills the notes left over; `None`
-/// when its one value sets all notes.
+/// when its one value sets all notes. Fails as [`parse`] does, and costs as much.
 pub fn given(text: &str, motives: &mut Motives) -> Result<Option<usize>, InputError> {
     let tokens = tokens(text, motives)?;
     Ok(if tokens.len() == 1 && fills_all(text) { None } else { Some(tokens.len()) })
 }
 
-/// The values of the pass in order, repeats applied.
+/// The values of the pass in order, repeats applied. Fails as [`parse`] does.
 fn tokens(text: &str, motives: &mut Motives) -> Result<Vec<f32>, InputError> {
     let entries = entries(text, PASS, motives)?;
     let items = entries.iter().map(parse_item).collect::<Result<Vec<_>, _>>()?;
     expand(&entries, &items)
 }
 
-/// The reader appends `X<notes>` when the pass ends after one or two characters.
+/// Whether the pass's one value sets all notes: the reader appends `X<notes>` when the pass
+/// ends after one or two characters. `T16` and `T32` count as the two it makes of them.
 fn fills_all(text: &str) -> bool {
     let body: String = text.split(';').next().unwrap_or("").chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
     let body = body.to_ascii_uppercase();
@@ -149,7 +170,8 @@ fn fills_all(text: &str) -> bool {
     (1..=2).contains(&typed) && !body.starts_with('@') && !body.contains('/')
 }
 
-/// The tokens of the items, repeats applied.
+/// The tokens of the items, repeats applied; `entries` are where they stand. Fails with
+/// [`ErrorKind::NothingToRepeat`] when a repeat reaches back before the first value.
 fn expand(entries: &[Entry], items: &[Item]) -> Result<Vec<f32>, InputError> {
     let mut tokens: Vec<f32> = Vec::new();
     for (entry, item) in entries.iter().zip(items) {
@@ -172,6 +194,12 @@ fn expand(entries: &[Entry], items: &[Item]) -> Result<Vec<f32>, InputError> {
     Ok(tokens)
 }
 
+/// `[ value [ "X" count ] ]`, `"X" count count`, or `"R" any "P" count count`, with spaces
+/// between them.
+///
+/// # Errors
+///
+/// Those of [`token`] and [`count`], and [`ErrorKind::Unexpected`] for other text.
 fn parse_item(entry: &Entry) -> Result<Item, InputError> {
     let mut c = entry.cursor(PASS);
     c.skip_spaces();
@@ -197,6 +225,8 @@ fn parse_item(entry: &Entry) -> Result<Item, InputError> {
     Ok(Item::Value { token, copies })
 }
 
+/// The `n m` of a group repeat, to the end of the item. Fails as [`count`] does, and with
+/// [`ErrorKind::Unexpected`] for text behind them.
 fn group_repeat(c: &mut Cursor) -> Result<Item, InputError> {
     let items = count(c)?;
     c.skip_spaces();
@@ -206,8 +236,9 @@ fn group_repeat(c: &mut Cursor) -> Result<Item, InputError> {
     Ok(Item::Repeat { items, times })
 }
 
-/// A repeat count. The tokenizer wants a digit 1-9 right after `X`; a group
-/// repeat without its second number would use a stale count in the engine.
+/// A repeat count, 1 to 9 its first digit; fails with [`ErrorKind::ExpectedNumber`]
+/// otherwise. (A group repeat without its second number would use a stale count in the
+/// engine.)
 fn count(c: &mut Cursor) -> Result<u32, InputError> {
     match c.peek() {
         Some(b'1'..=b'9') => c.integer().ok_or_else(|| c.error_here(ErrorKind::ExpectedNumber)),
@@ -225,9 +256,9 @@ fn continues(byte: u8) -> bool {
     byte.is_ascii_digit() || matches!(byte, b'.' | b'S' | b'T' | b'E' | b'Q' | b'H' | b'W' | b'D')
 }
 
-/// The token of one value: runs of rhythm characters, separated by spaces. With one part
-/// the token is its duration plus 1000 per dot; several parts add up and lose the dots'
-/// thousands.
+/// `run { run }` with spaces between the runs, as [`run_values`] reads them: the token of
+/// one value. With one part the token is its duration plus 1000 per dot; several parts
+/// add up and lose the dots' thousands. Fails as [`run_values`] does.
 fn token(c: &mut Cursor) -> Result<f32, InputError> {
     let mut parts: Vec<f32> = Vec::new();
     let mut dots = 0;
@@ -249,6 +280,7 @@ fn token(c: &mut Cursor) -> Result<f32, InputError> {
     })
 }
 
+/// Takes the characters of one run, possibly none.
 fn take_run(c: &mut Cursor) -> Entry {
     let start = c.position();
     let text: String = c.rest().bytes().take_while(|b| in_run(*b)).map(char::from).collect();
@@ -256,8 +288,13 @@ fn take_run(c: &mut Cursor) -> Entry {
     Entry { text, start, motive: None }
 }
 
-/// The durations in one run and the number of dots that end it. The engine blanks those dots
-/// out and gives them to the run's first value, so `QE.` is Q. + E.
+/// `part { part } { "." }`: the durations in one run and the number of dots that end it.
+/// The engine blanks those dots out and gives them to the run's first value, so `QE.` is
+/// Q. + E. `first_run` tells that the run starts the value.
+///
+/// # Errors
+///
+/// Those of [`part`], and [`ErrorKind::OutOfRange`] for more than 255 dots.
 fn run_values(run: &Entry, first_run: bool) -> Result<(Vec<f32>, u8), InputError> {
     let body_len = run.text.trim_end_matches('.').len();
     let dots = u8::try_from(run.text.len() - body_len).map_err(|_| run.error(PASS, ErrorKind::OutOfRange("dots".into())))?;
@@ -269,7 +306,7 @@ fn run_values(run: &Entry, first_run: bool) -> Result<(Vec<f32>, u8), InputError
     Ok((std::iter::once(first).chain(rest).collect(), dots))
 }
 
-/// Each dot adds half of what the previous one added.
+/// The duration with `dots` dots: each adds half of what the previous one added.
 fn with_dots(quarters: f32, dots: u8) -> f32 {
     (0..dots)
         .fold((quarters, quarters), |(total, added), _| {
@@ -279,7 +316,7 @@ fn with_dots(quarters: f32, dots: u8) -> f32 {
         .0
 }
 
-/// The length of one part of a value.
+/// The length of one part of a value, as values per whole note or in quarters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Length {
     PerWhole(f32),
@@ -288,6 +325,7 @@ enum Length {
 }
 
 impl Length {
+    /// The length in quarters; infinite for 0 values per whole note.
     fn quarters(self) -> f32 {
         match self {
             Length::PerWhole(n) => 4.0 / n,
@@ -296,7 +334,7 @@ impl Length {
     }
 }
 
-/// Values per whole note of the letters in the engine's table.
+/// Values per whole note of the letters in the engine's table, `None` for other characters.
 fn letter_per_whole(letter: u8) -> Option<f32> {
     Some(match letter {
         b'S' => 16.0,
@@ -309,7 +347,14 @@ fn letter_per_whole(letter: u8) -> Option<f32> {
     })
 }
 
-/// One number, ratio, letter or triplet. `T` alone may only start a run; `G` only a value.
+/// `number [ ( ":" | "'" ) number ]`, a letter `W H Q E S D`, or `"T"` with what
+/// [`triplet`] takes. `T` alone may only start a run (`run_start`), `G` only a value
+/// (`value_start`).
+///
+/// # Errors
+///
+/// [`ErrorKind::ExpectedNumber`] for a ratio without its second number, and
+/// [`ErrorKind::Unexpected`] for anything else.
 fn part(c: &mut Cursor, run_start: bool, value_start: bool) -> Result<Length, InputError> {
     let at = c.position();
     match c.peek() {
@@ -339,10 +384,11 @@ fn part(c: &mut Cursor, run_start: bool, value_start: bool) -> Result<Length, In
     }
 }
 
-/// What follows a `T`: a letter (`TT` is a triplet 32nd), the number forms the reader turns
-/// into letters (`T8` = `TE`, `T16` = `TS`), or nothing for a triplet eighth. For `T1` and
-/// `T3` the reader takes the next character as the second digit, whatever it is; those are
-/// refused unless they are `T16` and `T32`.
+/// What follows a `T`: a letter (`TT` is a triplet 32nd), the number forms the reader
+/// turns into letters (`T8` = `TE`, `T16` = `TS`), or nothing for a triplet eighth where
+/// `alone_allowed`. `None` for a `T` that is refused, and for `T1` and `T3` unless they
+/// are `T16` and `T32`: the reader takes the next character as the second digit, whatever
+/// it is.
 fn triplet(c: &mut Cursor, alone_allowed: bool) -> Option<Length> {
     const TRIPLET_32ND: f32 = 48.0;
     const TRIPLET_EIGHTH: f32 = 12.0;
@@ -420,6 +466,29 @@ mod tests {
     #[test]
     fn engine_rejections() {
         assert!(["Y/4;", "4T/4;", "QT/4;", "Q.E/4;", "8 ./4;", "4G/4;", "T3/4;", "4/8/X2/4;", "4X0;"].iter().all(|t| rejects(t)));
+    }
+
+    #[test]
+    fn errors_name_what_is_wrong() {
+        let kind = |text: &str| parse(text, 4, &mut Motives::new()).unwrap_err().kind;
+        assert_eq!(kind("4/8"), ErrorKind::MissingSemicolon);
+        assert_eq!(kind("X2 2;"), ErrorKind::NothingToRepeat);
+        assert_eq!(kind("4X;"), ErrorKind::ExpectedNumber);
+        assert_eq!(kind("4:;"), ErrorKind::ExpectedNumber);
+        assert_eq!(kind(&format!("4{};", ".".repeat(256))), ErrorKind::OutOfRange("dots".into()));
+    }
+
+    #[test]
+    fn the_number_of_values_given() {
+        let given = |text: &str| given(text, &mut Motives::new()).unwrap();
+        assert_eq!([given(";"), given("4;"), given("T16;"), given("4/;"), given("4/8X3;")], [Some(0), None, None, Some(2), Some(4)]);
+    }
+
+    #[test]
+    fn dots_are_part_of_the_duration() {
+        assert_eq!([with_dots(1.0, 0), with_dots(1.0, 1), with_dots(1.0, 2)], [1.0, 1.5, 1.75]);
+        assert_eq!(Rhythm::Value { quarters: 1.75, dots: 2 }.dots(), 2);
+        assert_eq!(Rhythm::Grace.dots(), 0);
     }
 
     #[test]

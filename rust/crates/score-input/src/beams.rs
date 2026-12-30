@@ -4,13 +4,10 @@
 //! on the stored items (stems.rs).
 
 use crate::connect::{ConnectEntry, Connection, Side};
-use crate::error::InputError;
-use crate::line::{item, Element, Line, Note, Reached};
+use crate::line::{item, Element, Line, Note, Reached, STEM_DOWN as DOWN, STEM_UP as UP};
 use crate::marks::recompute_clearance;
 use crate::notes::{StaffShift, StemMode};
 
-const UP: i32 = 10;
-const DOWN: i32 = 20;
 /// Steepest beam slope in steps per P3 unit (a preference, 0.1 by default).
 const MAX_SLOPE: f32 = 0.1;
 /// Slopes are tried up to here: between notes at the same P3 a beam has no slope at all.
@@ -23,6 +20,7 @@ enum Slot {
     Rest { quarters: f32 },
 }
 
+/// The notes, chords and rests of the line, in order.
 fn slots(line: &Line) -> Vec<Slot> {
     line.elements
         .iter()
@@ -34,6 +32,7 @@ fn slots(line: &Line) -> Vec<Slot> {
         .collect()
 }
 
+/// Whether it is a grace note.
 fn is_grace(slot: &Slot) -> bool {
     matches!(slot, Slot::Note { grace: true, .. })
 }
@@ -61,6 +60,10 @@ fn grace_runs(slots: &[Slot]) -> Vec<Connection> {
 /// until the time reaches the next multiple of `eighths` eighths; a rest after a flagged
 /// note does not end a group. Grace notes in the pickup are skipped without being counted,
 /// which shifts the note numbers after it, as in the engine.
+///
+/// # Preconditions
+///
+/// `eighths` is above 0; the walk has no end otherwise.
 fn every_eighths(line: &Line, eighths: u32, pickup: u32) -> Vec<Connection> {
     let slots = slots(line);
     let pickup = pickup as usize;
@@ -124,8 +127,9 @@ fn beam_side_level(note: &Note) -> f32 {
     note.heads.last().map_or(0.0, |h| h.level as f32)
 }
 
-/// The levels of the beam's ends (in note-level terms), and the direction when
-/// none was decided yet. `levels` and `xs` hold the beamed notes in order.
+/// The levels of the beam's ends (in note-level terms), and its direction: the one given,
+/// or when that is 0 the side with the notes nearer the middle line. `levels` and `xs`
+/// hold the beamed notes in order, at least one; `x1` and `x2` are the beam's ends.
 fn beam_line(levels: &[f32], xs: &[f32], (x1, x2): (f32, f32), direction: i32) -> (f32, f32, i32) {
     let n = levels.len();
     let mut end = levels[n - 1];
@@ -266,8 +270,8 @@ fn half_steps(start: f32, end: f32, direction: i32) -> (f32, f32) {
     (a as f32 / 2.0 + shift, b as f32 / 2.0 + shift)
 }
 
-/// Offset of both ends for groups with three or more beams, or level beams
-/// far from the middle.
+/// What both ends move by, in steps: away from the notes for groups with three or more
+/// beams (`most_tails`), towards them for level beams far from the middle.
 fn end_offset(direction: i32, start: f32, end: f32, most_tails: i32) -> f32 {
     let start_step = start as i32;
     let mut offset = 0;
@@ -288,8 +292,9 @@ fn end_offset(direction: i32, start: f32, end: f32, most_tails: i32) -> f32 {
     offset as f32 / 2.0
 }
 
-/// Which way a one-note secondary beam points: -1 left, 1 right, 0 by position.
-/// Grace notes (no tails counted) are passed over when looking at the neighbours.
+/// Which way a one-note secondary beam points at each note: -1 left, 1 right, 0 by
+/// position. `tails` are the notes' flags, `fewest` the beams all of them share. Grace
+/// notes (no tails counted) are passed over when looking at the neighbours.
 fn stub_directions(tails: &[i32], fewest: i32) -> Vec<i32> {
     let n = tails.len();
     let flagged: Vec<usize> = (0..n).filter(|&i| tails[i] != 0).collect();
@@ -320,7 +325,8 @@ fn stub_directions(tails: &[i32], fewest: i32) -> Vec<i32> {
 }
 
 /// Secondary beams in slots of three parameters (code, left x, right x; 0 marks the open
-/// side of a stub), consumed level by level as in the engine's beam routine.
+/// side of a stub), consumed level by level as in the engine's beam routine. `xs` are the
+/// notes' P3; for the others see [`stub_directions`].
 fn secondary_beams(tails: &[i32], xs: &[f32], fewest: i32) -> Vec<[f32; 3]> {
     let n = tails.len();
     let stubs = stub_directions(tails, fewest);
@@ -374,13 +380,17 @@ fn secondary_beams(tails: &[i32], xs: &[f32], fewest: i32) -> Vec<[f32; 3]> {
     segments
 }
 
+/// The beam builder, which goes through the groups in the order typed.
 struct Beamer<'a> {
     line: &'a mut Line,
-    /// Stem direction a note got from its first beam, by note number.
+    /// Stem direction a note got from its first beam or cannot change
+    /// ([`fixed_direction`]), 0 for none, by note number, with a 0 at either end.
     beamed: Vec<i32>,
 }
 
 impl Beamer<'_> {
+    /// Turns the stem of note `number` to `direction`, and with it the order of its
+    /// heads, its dots and its mark. Nothing changes when it points there already.
     fn set_direction(&mut self, number: usize, direction: i32) {
         let first_entry = self.line.first_entry(number).unwrap_or(1);
         if let Some(note) = self.line.note_mut(number) {
@@ -396,6 +406,16 @@ impl Beamer<'_> {
         }
     }
 
+    /// The beam items of one group: one for every two secondary beams, at least one.
+    /// Turns the stems of the group's notes and moves the tremolos on them.
+    ///
+    /// None when the group ends past the last note, joins a grace note and a normal one,
+    /// or holds a note without flags; in the last case the stems have been turned all the
+    /// same.
+    ///
+    /// The direction is that of the first note's or the last note's earlier beam or typed
+    /// sign; without them down, unless the lowest stem head is further from the middle
+    /// line than the highest.
     fn beam(&mut self, group: Connection) -> Vec<score_format::Item> {
         let count = self.line.note_count() + 1;
         let first = if group.first == 0 || group.first == 99 { 1 } else { group.first };
@@ -554,7 +574,9 @@ fn fixed_direction(note: &Note) -> i32 {
     }
 }
 
-pub(crate) fn apply(line: &mut Line, entries: &[ConnectEntry]) -> Result<(), InputError> {
+/// Beams the line's notes: adds the beam items to the attachments and turns the stems.
+/// Groups that cannot be beamed are passed over, as in the engine.
+pub(crate) fn apply(line: &mut Line, entries: &[ConnectEntry]) {
     let groups: Vec<Connection> = entries
         .iter()
         .flat_map(|entry| match *entry {
@@ -566,5 +588,65 @@ pub(crate) fn apply(line: &mut Line, entries: &[ConnectEntry]) -> Result<(), Inp
     let mut beamer = Beamer { line, beamed };
     let made: Vec<score_format::Item> = groups.into_iter().flat_map(|g| beamer.beam(g)).collect();
     line.attachments.extend(made);
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(grace: bool) -> Slot {
+        Slot::Note { quarters: 0.5, flagged: true, grace }
+    }
+
+    #[test]
+    fn grace_notes_are_beamed_in_runs_of_two_or_more() {
+        let slots = [note(false), note(true), note(true), Slot::Rest { quarters: 1.0 }, note(true), note(false)];
+        assert_eq!(grace_runs(&slots), [Connection::new(2, 3)]);
+    }
+
+    #[test]
+    fn beams_turn_to_the_side_with_the_notes_nearer_the_middle() {
+        let line = |levels: &[f32], direction| beam_line(levels, &[10.0, 60.0], (10.0, 60.0), direction);
+        assert_eq!(line(&[4.0, 4.0], 0), (4.0, 4.0, UP));
+        assert_eq!(line(&[10.0, 10.0], 0), (10.0, 10.0, DOWN));
+        assert_eq!(line(&[4.0, 4.0], DOWN), (4.0, 4.0, DOWN));
+    }
+
+    #[test]
+    fn a_line_through_two_points() {
+        assert_eq!(pivot(0.0, 10.0, 5.0, 2.0, 4.0), 3.0);
+        assert_eq!(pivot(0.0, 10.0, 20.0, 2.0, 4.0), 6.0);
+    }
+
+    #[test]
+    fn beam_ends_are_rounded_down_to_half_steps() {
+        assert_eq!(half_steps(3.3, 5.9, UP), (3.0, 5.5));
+        assert_eq!(half_steps(6.0, 6.0, UP), (6.0, 6.0));
+        assert_eq!(half_steps(7.0, 7.0, UP), (6.5, 6.5));
+        assert_eq!(half_steps(7.0, 7.0, DOWN), (7.5, 7.5));
+    }
+
+    #[test]
+    fn many_beams_move_away_from_the_notes() {
+        assert_eq!(end_offset(UP, 5.0, 6.0, 1), 0.0);
+        assert_eq!((end_offset(UP, 5.0, 6.0, 3), end_offset(DOWN, 7.0, 6.0, 3)), (1.0, -1.0));
+        assert_eq!((end_offset(UP, 10.0, 10.0, 1), end_offset(DOWN, 4.0, 4.0, 1)), (-1.0, 1.0));
+    }
+
+    #[test]
+    fn stubs_point_at_the_neighbour_with_more_beams() {
+        assert_eq!(stub_directions(&[1, 2, 1], 1), [0, -1, 0]);
+        assert_eq!(stub_directions(&[2, 1], 1), [1, 0]);
+        assert_eq!(stub_directions(&[1, 2], 1), [0, -1]);
+        assert_eq!(stub_directions(&[1, 3, 2], 1), [0, 1, 0]);
+    }
+
+    #[test]
+    fn secondary_beams_join_neighbours_and_leave_stubs_open() {
+        let beams = |tails: &[i32]| secondary_beams(tails, &[10.0, 20.0, 30.0], 1);
+        assert_eq!(beams(&[1, 1, 1]), [[0.0; 3]; 0]);
+        assert_eq!(beams(&[2, 2, 1]), [[11.0, 10.0, 20.0]]);
+        assert_eq!(beams(&[1, 1, 2]), [[11.0, 0.0, 30.0]]);
+        assert_eq!(beams(&[2, 1, 1]), [[11.0, 10.0, 0.0]]);
+    }
 }

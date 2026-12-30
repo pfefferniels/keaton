@@ -14,7 +14,8 @@ use crate::error::{ErrorKind, InputError, Pass, Span};
 use crate::notes::{Meter, NoteEntry, NoteName, OctaveMark};
 use crate::rhythm::leading_value;
 
-/// Stored motives, by pass and letter, and the pass-1 state that outlives a line.
+/// Stored motives, by pass and letter, and the pass-1 state that outlives a line. A new
+/// definition replaces the one before.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Motives {
     texts: HashMap<(Pass, char), String>,
@@ -39,30 +40,35 @@ impl Default for Carried {
 }
 
 impl Motives {
+    /// No motives, and the state of a fresh engine.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Stores the text of motive `name` for `pass` (2 to 5).
     pub(crate) fn store_text(&mut self, pass: Pass, name: char, text: &str) {
         self.texts.insert((pass, name), text.to_string());
     }
 
+    /// The text of motive `name` in `pass` (2 to 5), if it is defined.
     pub(crate) fn text(&self, pass: Pass, name: char) -> Option<&str> {
         self.texts.get(&(pass, name)).map(String::as_str)
     }
 
-    /// Pass 1 keeps the entries with the octaves they resolved to, as the engine rewrites the
-    /// definition with explicit octave numbers.
+    /// Stores motive `name` for pass 1. Its notes have the octaves they resolved to, as
+    /// the engine rewrites the definition with explicit octave numbers.
     pub(crate) fn store_notes(&mut self, name: char, entries: Vec<NoteEntry>) {
         self.notes.insert(name, entries);
     }
 
+    /// The pass-1 entries of motive `name`, if it is defined.
     pub(crate) fn notes(&self, name: char) -> Option<&[NoteEntry]> {
         self.notes.get(&name).map(Vec::as_slice)
     }
 }
 
-/// A stored note name moved by `steps` diatonic steps (stored names end with their octave).
+/// A stored note name moved by `steps` diatonic steps; octaves stop at 0 and 9. Octave 4
+/// where the name does not end with one.
 pub(crate) fn transpose(name: &NoteName, steps: i32) -> NoteName {
     let octave = i32::from(name.final_digit().unwrap_or(4));
     let diatonic = 7 * octave + name.letter.step() + steps;
@@ -73,8 +79,9 @@ pub(crate) fn transpose(name: &NoteName, steps: i32) -> NoteName {
     }
 }
 
-/// `@Rn` in pass 2: every rhythm (letters as their numbers) divided by n and rounded to a
-/// whole rhythm number, so the durations are multiplied by n; grace notes stay.
+/// `@Rn` in pass 2: every rhythm of `text` (letters as their numbers) divided by `factor`
+/// and rounded to a whole rhythm number, so the durations are multiplied by it; grace
+/// notes, ratios and what is no rhythm stay.
 pub(crate) fn augment(text: &str, factor: f32) -> String {
     text.split('/')
         .map(|piece| match leading_value(piece) {
@@ -89,7 +96,12 @@ pub(crate) fn augment(text: &str, factor: f32) -> String {
         .join("/")
 }
 
-/// `@Xn` in passes 3-5: the first note number becomes n and all others move with it.
+/// `@Xn` in passes 3-5: the first note number becomes `first` and all others move with it.
+/// Numbers have one or two digits; a longer one is read as several.
+///
+/// # Errors
+///
+/// [`ErrorKind::OutOfRange`] at `at` when a number leaves 0 to 99.
 pub(crate) fn renumber(text: &str, first: i32, pass: Pass, at: usize) -> Result<String, InputError> {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -117,12 +129,33 @@ pub(crate) fn renumber(text: &str, first: i32, pass: Pass, at: usize) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notes::Letter;
 
     #[test]
     fn renumbering_follows_the_first_number() {
         assert_eq!(renumber("S 5:8/A 11", 14, Pass::Marks, 0).unwrap(), "S 14:17/A 20");
         assert_eq!(renumber("A 6/S 7:9", 1, Pass::Marks, 0).unwrap(), "A 1/S 2:4");
         assert!(renumber("301 3", 4, Pass::Beams, 0).is_err());
+    }
+
+    #[test]
+    fn transposed_notes_have_their_own_octave() {
+        let digits = |letter, octave: Vec<OctaveMark>, steps| {
+            let moved = transpose(&NoteName { octave, ..NoteName::new(letter) }, steps);
+            (moved.letter, moved.octave)
+        };
+        assert_eq!(digits(Letter::B, vec![OctaveMark::Digit(4)], 1), (Letter::C, vec![OctaveMark::Digit(5)]));
+        assert_eq!(digits(Letter::C, vec![], -1), (Letter::B, vec![OctaveMark::Digit(3)]));
+        assert_eq!(digits(Letter::C, vec![OctaveMark::Digit(9)], 7), (Letter::C, vec![OctaveMark::Digit(9)]));
+    }
+
+    #[test]
+    fn each_pass_has_its_own_motives() {
+        let mut motives = Motives::new();
+        motives.store_text(Pass::Marks, 'A', "S 1");
+        motives.store_text(Pass::Marks, 'A', "S 2");
+        assert_eq!((motives.text(Pass::Marks, 'A'), motives.text(Pass::Beams, 'A')), (Some("S 2"), None));
+        assert_eq!(motives.notes('A'), None);
     }
 
     #[test]

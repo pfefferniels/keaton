@@ -27,8 +27,9 @@ use crate::{run_with_motives, ErrorKind, InputError, Motives, Neighbours, Option
 
 const PASS_COUNT: usize = 5;
 
-/// `IN a b c d e`: staff number, left end, vertical offset, size factor, right end (P2-P6 of the staff).
-/// Zeros mean the defaults (left end 0, no offset, size 1, right end 200).
+/// `IN a b c d e`: the staff's number, left end, vertical offset, size factor and right
+/// end (P2 to P6 of the staff item). Zeros mean the defaults (left end 0, no offset, size
+/// 1, right end 200).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StaffArgs {
     pub number: u8,
@@ -51,30 +52,39 @@ impl StaffArgs {
     }
 }
 
-/// One `IN` block.
+/// One `IN` block, as typed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputLine {
     pub staff: StaffArgs,
+    /// The input range (P3), if one is given.
     pub range: Option<(f32, f32)>,
+    /// The five passes in order, each with its `;`.
     pub passes: [String; PASS_COUNT],
 }
 
+/// A part of an input file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
+    /// A line of music.
     Line(InputLine),
     /// A command between blocks, without its `!`.
     Command(String),
 }
 
+/// An input file; it has at least one step when it comes from [`InputFile::parse`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputFile {
     pub steps: Vec<Step>,
 }
 
+/// Why a text is no input file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
+    /// A block starts with something other than `IN`, or the file is empty.
     NoInCommand,
+    /// A word on a block's first two lines that is no number.
     BadNumber(String),
+    /// The text ends before the `;` of this pass (1 to 5).
     MissingPass(usize),
 }
 
@@ -90,10 +100,18 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
+/// The number `text` stands for, as [`f32`] parses it; fails with [`FileError::BadNumber`].
 fn number(text: &str) -> Result<f32, FileError> {
     text.parse().map_err(|_| FileError::BadNumber(text.to_string()))
 }
 
+/// `"IN" { number }` with spaces or commas between them, `IN` in either case. Numbers
+/// left out are 0, more than five are ignored, and the staff number is brought into 1 to
+/// 255.
+///
+/// # Errors
+///
+/// [`FileError::NoInCommand`] and [`FileError::BadNumber`].
 fn staff_args(line: &str) -> Result<StaffArgs, FileError> {
     let mut words = line.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty());
     if !words.next().is_some_and(|w| w.eq_ignore_ascii_case("IN")) {
@@ -104,6 +122,8 @@ fn staff_args(line: &str) -> Result<StaffArgs, FileError> {
     Ok(StaffArgs { number: value(0).max(1.0) as u8, left: value(1), offset: value(2), size: value(3), right: value(4) })
 }
 
+/// `begin end`, with spaces, commas or semicolons between them; more numbers are ignored.
+/// `None` for fewer than two. Fails with [`FileError::BadNumber`].
 fn input_range(line: &str) -> Result<Option<(f32, f32)>, FileError> {
     let values = line
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
@@ -117,7 +137,13 @@ fn input_range(line: &str) -> Result<Option<(f32, f32)>, FileError> {
 }
 
 impl InputLine {
-    /// One block from the start of `text`; returns it and the text after its fifth pass.
+    /// One block from the start of `text`: a line for [`staff_args`], one for
+    /// [`input_range`], then five passes of any number of lines, each up to its first
+    /// `;`. Returns it and the text after the last `;`.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError::MissingPass`], and those of the two lines.
     fn parse(text: &str) -> Result<(Self, &str), FileError> {
         let mut lines = text.splitn(3, '\n');
         let staff = staff_args(lines.next().unwrap_or(""))?;
@@ -133,6 +159,7 @@ impl InputLine {
         Ok((Self { staff, range, passes }, rest))
     }
 
+    /// The five texts for [`crate::run`].
     pub fn passes(&self) -> Passes<'_> {
         let [notes, rhythms, marks, beams, slurs] = &self.passes;
         Passes { notes, rhythms, marks, beams, slurs }
@@ -144,6 +171,7 @@ impl InputLine {
         self.options_on(&self.staff, Clef::Treble)
     }
 
+    /// The options for this block on the staff that `staff` created, with `clef` in force.
     fn options_on(&self, staff: &StaffArgs, clef: Clef) -> Options {
         let default = Options::default();
         let (begin, mut end) = self.range.unwrap_or((default.begin, default.end));
@@ -157,6 +185,13 @@ impl InputLine {
 }
 
 impl InputFile {
+    /// Reads a whole file: blocks, which blank lines may follow, and lines that start
+    /// with `!`, in any order. The passes themselves are not read.
+    ///
+    /// # Errors
+    ///
+    /// The first mistake in a block's form, and [`FileError::NoInCommand`] for a file
+    /// without any step.
     pub fn parse(text: &str) -> Result<Self, FileError> {
         let text = text.replace("\r\n", "\n");
         let mut rest = text.trim_start_matches('\n');
@@ -181,6 +216,11 @@ impl InputFile {
     /// The items of all blocks, as the engine leaves them: a staff item where IN creates a
     /// staff, then the line's items. A later line on the same staff starts in the clef the
     /// staff's last clef item set, and motives carry over.
+    ///
+    /// # Errors
+    ///
+    /// The first mistake in a pass, and [`ErrorKind::Unsupported`] for a command between
+    /// blocks. The error does not tell which block it is in.
     pub fn items(&self) -> Result<Vec<Item>, InputError> {
         let mut items: Vec<Item> = Vec::new();
         let mut staves: HashMap<u8, StaffArgs> = HashMap::new();
@@ -212,4 +252,54 @@ fn current_clef(items: &[Item], staff: u8) -> Clef {
         .rev()
         .find(|item| item.code() == 3 && item.param(2) as u8 == staff)
         .map_or(Clef::Treble, |item| Clef::from_code(item.param(5) as i32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_is_two_lines_and_five_passes() {
+        let file = InputFile::parse("in 2 5, 0 .75 150\r\n10 120;\r\nC4/\r\nD; 4;\n;;; \n\nIN\n\nR;4;;;;").unwrap();
+        let [Step::Line(first), Step::Line(second)] = &file.steps[..] else { panic!("{file:?}") };
+        assert_eq!(first.staff, StaffArgs { number: 2, left: 5.0, offset: 0.0, size: 0.75, right: 150.0 });
+        assert_eq!(first.range, Some((10.0, 120.0)));
+        assert_eq!(first.passes, ["C4/\nD;", "4;", ";", ";", ";"]);
+        assert_eq!((second.staff, second.range), (StaffArgs::on(1), None));
+    }
+
+    #[test]
+    fn mistakes_in_the_form_of_a_file() {
+        let error = |text| InputFile::parse(text).unwrap_err();
+        assert!(["", " \n", "C4;4;;;;"].iter().all(|text| error(text) == FileError::NoInCommand));
+        assert_eq!(error("IN x\n;\n;;;;;"), FileError::BadNumber("x".into()));
+        assert_eq!(error("IN 1\n1 b\n;;;;;"), FileError::BadNumber("b".into()));
+        assert_eq!(error("IN 1\n;\nC4;4;"), FileError::MissingPass(3));
+    }
+
+    #[test]
+    fn commands_are_read_but_not_run() {
+        let file = InputFile::parse("!SP 2\nIN 1\n;\n;;;;;").unwrap();
+        assert_eq!(file.steps[0], Step::Command("SP 2".into()));
+        assert_eq!(file.items().unwrap_err().kind, ErrorKind::Unsupported("SP 2".into()));
+    }
+
+    #[test]
+    fn the_range_ends_with_the_staff() {
+        let options = |text| match &InputFile::parse(text).unwrap().steps[0] {
+            Step::Line(line) => line.options(),
+            other => panic!("{other:?}"),
+        };
+        let short = options("IN 1 0 0 0 150\n10 180\n;;;;;");
+        assert_eq!((short.begin, short.end, short.staff_end, short.size), (10.0, 150.0, 150.0, 1.0));
+        let full = options("IN 3\n;\n;;;;;");
+        assert_eq!((full.staff, full.begin, full.end, full.staff_end), (3, 2.0, 200.0, 200.0));
+    }
+
+    #[test]
+    fn a_later_line_goes_on_in_the_clef_of_its_staff() {
+        let items = InputFile::parse("IN 1\n;\nBA/C3;4;;;;\nIN 1\n;\nC3;4;;;;").unwrap().items().unwrap();
+        assert_eq!(items.iter().map(Item::code).collect::<Vec<_>>(), [8, 3, 1, 1]);
+        assert_eq!(items[2].param(4), items[3].param(4));
+    }
 }

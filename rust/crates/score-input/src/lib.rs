@@ -50,7 +50,8 @@ pub use motives::Motives;
 pub use refit::{refit, refit_staves, RefitError, RefitErrorKind, RefitMode, StavesRefit};
 pub use staves::{Neighbours, StaffPlace};
 
-/// The texts of the five passes, each ending with `;`.
+/// The texts of the five passes, as typed. Each counts up to its first `;` and must have
+/// one; `;` alone is an empty pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Passes<'a> {
     pub notes: &'a str,
@@ -118,18 +119,29 @@ pub struct RhythmCount {
     pub needed: usize,
 }
 
-/// The items for one line of input, in the order the engine creates them (staff item not included).
+/// The items for one line of input, in the order the engine creates them: those of the
+/// line's elements, then those of passes 3 to 5. The staff item is not included.
+///
+/// # Errors
+///
+/// What the first pass with a mistake does not accept, and where. Whether the notes that
+/// passes 3 and 5 name exist is checked after all five are read.
+///
+/// # Complexity
+///
+/// Quadratic in the number of notes. A repeat makes as many notes, and a rhythm as many
+/// copies, as its count says; nothing limits the count.
 pub fn run(passes: &Passes, options: &Options) -> Result<Vec<Item>, InputError> {
     run_with_motives(passes, options, &mut Motives::new())
 }
 
-/// As [`run`], with motives kept from earlier lines and stored for later ones.
+/// As [`run`], with motives kept from earlier lines and stored for later ones. An error
+/// leaves in `motives` what was defined before it.
 pub fn run_with_motives(passes: &Passes, options: &Options, motives: &mut Motives) -> Result<Vec<Item>, InputError> {
     run_outlined(passes, options, motives).map(|(items, _)| items)
 }
 
-/// As [`run_with_motives`], with the outline of the line's elements, in order. Their items
-/// come first, then those of passes 3-5.
+/// As [`run_with_motives`], with the outline of the line's elements, in order.
 pub fn run_outlined(
     passes: &Passes,
     options: &Options,
@@ -142,14 +154,9 @@ pub fn run_outlined(
     let beams = connect::parse(passes.beams, Pass::Beams, motives)?;
     let slurs = connect::parse(passes.slurs, Pass::Slurs, motives)?;
 
-    let mut rhythm_iter = rhythms.into_iter();
-    let timed: Vec<line::Timed> = events
-        .iter()
-        .map(|event| line::Timed { event, rhythm: if event.is_rhythmic() { rhythm_iter.next() } else { None } })
-        .collect();
-    let mut line = line::Line::new(&timed, options);
+    let mut line = line::Line::new(&line::timed(&events, &rhythms), options);
     marks::apply(&mut line, &marks, (0.0, options.staff_end))?;
-    beams::apply(&mut line, &beams)?;
+    beams::apply(&mut line, &beams);
     slurs::apply(&mut line, &slurs, (options.begin, options.end), options.staff_end)?;
     // The engine stores the line, then fits the stems to the beams in the item store.
     let items = stems::fit_items(&line.items(), i32::from(options.staff), 25.0 * options.size, options.neighbours);
@@ -157,13 +164,15 @@ pub fn run_outlined(
 }
 
 /// The elements (notes and chords, rests, barlines, clefs, key signatures, meters) a pass-1
-/// text makes, motives as `motives` holds them: as many as [`run_outlined`] outlines.
+/// text makes, motives as `motives` holds them: as many as [`run_outlined`] outlines. An
+/// error is one of pass 1.
 pub fn count_elements(notes: &str, options: &Options, motives: &Motives) -> Result<usize, InputError> {
     let events = pass_one(notes, options, &mut motives.clone())?;
     Ok(events.iter().filter(|e| !matches!(e, events::Event::Stems(_) | events::Event::Staff(_) | events::Event::Cue(_))).count())
 }
 
-/// The values pass 2 gives and needs for these passes, motives as `motives` holds them.
+/// The values pass 2 gives and needs for these passes, motives as `motives` holds them. An
+/// error is one of pass 1 or 2; the other passes are not read.
 pub fn count_rhythms(passes: &Passes, options: &Options, motives: &Motives) -> Result<RhythmCount, InputError> {
     let mut motives = motives.clone();
     let events = pass_one(passes.notes, options, &mut motives)?;
@@ -172,7 +181,8 @@ pub fn count_rhythms(passes: &Passes, options: &Options, motives: &Motives) -> R
     Ok(RhythmCount { given, needed })
 }
 
-/// Pass 1 as the reader leaves it; errors point into the typed text.
+/// The events of a pass-1 text as typed, read as [`run`] does. Errors point into the typed
+/// text.
 fn pass_one(text: &str, options: &Options, motives: &mut Motives) -> Result<Vec<events::Event>, InputError> {
     let read = reader::read(text);
     let in_typed_text = |err: InputError| InputError { span: read.origin_span(err.span), ..err };
@@ -181,7 +191,8 @@ fn pass_one(text: &str, options: &Options, motives: &mut Motives) -> Result<Vec<
 }
 
 /// The items of a pass-1 text that WinScore's reader erases as they are typed (it shows
-/// "Input error" and removes the item; [`run`] leaves them out the same way), in that text.
+/// "Input error" and removes the item; [`run`] leaves them out the same way), each with its
+/// `/`, in that text.
 pub fn erased_items(notes: &str) -> Vec<Span> {
     reader::read(notes).erased
 }
@@ -230,5 +241,34 @@ mod tests {
         assert_eq!(count("C4/D/E;", "4;"), RhythmCount { given: None, needed: 3 });
         assert_eq!(count("C4/D/E;", ";"), RhythmCount { given: Some(0), needed: 3 });
         assert_eq!(count("C4/D/E;", "4X2/8;"), RhythmCount { given: Some(3), needed: 3 });
+    }
+
+    #[test]
+    fn errors_come_from_the_first_pass_with_a_mistake() {
+        let error = |passes: &Passes| run(passes, &Options::default()).unwrap_err();
+        let all = Passes { notes: "C4/D;", rhythms: "Q/?;", marks: "ZZ;", ..Passes::default() };
+        assert_eq!(error(&all).pass, Pass::Rhythms);
+        let both = Passes { slurs: "Y;", beams: "Y;", ..passes("C4/D;", "4;") };
+        assert_eq!(error(&both).pass, Pass::Beams);
+        let slur = error(&Passes { slurs: "5 6;", ..passes("C4/D;", "4;") });
+        assert_eq!((slur.pass, slur.kind, slur.span), (Pass::Slurs, ErrorKind::NoSuchNote(5.0), Span::default()));
+        let mark = error(&Passes { marks: "S 1;", ..passes("R;", "4;") });
+        assert_eq!((mark.pass, mark.kind), (Pass::Marks, ErrorKind::NoSuchNote(1.0)));
+    }
+
+    #[test]
+    fn motives_last_until_the_next_line() {
+        let mut motives = Motives::new();
+        run_with_motives(&passes("A[C4/D];", "B[4/8];"), &Options::default(), &mut motives).unwrap();
+        let items = run_with_motives(&passes("@A;", "@B;"), &Options::default(), &mut motives).unwrap();
+        assert_eq!(items.iter().map(|i| (i.param(4), i.param(7))).collect::<Vec<_>>(), [(1.0, 1.0), (2.0, 0.5)]);
+        assert_eq!(run(&passes("@A;", "4;"), &Options::default()).unwrap_err().kind, ErrorKind::UnknownMotive('A'));
+    }
+
+    #[test]
+    fn error_positions_are_those_of_the_typed_text() {
+        let err = run(&passes("/C4/Y/@Q;", "4;"), &Options::default()).unwrap_err();
+        assert_eq!((err.pass, err.span.start), (Pass::Notes, 6));
+        assert_eq!(erased_items("C4/Y/D;"), [Span::new(3, 5)]);
     }
 }

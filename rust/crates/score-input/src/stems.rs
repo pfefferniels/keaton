@@ -4,7 +4,7 @@
 
 use score_format::Item;
 
-use crate::num::{amod, par, trunc};
+use crate::num::{amod, items_of, par, rows_of, trunc};
 use crate::staves::Neighbours;
 
 const NOTE: i32 = 1;
@@ -19,16 +19,17 @@ const BEAMS_TO: f32 = 200.0;
 /// A note this far outside a beam's ends still counts as under it.
 const REACH: f32 = 0.1;
 
-/// The stems on `staff` (staff step `step`, staves around it `neighbours`) fitted to the
-/// staff's beams, on items.
+/// The items with the stems on `staff` fitted to its beams, as [`fit`] does.
 pub(crate) fn fit_items(items: &[Item], staff: i32, step: f32, neighbours: Neighbours) -> Vec<Item> {
-    let mut rows: Vec<Vec<f32>> = items.iter().map(|it| it.values()).collect();
+    let mut rows = rows_of(items);
     fit(&mut rows, staff, step, neighbours);
-    items.iter().zip(rows).map(|(item, row)| item.with_values(&row)).collect()
+    items_of(items, &rows)
 }
 
-/// The stem fitting on parameter rows: the beams of `staff` with P3 in 1..200, in item order,
-/// each fitting the notes in its x range.
+/// The stem fitting on parameter rows: the beams of `staff` with P3 in 1..200, in item
+/// order, each fitting the notes in its x range. `step` is the staff's step, 25 for
+/// normal size. Only P8 and P9 of notes change. Costs the number of beams times the
+/// number of rows.
 pub(crate) fn fit(rows: &mut [Vec<f32>], staff: i32, step: f32, neighbours: Neighbours) {
     let beams: Vec<Vec<f32>> = rows
         .iter()
@@ -45,7 +46,9 @@ pub(crate) fn fit(rows: &mut [Vec<f32>], staff: i32, step: f32, neighbours: Neig
     }
 }
 
-/// The stem length a note gets from `beam`, if it is one the beam fits.
+/// The stem length (P8) a note gets from `beam`; `None` for other items, notes outside
+/// the beam's ends, with the stem the other way or with a half note's head, and small
+/// notes under a normal beam or the reverse.
 fn under_beam(beam: &[f32], note: &[f32], step: f32, neighbours: Neighbours) -> Option<f32> {
     if note.len() <= 4 || trunc(par(note, 1)) != NOTE || trunc(par(note, 2)) != trunc(par(beam, 2)) {
         return None;
@@ -72,6 +75,8 @@ fn under_beam(beam: &[f32], note: &[f32], step: f32, neighbours: Neighbours) -> 
     Some(stem_length(beam, &moved, direction == 1, step))
 }
 
+/// Gives the note the stem length `length`, divided by its own size (P15), and takes its
+/// flags.
 fn fit_note(note: &mut Vec<f32>, length: f32) {
     if note.len() < 8 {
         note.resize(8, 0.0);
@@ -172,4 +177,49 @@ fn stem_length(beam: &[f32], note: &[f32], up: bool, step: f32) -> f32 {
         lowered = lower_second;
     }
     (f64::from(lowered) + f64::from(reach) / f64::from(scale)) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NO_NEIGHBOURS: Neighbours = Neighbours { above: None, below: None };
+
+    /// A beam over up stems from P3 10 to 50 at level 10.
+    const LEVEL_BEAM: [f32; 7] = [6.0, 1.0, 10.0, 10.0, 10.0, 50.0, 11.0];
+
+    fn note(x: f32, stem: f32) -> Vec<f32> {
+        vec![1.0, 1.0, x, 3.0, stem, 0.0, 0.5, 0.0, 1.0]
+    }
+
+    #[test]
+    fn notes_under_a_beam_have_its_direction_and_size() {
+        let under = |note: &[f32]| under_beam(&LEVEL_BEAM, note, 25.0, NO_NEIGHBOURS).is_some();
+        assert!(under(&note(10.0, 10.0)) && under(&note(50.05, 10.0)));
+        assert!(!under(&note(50.2, 10.0)), "outside its ends");
+        assert!(!under(&note(20.0, 20.0)), "stem down");
+        assert!(!under(&[1.0, 2.0, 20.0, 3.0, 10.0]), "another staff");
+        assert!(!under(&[1.0, 1.0, 20.0, 103.0, 10.0]), "a small note");
+        assert!(!under(&[1.0, 1.0, 20.0, 3.0, 10.0, 1.0]), "a half note");
+    }
+
+    #[test]
+    fn a_fitted_note_gives_up_its_flags() {
+        let mut dotted = note(10.0, 10.0);
+        dotted[8] = 12.0;
+        fit_note(&mut dotted, 1.5);
+        assert_eq!(dotted[7..], [1.5, 10.0]);
+        let mut short = vec![1.0, 1.0, 10.0, 3.0, 10.0];
+        fit_note(&mut short, 1.5);
+        assert_eq!(short, [1.0, 1.0, 10.0, 3.0, 10.0, 0.0, 0.0, 1.5]);
+    }
+
+    #[test]
+    fn only_the_notes_of_the_staff_are_fitted() {
+        let mut rows = [LEVEL_BEAM.to_vec(), note(10.0, 10.0), note(60.0, 10.0)];
+        fit(&mut rows, 2, 25.0, NO_NEIGHBOURS);
+        assert_eq!(rows[1], note(10.0, 10.0));
+        fit(&mut rows, 1, 25.0, NO_NEIGHBOURS);
+        assert_eq!((rows[1][8], &rows[2]), (0.0, &note(60.0, 10.0)));
+    }
 }

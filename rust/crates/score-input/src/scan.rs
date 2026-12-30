@@ -7,7 +7,8 @@
 use crate::error::{ErrorKind, InputError, Pass, Span};
 use crate::motives::{augment, renumber, Motives};
 
-/// One slash-separated entry: its upper-cased text and where it starts in the pass text.
+/// One entry: its upper-cased text without line breaks, and where it starts in the pass
+/// text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub text: String,
@@ -17,10 +18,12 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// The entry's place in the pass text, at least one byte.
     pub fn span(&self) -> Span {
         Span::new(self.start, self.start + self.text.len().max(1))
     }
 
+    /// A cursor at the entry's start for which a space is a character like others.
     pub fn cursor(&self, pass: Pass) -> Cursor<'_> {
         Cursor { bytes: self.text.as_bytes(), pos: 0, origin: self.start, pass, skip_spaces: false }
     }
@@ -31,15 +34,29 @@ impl Entry {
         Cursor { skip_spaces: true, ..self.cursor(pass) }
     }
 
+    /// An error of `kind` at the whole entry.
     pub fn error(&self, pass: Pass, kind: ErrorKind) -> InputError {
         InputError::new(pass, self.span(), kind)
     }
 }
 
-/// The entries of a pass, up to its terminating semicolon. An empty pass (`;`) has none;
-/// otherwise every separator separates two entries, so `A/;` ends with an empty entry. Motive
-/// definitions are entered in place and stored; recalls in passes 2-5 are replaced by the
-/// stored entries (pass 1 resolves them itself, see events.rs).
+/// The entries of a pass, up to its first semicolon:
+///
+/// - `entry { "/" entry }` or with `,` for `/`; one `/` before the first is skipped;
+/// - `X[entry / entry ...]` defines motive X, which is stored, and enters the entries;
+/// - `@X` or `@Xn` in passes 2 to 5 enters those of motive X again. In pass 1 it stays an
+///   entry (see events.rs).
+///
+/// A pass of spaces has none. Otherwise every separator has an entry on both sides, so
+/// `A/;` ends with an empty one. In passes 3 to 5 `=` reads as `+`.
+///
+/// # Errors
+///
+/// - [`ErrorKind::MissingSemicolon`] at the end of the text.
+/// - [`ErrorKind::Unexpected`] for an `X[` without a `]`, or an `@` without a letter or
+///   with anything but a number after it.
+/// - [`ErrorKind::UnknownMotive`] for a motive this pass has not stored.
+/// - [`ErrorKind::OutOfRange`] when `n` moves a note number out of 0 to 99.
 pub(crate) fn entries(text: &str, pass: Pass, motives: &mut Motives) -> Result<Vec<Entry>, InputError> {
     let end = text.find(';').ok_or_else(|| InputError::new(pass, Span::at(text.len()), ErrorKind::MissingSemicolon))?;
     let body = &text[..end];
@@ -88,10 +105,13 @@ pub(crate) fn entries(text: &str, pass: Pass, motives: &mut Motives) -> Result<V
     Ok(out)
 }
 
+/// Whether the character ends an entry.
 fn is_separator(c: char) -> bool {
     matches!(c, '/' | ',')
 }
 
+/// The entries of `text`, which starts at `origin` in the pass text; all belong to
+/// `motive`.
 fn split(text: &str, origin: usize, motive: Option<char>) -> Vec<Entry> {
     let mut start = origin;
     text.split(is_separator)
@@ -103,7 +123,9 @@ fn split(text: &str, origin: usize, motive: Option<char>) -> Vec<Entry> {
         .collect()
 }
 
-/// `@X` or `@Xn` in passes 2-5: the stored entries, changed by n.
+/// The entries of the recall `piece` typed at `at`, which they all point to: those
+/// stored, augmented by n in pass 2 and renumbered from n in passes 3 to 5. Without n, or
+/// with 0, they are as stored. Errors as [`entries`] lists them.
 fn recall(piece: &str, at: usize, pass: Pass, motives: &Motives) -> Result<Vec<Entry>, InputError> {
     let (name, number) = recall_parts(piece).ok_or_else(|| InputError::new(pass, Span::at(at), ErrorKind::Unexpected(piece.into())))?;
     let stored = motives.text(pass, name).ok_or_else(|| InputError::new(pass, Span::at(at), ErrorKind::UnknownMotive(name)))?;
@@ -115,8 +137,8 @@ fn recall(piece: &str, at: usize, pass: Pass, motives: &Motives) -> Result<Vec<E
     Ok(split(&text, at, None).into_iter().map(|e| Entry { start: at, ..e }).collect())
 }
 
-/// The letter and (possibly negative or fractional) number of a recall `@Xn`; 0 when no
-/// number follows.
+/// The letter and the number (possibly negative or fractional) of a recall `@Xn`, 0 when
+/// none follows; `None` for anything else.
 pub(crate) fn recall_parts(piece: &str) -> Option<(char, f32)> {
     let text = piece.trim();
     let mut chars = text.strip_prefix('@')?.chars();
@@ -130,15 +152,19 @@ pub(crate) fn recall_parts(piece: &str) -> Option<(char, f32)> {
     Some((name, value))
 }
 
+/// The piece in upper case without its line breaks.
 fn joined_upper(piece: &str) -> String {
     piece.chars().filter(|c| !matches!(c, '\r' | '\n')).map(|c| c.to_ascii_uppercase()).collect()
 }
 
-/// Reads the characters of one entry.
+/// Reads the characters of one entry. A cursor from [`Entry::spaced_cursor`] passes over
+/// the spaces before each character it looks at or takes; another one stops at them.
 #[derive(Clone)]
 pub(crate) struct Cursor<'a> {
     bytes: &'a [u8],
+    /// The next byte to read.
     pos: usize,
+    /// Where the entry starts in the pass text.
     origin: usize,
     pass: Pass,
     skip_spaces: bool,
@@ -157,17 +183,19 @@ impl Cursor<'_> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// The character `ahead` places further on, spaces included.
     pub fn peek_raw_at(&self, ahead: usize) -> Option<u8> {
         self.bytes.get(self.pos + ahead).copied()
     }
 
+    /// The next character, `None` at the end.
     pub fn peek(&self) -> Option<u8> {
         let mut ahead = self.clone();
         ahead.pass_spaces();
         ahead.bytes.get(ahead.pos).copied()
     }
 
-    /// The character `ahead` places further on (spaces counted when they are skipped).
+    /// The character `ahead` characters after the next.
     pub fn peek_at(&self, ahead: usize) -> Option<u8> {
         let mut c = self.clone();
         (0..ahead).for_each(|_| {
@@ -176,6 +204,7 @@ impl Cursor<'_> {
         c.peek()
     }
 
+    /// Takes the next character, `None` at the end.
     pub fn bump(&mut self) -> Option<u8> {
         self.pass_spaces();
         let byte = self.bytes.get(self.pos).copied()?;
@@ -183,7 +212,7 @@ impl Cursor<'_> {
         Some(byte)
     }
 
-    /// Moves over `count` characters (spaces not counted when they are skipped).
+    /// Moves over `count` characters, or to the end.
     pub fn skip(&mut self, count: usize) {
         (0..count).for_each(|_| {
             self.bump();
@@ -195,6 +224,7 @@ impl Cursor<'_> {
         self.pos = self.bytes.len();
     }
 
+    /// Takes the next character if it is `byte`, and tells whether it was.
     pub fn eat(&mut self, byte: u8) -> bool {
         let found = self.peek() == Some(byte);
         if found {
@@ -203,6 +233,7 @@ impl Cursor<'_> {
         found
     }
 
+    /// Takes `word` if it follows, and tells whether it did; the cursor stays otherwise.
     pub fn eat_word(&mut self, word: &str) -> bool {
         let mut ahead = self.clone();
         let found = word.bytes().all(|b| ahead.bump() == Some(b));
@@ -212,20 +243,24 @@ impl Cursor<'_> {
         found
     }
 
+    /// Whether no character is left.
     pub fn at_end(&self) -> bool {
         self.peek().is_none()
     }
 
+    /// The text from the cursor on.
     pub fn rest(&self) -> &str {
         std::str::from_utf8(&self.bytes[self.pos..]).unwrap_or("")
     }
 
+    /// Moves over spaces, whichever kind the cursor is.
     pub fn skip_spaces(&mut self) {
         while self.bytes.get(self.pos) == Some(&b' ') {
             self.pos += 1;
         }
     }
 
+    /// The cursor's position in the pass text.
     pub fn position(&self) -> usize {
         self.origin + self.pos
     }
@@ -237,14 +272,15 @@ impl Cursor<'_> {
         Some(digit - b'0')
     }
 
-    /// An unsigned integer, if one follows.
+    /// An unsigned integer, if one follows. Digits that make a number beyond u32 are
+    /// taken and give `None`.
     pub fn integer(&mut self) -> Option<u32> {
         self.pass_spaces();
         let digits = self.take_while(|b| b.is_ascii_digit());
         digits.parse().ok()
     }
 
-    /// A number such as `12`, `.5` or `2.7`, if one follows.
+    /// A number such as `12`, `.5` or `2.7`, if one follows; the cursor stays otherwise.
     pub fn number(&mut self) -> Option<f32> {
         self.pass_spaces();
         let start = self.pos;
@@ -260,6 +296,7 @@ impl Cursor<'_> {
         })
     }
 
+    /// Takes the characters up to the first that `keep` rejects.
     fn take_while(&mut self, keep: impl Fn(u8) -> bool) -> &str {
         let start = self.pos;
         while self.bytes.get(self.pos).is_some_and(|&b| keep(b)) {
@@ -268,10 +305,12 @@ impl Cursor<'_> {
         std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("")
     }
 
+    /// An error of `kind` at the cursor.
     pub fn error_here(&self, kind: ErrorKind) -> InputError {
         InputError::new(self.pass, Span::at(self.position()), kind)
     }
 
+    /// The next character as an [`ErrorKind::Unexpected`].
     pub fn unexpected(&self) -> InputError {
         let mut at = self.clone();
         at.pass_spaces();
@@ -279,12 +318,85 @@ impl Cursor<'_> {
         at.error_here(ErrorKind::Unexpected(text))
     }
 
-    /// Fails unless the whole entry has been read.
+    /// Fails with [`Cursor::unexpected`] unless the whole entry has been read.
     pub fn finish(&self) -> Result<(), InputError> {
         if self.at_end() {
             Ok(())
         } else {
             Err(self.unexpected())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(text: &str, pass: Pass, motives: &mut Motives) -> Vec<(String, usize)> {
+        entries(text, pass, motives).unwrap().into_iter().map(|e| (e.text, e.start)).collect()
+    }
+
+    fn error(text: &str, pass: Pass) -> ErrorKind {
+        entries(text, pass, &mut Motives::new()).unwrap_err().kind
+    }
+
+    #[test]
+    fn entries_have_a_separator_between_them() {
+        let read = |text| texts(text, Pass::Rhythms, &mut Motives::new());
+        assert_eq!(read("  ; 4"), []);
+        assert_eq!(read("/4,e/;8"), [("4".into(), 1), ("E".into(), 3), (String::new(), 5)]);
+        assert_eq!(read("4\n4;"), [("44".into(), 0)]);
+        assert_eq!(texts("=2;", Pass::Slurs, &mut Motives::new()), [("+2".into(), 0)]);
+    }
+
+    #[test]
+    fn motives_are_stored_and_recalled() {
+        let mut motives = Motives::new();
+        assert_eq!(texts("a[s 1/a 2]/@A4;", Pass::Marks, &mut motives), [
+            ("S 1".into(), 2),
+            ("A 2".into(), 6),
+            ("S 4".into(), 11),
+            ("A 5".into(), 11)
+        ]);
+        // Each pass has its own.
+        assert_eq!(entries("@A;", Pass::Beams, &mut motives).unwrap_err().kind, ErrorKind::UnknownMotive('A'));
+        assert_eq!(texts("@A;", Pass::Notes, &mut motives), [("@A".into(), 0)]);
+    }
+
+    #[test]
+    fn entries_that_are_refused() {
+        assert_eq!(error("4/8", Pass::Rhythms), ErrorKind::MissingSemicolon);
+        assert_eq!(error("A[4/8;", Pass::Rhythms), ErrorKind::Unexpected("[".into()));
+        assert_eq!(error("@4;", Pass::Rhythms), ErrorKind::Unexpected("@4".into()));
+        assert_eq!(error("A[S 1:50]/@A60;", Pass::Marks), ErrorKind::OutOfRange("motive note number".into()));
+    }
+
+    #[test]
+    fn recalls_have_a_letter_and_perhaps_a_number() {
+        assert_eq!(recall_parts(" @r1.5 "), Some(('R', 1.5)));
+        assert_eq!(recall_parts("@R-2"), Some(('R', -2.0)));
+        assert_eq!([recall_parts("@R"), recall_parts("@R-")], [Some(('R', 0.0)); 2]);
+        assert_eq!([recall_parts("@"), recall_parts("@2"), recall_parts("@RX"), recall_parts("R2")], [None; 4]);
+    }
+
+    #[test]
+    fn a_spaced_cursor_passes_over_spaces() {
+        let entry = Entry { text: " A 12.5".into(), start: 10, motive: None };
+        let mut plain = entry.cursor(Pass::Marks);
+        assert!(!plain.eat(b'A'));
+        assert_eq!(plain.bump(), Some(b' '));
+        let mut spaced = entry.spaced_cursor(Pass::Marks);
+        assert!(spaced.eat_word("A"));
+        assert_eq!((spaced.position(), spaced.number()), (12, Some(12.5)));
+        assert!(spaced.finish().is_ok());
+        assert_eq!(spaced.unexpected().kind, ErrorKind::Unexpected("end of entry".into()));
+    }
+
+    #[test]
+    fn a_number_that_is_too_large_is_taken_all_the_same() {
+        let entry = Entry { text: "99999999999A".into(), start: 0, motive: None };
+        let mut c = entry.cursor(Pass::Notes);
+        assert_eq!((c.integer(), c.peek()), (None, Some(b'A')));
+        assert_eq!((c.number(), c.peek()), (None, Some(b'A')));
     }
 }

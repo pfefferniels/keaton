@@ -9,6 +9,7 @@ use crate::scan::{entries, recall_parts, Cursor, Entry};
 
 const PASS: Pass = Pass::Notes;
 
+/// The letter of a note name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Letter {
     C,
@@ -21,6 +22,7 @@ pub enum Letter {
 }
 
 impl Letter {
+    /// The letter typed as `byte`, `None` for another character.
     fn from_byte(byte: u8) -> Option<Self> {
         Some(match byte {
             b'C' => Letter::C,
@@ -34,6 +36,7 @@ impl Letter {
         })
     }
 
+    /// The letter as typed.
     fn byte(self) -> u8 {
         b"CDEFGAB"[self as usize]
     }
@@ -43,6 +46,7 @@ impl Letter {
         self as i32
     }
 
+    /// The letter `step` diatonic steps above (or, if negative, below) a C.
     pub fn from_step(step: i32) -> Self {
         [Letter::C, Letter::D, Letter::E, Letter::F, Letter::G, Letter::A, Letter::B][step.rem_euclid(7) as usize]
     }
@@ -63,10 +67,12 @@ pub enum Accidental {
 }
 
 impl Accidental {
+    /// The right digit of P5.
     pub fn code(self) -> i32 {
         self as i32
     }
 
+    /// The accidental with this code; `None` outside 1 to 9.
     pub fn from_code(code: i32) -> Option<Self> {
         use Accidental::*;
         [Flat, Sharp, Natural, DoubleFlat, DoubleSharp, QuarterFlat, ThreeQuarterFlat, QuarterSharp, ThreeQuarterSharp]
@@ -92,14 +98,15 @@ pub enum Direction {
     Down,
 }
 
-/// An octave digit or a jump after the note letter; they act in the order typed, so `C4U`
-/// is C5 and `CU4` is C4.
+/// An octave digit or a jump (`U` up, `J` down) after the note letter; they act in the
+/// order typed, so `C4U` is C5 and `CU4` is C4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OctaveMark {
     Digit(u8),
     Jump(Direction),
 }
 
+/// A note as typed. Without a digit its octave depends on the notes before it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NoteName {
     pub mode: Option<OctaveMode>,
@@ -113,14 +120,17 @@ pub struct NoteName {
 }
 
 impl NoteName {
+    /// The plain note `letter`, without any mark.
     pub fn new(letter: Letter) -> Self {
         NoteName { mode: None, letter, accidental: None, cautionary: false, octave: Vec::new(), dyad: None }
     }
 
+    /// Whether an octave number is among the marks.
     pub fn has_digit(&self) -> bool {
         self.octave.iter().any(|mark| matches!(mark, OctaveMark::Digit(_)))
     }
 
+    /// Whether a jump is among the marks.
     pub fn has_jump(&self) -> bool {
         self.octave.iter().any(|mark| matches!(mark, OctaveMark::Jump(_)))
     }
@@ -134,6 +144,7 @@ impl NoteName {
     }
 }
 
+/// What a rest is drawn as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RestKind {
     Normal,
@@ -150,6 +161,7 @@ pub enum RestKind {
     Measures(u8),
 }
 
+/// A rest without its rhythm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rest {
     pub kind: RestKind,
@@ -158,6 +170,7 @@ pub struct Rest {
 }
 
 impl Rest {
+    /// A rest of `kind` in the middle of the staff.
     pub fn new(kind: RestKind) -> Self {
         Rest { kind, shift: None }
     }
@@ -178,6 +191,7 @@ pub enum BarStyle {
 }
 
 impl BarStyle {
+    /// P5 of the barline, but for an invisible one.
     pub fn code(self) -> i32 {
         self as i32
     }
@@ -194,6 +208,7 @@ pub enum Clef {
 }
 
 impl Clef {
+    /// P5 of the clef item.
     pub fn code(self) -> i32 {
         self as i32
     }
@@ -220,7 +235,8 @@ impl Clef {
     }
 }
 
-/// `count` 0 (`K0S`) makes no item.
+/// A key signature of `count` sharps or flats, with `naturals` that many naturals in their
+/// place. `count` 0 (`K0S`) makes no item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeySignature {
     pub count: u8,
@@ -228,6 +244,7 @@ pub struct KeySignature {
     pub naturals: bool,
 }
 
+/// A time signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Meter {
     Common,
@@ -236,6 +253,7 @@ pub enum Meter {
     Fraction(i32, i32),
 }
 
+/// `SU`, `SD`, `SO`: stems up, down, or as the notes' levels ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StemMode {
     Up,
@@ -243,6 +261,7 @@ pub enum StemMode {
     Ordinary,
 }
 
+/// `S0`, `S+`, `S-`: notes stand on their own staff, on the one above or on the one below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StaffShift {
     Main,
@@ -250,6 +269,7 @@ pub enum StaffShift {
     Below,
 }
 
+/// A barline as typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Bar {
     pub style: BarStyle,
@@ -257,6 +277,7 @@ pub struct Bar {
     pub span: Option<u8>,
 }
 
+/// What an item of pass 1 stands for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NoteEntry {
     Chord(Vec<NoteName>),
@@ -298,16 +319,26 @@ pub enum Join {
     LastNote,
 }
 
+/// A value read from a text, and where it was typed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spanned<T> {
     pub value: T,
+    /// The number of its item in the text, from 0.
     pub entry: usize,
+    /// Its item in the text the reader left.
     pub span: crate::Span,
     /// The motive this entry defines, if it stands between `X[` and `]`.
     pub motive: Option<char>,
 }
 
-/// The items of a pass-1 text as the reader leaves it (see reader.rs).
+/// The items of a pass-1 text as the reader leaves it, in order; an item with a repeat
+/// suffix (`C4X3`) gives two. Items are separated by `/` or `,` and end at the first `;`.
+/// Notes that a repeat or a recall adds are not entered here. Motive definitions are only
+/// marked.
+///
+/// # Errors
+///
+/// The first item that cannot be read, or [`ErrorKind::MissingSemicolon`].
 pub fn parse(text: &str, motives: &mut Motives) -> Result<Vec<Spanned<NoteEntry>>, InputError> {
     let parsed: Vec<Vec<Spanned<NoteEntry>>> = entries(text, PASS, motives)?
         .iter()
@@ -320,7 +351,22 @@ pub fn parse(text: &str, motives: &mut Motives) -> Result<Vec<Spanned<NoteEntry>
     Ok(parsed.into_iter().flatten().collect())
 }
 
-/// One item: usually one entry, two with a repeat suffix (`C4X3`).
+/// One item, its spaces passed over: usually one entry, two with a repeat suffix (`C4X3`).
+/// The first characters tell what it is:
+///
+/// - nothing: the item before again;
+/// - `@`: a motive ([`recall_parts`]), also inside the item ([`joined_recall`]);
+/// - `A` to `G`: a word ([`note_word`]), else a [`chord`]; `O`, `P`: a [`chord`];
+/// - `PR`: the percussion clef; `-`: an input clef ([`input_clef`]);
+/// - `K`: a [`key`]; `M`: a [`bar`]; `R`: a [`rest`]; `0` to `9`: a [`meter`];
+/// - `S`: a [`switch`]; `T`: a clef or meter ([`t_item`]); `Q`: a [`cue`];
+/// - `=`, `.`: a [`chord_repeat`]; `X`, `Z`: a [`group_repeat`].
+///
+/// # Errors
+///
+/// Those of the functions named, and [`ErrorKind::Unexpected`] for any other first
+/// character, for text behind what they read and for an `X` or `Z` without `[` or 1 to 9
+/// after it.
 fn parse_entry(entry: &Entry) -> Result<Vec<NoteEntry>, InputError> {
     if let Some((name, steps)) = recall_parts(&entry.text) {
         return Ok(vec![NoteEntry::Recall { name, steps: steps.round() as i32, joins: Join::Separate }]);
@@ -358,8 +404,13 @@ fn parse_entry(entry: &Entry) -> Result<Vec<NoteEntry>, InputError> {
     Ok(std::iter::once(value).chain(suffix).collect())
 }
 
-/// A call inside an item: the chord notes before the last `:` stay, the rest before `@`
-/// is lost (see [`Join`]).
+/// A call at byte `at` of an item: the chord notes before the last `:` stay, the rest
+/// before `@` is lost (see [`Join`]).
+///
+/// # Errors
+///
+/// [`ErrorKind::Unexpected`] at the `@` when no letter follows, or something other than a
+/// number after that; those of [`chord`] for the notes that stay.
 fn joined_recall(entry: &Entry, at: usize) -> Result<Vec<NoteEntry>, InputError> {
     let (before, call) = entry.text.split_at(at);
     let error = || InputError::new(PASS, crate::Span::at(entry.start + at), ErrorKind::Unexpected(call.into()));
@@ -380,7 +431,8 @@ fn joined_recall(entry: &Entry, at: usize) -> Result<Vec<NoteEntry>, InputError>
     }
 }
 
-/// An `X` or `Z` must be followed by `[` or a digit 1-9.
+/// Fails with [`ErrorKind::Unexpected`] at the first `X` or `Z` that is not followed by
+/// `[` or a digit 1 to 9.
 fn check_repeat_letters(entry: &Entry) -> Result<(), InputError> {
     let bytes = entry.text.as_bytes();
     let bad = bytes
@@ -393,7 +445,8 @@ fn check_repeat_letters(entry: &Entry) -> Result<(), InputError> {
     }
 }
 
-/// Consumes `len` characters and the rest of the item, which the parser ignores.
+/// `entry`, for a word of `len` characters: takes them and the rest of the item, which the
+/// parser ignores.
 fn word(c: &mut Cursor, len: usize, entry: NoteEntry) -> NoteEntry {
     c.skip(len);
     c.skip_rest();
@@ -401,7 +454,7 @@ fn word(c: &mut Cursor, len: usize, entry: NoteEntry) -> NoteEntry {
 }
 
 /// Items that start with a note letter: `BA`, `AL`, and `C?M`, `C?T` (common and cut time,
-/// whatever the second character).
+/// whatever the second character). `None`, with nothing taken, for a note.
 fn note_word(c: &mut Cursor) -> Option<NoteEntry> {
     let entry = match (c.peek(), c.peek_at(1), c.peek_at(2)) {
         (Some(b'B'), Some(b'A'), _) => NoteEntry::Clef(Clef::Bass),
@@ -413,7 +466,8 @@ fn note_word(c: &mut Cursor) -> Option<NoteEntry> {
     Some(word(c, 0, entry))
 }
 
-/// A chord, notes separated by `:`; a repeat suffix on the last note repeats the chord.
+/// `note { ":" note }`; a repeat suffix on the last note repeats the chord. Fails as
+/// [`note`] does.
 fn chord(c: &mut Cursor) -> Result<(NoteEntry, Option<NoteEntry>), InputError> {
     let mut notes = Vec::new();
     loop {
@@ -425,7 +479,18 @@ fn chord(c: &mut Cursor) -> Result<(NoteEntry, Option<NoteEntry>), InputError> {
     }
 }
 
-/// A note: `[O|P]letter`, then the item parser's suffix loop.
+/// `{ "O" | "P" } letter round { ("U" | "J") round }`, where a round is
+/// `{ accidental } [ digit ] [ "+" | "-" ] [ suffix ]`. The note ends at a `:`, at the end
+/// of the item or with a suffix, which is returned with it.
+///
+/// The accidentals of all rounds make one: `F`, `S` and `N` set 1, 2 and 3, the same
+/// letter again adds 3 (`FF` is a double flat), and the note's own letter before any of
+/// them adds 1 (`BB` is B flat). `(` before them puts the accidental in parentheses.
+///
+/// # Errors
+///
+/// [`ErrorKind::Unexpected`] for a missing letter or anything that cannot follow, and
+/// [`ErrorKind::OutOfRange`] for an accidental code above 9.
 fn note(c: &mut Cursor) -> Result<(NoteName, Option<NoteEntry>), InputError> {
     let mut mode = None;
     while let Some(prefix) = octave_mode(c) {
@@ -484,6 +549,8 @@ fn note(c: &mut Cursor) -> Result<(NoteName, Option<NoteEntry>), InputError> {
     Ok((name, None))
 }
 
+/// The accidental the letters of a note add up to, `None` for 0. Fails with
+/// [`ErrorKind::OutOfRange`] above 9.
 fn accidental_code(c: &Cursor, code: i32) -> Result<Option<Accidental>, InputError> {
     match code {
         0 => Ok(None),
@@ -491,6 +558,7 @@ fn accidental_code(c: &Cursor, code: i32) -> Result<Option<Accidental>, InputErr
     }
 }
 
+/// `O` or `P`, if one follows.
 fn octave_mode(c: &mut Cursor) -> Option<OctaveMode> {
     if c.eat(b'O') {
         Some(OctaveMode::Ordinary)
@@ -501,6 +569,7 @@ fn octave_mode(c: &mut Cursor) -> Option<OctaveMode> {
     }
 }
 
+/// The character `up` or `down`, if one follows.
 fn direction(c: &mut Cursor, up: u8, down: u8) -> Option<Direction> {
     if c.eat(up) {
         Some(Direction::Up)
@@ -511,7 +580,8 @@ fn direction(c: &mut Cursor, up: u8, down: u8) -> Option<Direction> {
     }
 }
 
-/// `Xn` or `Zn` after an item: n of it in all.
+/// `Xn` or `Zn` after an item: n of it in all. `None` when neither follows. Fails with
+/// [`ErrorKind::ExpectedNumber`] without n.
 fn repeat_suffix(c: &mut Cursor) -> Result<Option<NoteEntry>, InputError> {
     let keep_accidentals = match c.peek() {
         Some(b'X') => false,
@@ -523,12 +593,14 @@ fn repeat_suffix(c: &mut Cursor) -> Result<Option<NoteEntry>, InputError> {
     Ok(Some(NoteEntry::Repeat { items: 1, times, keep_accidentals }))
 }
 
-/// `Xn m`, `Zn m` (and `REPn m` after its `REP`).
+/// `( "X" | "Z" ) n [ m ]`, as [`repeat_counts`] reads the counts.
 fn group_repeat(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     let keep_accidentals = c.bump() == Some(b'Z');
     repeat_counts(c, keep_accidentals)
 }
 
+/// `n [ m ]`: the last n items, m times in all; without m the engine's token 0. Fails with
+/// [`ErrorKind::ExpectedNumber`] without n.
 fn repeat_counts(c: &mut Cursor, keep_accidentals: bool) -> Result<NoteEntry, InputError> {
     let items = c.integer().ok_or_else(|| c.error_here(ErrorKind::ExpectedNumber))?;
     Ok(match c.integer() {
@@ -537,8 +609,13 @@ fn repeat_counts(c: &mut Cursor, keep_accidentals: bool) -> Result<NoteEntry, In
     })
 }
 
-/// `R` and its kinds (`W` and `F` take one more `U` or `D`), `Rn`, and `REPn m`; only a
-/// repeat suffix may follow.
+/// `"R" [ "I" | "P" | "W" [ud] | "F" [ud] | ud | n ] [ suffix ]`, where `ud` is `U` or
+/// `D`, or `"REP" n [ m ]`. `R0` and `RWU` are `RW`.
+///
+/// # Errors
+///
+/// [`ErrorKind::OutOfRange`] for more than 255 measures, and those of [`repeat_suffix`] and
+/// [`repeat_counts`].
 fn rest(c: &mut Cursor) -> Result<(NoteEntry, Option<NoteEntry>), InputError> {
     c.bump();
     if c.eat_word("EP") {
@@ -573,7 +650,13 @@ fn rest(c: &mut Cursor) -> Result<(NoteEntry, Option<NoteEntry>), InputError> {
     Ok((rest, repeat_suffix(c)?))
 }
 
-/// `KnS`, `KnF`, `KnSN`, `KnFN`; `K` alone takes a key name that input never sets.
+/// `"K" [ n ( "S" | "F" ) [ "N" ] ]`; `K` alone takes a key name that input never sets, and
+/// makes no item.
+///
+/// # Errors
+///
+/// [`ErrorKind::Unexpected`] when n is missing before other text, or is not followed by
+/// `S` or `F`; [`ErrorKind::OutOfRange`] for n above 255.
 fn key(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     c.bump();
     let none = KeySignature { count: 0, sharps: true, naturals: false };
@@ -590,8 +673,10 @@ fn key(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     Ok(NoteEntry::Key(KeySignature { count, sharps, naturals }))
 }
 
-/// `M`, then type letters (`D`/`M` double, a second one heavy, after another type a double
-/// repeat; `H` `L` `R` `S` `I`) and a span, which ends the item.
+/// `"M" { type } [ span ]`: types are `D` or `M` double, a second one heavy, after
+/// another type a double repeat; `H` heavy, `L` and `R` repeats, `S` dashed, `I`
+/// invisible; the last counts. What follows the span is ignored, and a span above 255 is
+/// 255. Fails with [`ErrorKind::Unexpected`] for any other character.
 fn bar(c: &mut Cursor) -> Result<Bar, InputError> {
     c.bump();
     let mut style = BarStyle::Single;
@@ -620,6 +705,7 @@ fn bar(c: &mut Cursor) -> Result<Bar, InputError> {
 }
 
 /// `SU`, `SD`, `SO` (stems) and `S+`, `S-`, `S0` (staff); later characters are ignored.
+/// Fails with [`ErrorKind::Unexpected`] for any other second character.
 fn switch(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     let entry = match c.peek_at(1) {
         Some(b'U') => NoteEntry::Stems(StemMode::Up),
@@ -636,7 +722,8 @@ fn switch(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     Ok(word(c, 2, entry))
 }
 
-/// `TR`, `TE`; `T` (the last meter) and `Tn m`.
+/// `TR` and `TE`, later characters ignored; `T` alone (the last meter) and `T` before a
+/// [`meter`]. Fails with [`ErrorKind::Unexpected`] for any other second character.
 fn t_item(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     match c.peek_at(1) {
         Some(b'R') => Ok(word(c, 2, NoteEntry::Clef(Clef::Treble))),
@@ -653,8 +740,8 @@ fn t_item(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     }
 }
 
-/// `-` and a clef: only the second character counts (`B` bass, `A` alto, `TE` tenor,
-/// anything else treble).
+/// `-` and a clef: `B` bass, `A` alto, `TE` tenor, anything else treble; later characters
+/// are ignored.
 fn input_clef(c: &mut Cursor) -> NoteEntry {
     let clef = match (c.peek_at(1), c.peek_at(2)) {
         (Some(b'B'), _) => Clef::Bass,
@@ -665,6 +752,7 @@ fn input_clef(c: &mut Cursor) -> NoteEntry {
     word(c, 1, NoteEntry::InputClef(clef))
 }
 
+/// `=` or `==`, a `.` counting as `=`. Fails with [`ErrorKind::Unexpected`] for more.
 fn chord_repeat(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     let dots = std::iter::from_fn(|| (c.eat(b'=') || c.eat(b'.')).then_some(())).count();
     match dots {
@@ -674,13 +762,14 @@ fn chord_repeat(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     }
 }
 
-/// `Q+` cue size on; `Q` with anything else, off.
+/// `Q+`: cue size on; `Q` with anything else: off.
 fn cue(c: &mut Cursor) -> NoteEntry {
     let on = c.peek_at(1) == Some(b'+');
     word(c, 1, NoteEntry::Cue(on))
 }
 
-/// `n m`; a single number n (or `n 0`) is stored as (0, n).
+/// `n [ m ]`; a single number n (or `n 0`) is stored as (0, n). Fails with
+/// [`ErrorKind::ExpectedNumber`] without n and [`ErrorKind::OutOfRange`] above i32.
 fn meter(c: &mut Cursor) -> Result<NoteEntry, InputError> {
     let fit = |c: &Cursor, n: u32| i32::try_from(n).map_err(|_| c.error_here(ErrorKind::OutOfRange("meter".into())));
     let top = c.integer().ok_or_else(|| c.error_here(ErrorKind::ExpectedNumber))?;
@@ -759,5 +848,38 @@ mod tests {
         assert_eq!(err.span.start, 3);
         assert!(parse("C4/D", &mut Motives::new()).is_err());
         assert!(parse("RX/C4;", &mut Motives::new()).is_err());
+    }
+
+    #[test]
+    fn errors_name_what_is_wrong() {
+        let kind = |text: &str| parse(text, &mut Motives::new()).unwrap_err().kind;
+        let unexpected = |text: &str| ErrorKind::Unexpected(text.into());
+        assert_eq!(kind("C4"), ErrorKind::MissingSemicolon);
+        assert_eq!(kind("C4S;"), unexpected("S"));
+        assert_eq!(kind("C4:;"), unexpected("end of entry"));
+        assert_eq!(kind("CSSSS;"), ErrorKind::OutOfRange("accidental".into()));
+        assert_eq!(kind("R256;"), ErrorKind::OutOfRange("measures".into()));
+        assert_eq!(kind("REP;"), ErrorKind::ExpectedNumber);
+        assert_eq!(kind("MX;"), unexpected("X"));
+        assert!(matches!(kind("===;"), ErrorKind::Unexpected(_)));
+    }
+
+    #[test]
+    fn rests_and_their_directions() {
+        let rest = |text: &str| values(text).remove(0);
+        let of = |kind, shift| NoteEntry::Rest(Rest { shift, ..Rest::new(kind) });
+        assert_eq!(rest("RFD;"), of(RestKind::Fermata, Some(Direction::Down)));
+        assert_eq!(rest("RI;"), of(RestKind::Invisible, None));
+        assert_eq!(rest("R4;"), of(RestKind::Measures(4), None));
+        assert_eq!(rest("R0;"), of(RestKind::Whole, None));
+        assert_eq!(rest("REP2 3;"), NoteEntry::Repeat { items: 2, times: 3, keep_accidentals: false });
+        assert_eq!(rest("REP2;"), NoteEntry::ZeroToken);
+    }
+
+    #[test]
+    fn letters_and_steps() {
+        assert_eq!([0, 6, 7, -1].map(Letter::from_step), [Letter::C, Letter::B, Letter::C, Letter::B]);
+        assert_eq!(Accidental::from_code(0), None);
+        assert_eq!((1..=9).filter_map(Accidental::from_code).map(Accidental::code).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 }

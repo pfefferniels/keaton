@@ -11,12 +11,15 @@ pub enum Pass {
 }
 
 impl Pass {
+    /// The passes in order.
     pub const ALL: [Pass; 5] = [Pass::Notes, Pass::Rhythms, Pass::Marks, Pass::Beams, Pass::Slurs];
 
+    /// The pass's number, 1 to 5.
     pub fn number(self) -> usize {
         self as usize + 1
     }
 
+    /// What the pass is called in messages.
     pub fn name(self) -> &'static str {
         match self {
             Pass::Notes => "notes",
@@ -28,7 +31,7 @@ impl Pass {
     }
 }
 
-/// Byte range in the text of one pass.
+/// Byte range `start..end` in the text of one pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     pub start: usize,
@@ -36,34 +39,37 @@ pub struct Span {
 }
 
 impl Span {
+    /// The range `start..end`.
     pub fn new(start: usize, end: usize) -> Self {
         Self { start, end }
     }
 
+    /// The one byte at `pos`, which may be the end of the text.
     pub fn at(pos: usize) -> Self {
         Self::new(pos, pos + 1)
     }
 }
 
+/// What is wrong with a text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErrorKind {
-    /// A character or word that does not start any entry of this pass.
+    /// A character or word that cannot stand there, or `end of entry` when more must
+    /// follow.
     Unexpected(String),
     /// The pass text does not end with a semicolon.
     MissingSemicolon,
-    /// A number was expected, e.g. after `K` or `X`.
+    /// A number was expected, as after `X` or a mark's name.
     ExpectedNumber,
-    /// A value outside what the entry allows (octave 0-8, key 0-7, ...).
+    /// A number beyond what the entry can hold; the text says of what (`measures`, `dots`).
     OutOfRange(String),
-    /// A repeat (`/` alone, `X`, `Z`) with nothing before it to repeat.
+    /// A repeat (an empty entry, `X`, `Z`, `=`) that reaches back before the first entry.
     NothingToRepeat,
-    /// `@x` names a motive that was never defined.
+    /// `@x` names a motive that is not defined.
     UnknownMotive(char),
-    /// Pass 2 has a different number of rhythms than pass 1 has notes and rests.
-    RhythmCount { found: usize, needed: usize },
-    /// Pass 3-5 refers to a note number that does not exist.
+    /// Pass 3 marks a note in a line without any, or a slur of pass 5 starts at a note
+    /// number that does not exist.
     NoSuchNote(f32),
-    /// Something the engine can do that score-input does not do yet.
+    /// Something the engine can do that this crate does not: a command in an input file.
     Unsupported(String),
 }
 
@@ -76,23 +82,24 @@ impl fmt::Display for ErrorKind {
             ErrorKind::OutOfRange(what) => write!(f, "{what} out of range"),
             ErrorKind::NothingToRepeat => write!(f, "nothing to repeat"),
             ErrorKind::UnknownMotive(name) => write!(f, "motive {name} is not defined"),
-            ErrorKind::RhythmCount { found, needed } => {
-                write!(f, "{found} rhythms, {needed} needed")
-            }
             ErrorKind::NoSuchNote(n) => write!(f, "there is no note {n}"),
             ErrorKind::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
 }
 
+/// A text that a pass does not accept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputError {
     pub pass: Pass,
+    /// Where in the pass's typed text; 0..0 for an error that has no one place there
+    /// (`NoSuchNote`, `Unsupported`).
     pub span: Span,
     pub kind: ErrorKind,
 }
 
 impl InputError {
+    /// The error `kind` of `pass` at `span`.
     pub fn new(pass: Pass, span: Span, kind: ErrorKind) -> Self {
         Self { pass, span, kind }
     }

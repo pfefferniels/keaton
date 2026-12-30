@@ -19,12 +19,13 @@ pub(crate) struct ReadText {
     pub text: String,
     /// For each byte of `text`, its position in the typed text.
     origins: Vec<usize>,
-    /// The items the item check erased, in the typed text.
+    /// The items erased, each with its `/`, in the typed text.
     pub erased: Vec<Span>,
 }
 
 impl ReadText {
-    /// The position in the typed text of position `pos` of the read text.
+    /// The position in the typed text of position `pos` of the read text; positions
+    /// behind the read text go on from its end.
     pub fn origin(&self, pos: usize) -> usize {
         match self.origins.get(pos) {
             Some(&origin) => origin,
@@ -32,24 +33,28 @@ impl ReadText {
         }
     }
 
+    /// The typed text from the first to the last byte of `span`, at least one byte.
     pub fn origin_span(&self, span: Span) -> Span {
         let start = self.origin(span.start);
         Span::new(start, self.origin(span.end.max(span.start + 1) - 1).max(start) + 1)
     }
 }
 
-/// The reader's text being built: characters with their typed positions.
+/// The reader's text being built. Items are separated by `/`; the last is still open.
 #[derive(Default)]
 struct Typed {
+    /// Each character kept, with its position in the typed text.
     chars: Vec<(u8, usize)>,
     erased: Vec<Span>,
 }
 
 impl Typed {
+    /// The character kept last.
     fn last(&self) -> Option<u8> {
         self.chars.last().map(|(c, _)| *c)
     }
 
+    /// Keeps `c`, typed at `at`.
     fn push(&mut self, c: u8, at: usize) {
         self.chars.push((c, at));
     }
@@ -59,6 +64,7 @@ impl Typed {
         self.chars.iter().rposition(|(c, _)| *c == b'/').map_or(0, |i| i + 1)
     }
 
+    /// The open item.
     fn item(&self) -> Vec<u8> {
         self.chars[self.item_start()..].iter().map(|(c, _)| *c).collect()
     }
@@ -68,7 +74,8 @@ impl Typed {
         self.chars.iter().filter(|(c, _)| *c == b'/').count()
     }
 
-    /// `/` typed: the item is kept or erased.
+    /// `/` typed at `at`: the open item is kept, or erased when it fails the item check
+    /// or is a repeat that reaches too far. A `/` before any text is dropped.
     fn close_item(&mut self, at: usize) {
         if self.chars.is_empty() {
             return;
@@ -84,6 +91,7 @@ impl Typed {
         self.chars.truncate(start);
     }
 
+    /// The text as read so far.
     fn finish(self) -> ReadText {
         let (bytes, origins): (Vec<u8>, Vec<usize>) = self.chars.into_iter().unzip();
         ReadText { text: String::from_utf8_lossy(&bytes).into_owned(), origins, erased: self.erased }
@@ -100,6 +108,9 @@ impl Typed {
     }
 }
 
+/// The pass-1 text as the reader leaves it, up to the first `;`. Never fails: what the
+/// reader does not accept goes to [`ReadText::erased`], and the rest is left to the
+/// parser.
 pub(crate) fn read(typed: &str) -> ReadText {
     let mut text = Typed::default();
     for (at, byte) in typed.bytes().enumerate() {
@@ -122,8 +133,8 @@ pub(crate) fn read(typed: &str) -> ReadText {
     text.finish()
 }
 
-/// The reader of passes 4 and 5: upper case, a `/` before a typed `X`, and a
-/// typed `X1 ` dropped altogether.
+/// The reader of passes 4 and 5, up to the first `;`: upper case, a `/` before a typed `X`
+/// that does not start an item, and a typed `X1 ` dropped altogether.
 pub(crate) fn read_connections(typed: &str) -> ReadText {
     let mut text = Typed::default();
     let bytes = typed.as_bytes();
@@ -148,7 +159,8 @@ pub(crate) fn read_connections(typed: &str) -> ReadText {
     text.finish()
 }
 
-/// The item check on an item closed by `/`.
+/// The item check on an item closed by `/`: whether its first two characters can start one.
+/// After `X[` the item inside is checked.
 fn item_passes(item: &[u8]) -> bool {
     let item = skip_input_clef(item);
     if let [name, b'[', inner @ ..] = item {
@@ -183,8 +195,8 @@ fn item_passes(item: &[u8]) -> bool {
     }
 }
 
-/// The `-` of an input clef (`-TR`, `-BA`, ...) is passed over by the check, which then
-/// looks at the clef's letters: `-BE` fails.
+/// The item without the `-` of an input clef (`-TR`, `-BA`, ...): the check looks at the
+/// clef's letters only, so `-BE` fails.
 fn skip_input_clef(item: &[u8]) -> &[u8] {
     match item {
         [b'-', b'T' | b'A' | b'B', b'R' | b'E' | b'L' | b'A', ..] => &item[1..],

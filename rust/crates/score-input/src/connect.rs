@@ -23,6 +23,8 @@ pub enum Side {
     Below,
 }
 
+/// A beam or slur from note `first` to note `last`, as typed: numbers from 1, 0 for none
+/// given, not checked. The builders decide what a missing or odd end means.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Connection {
     pub first: usize,
@@ -36,6 +38,7 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// A connection without sides, tuplet number and fractions.
     pub fn new(first: usize, last: usize) -> Self {
         Connection { first, last, sides: [None, None], tuplet: 0, fractions: [0.0, 0.0] }
     }
@@ -46,10 +49,12 @@ impl Connection {
     }
 }
 
+/// What a pass 4 or 5 asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConnectEntry {
     Pair(Connection),
     /// `xB` / `xBy`: beam every `eighths` eighth notes, starting after `pickup` notes.
+    /// Pass 4 only.
     EveryEighths { eighths: u32, pickup: u32 },
 }
 
@@ -63,12 +68,17 @@ struct Endpoint {
 }
 
 impl Endpoint {
+    /// The number `value` taken apart: 306.5 is note 6, half way to the next, with tuplet
+    /// number 3.
     fn from_value(side: Option<Side>, value: f32) -> Self {
         let whole = value.trunc() as u32;
         Endpoint { side, note: (whole % 100) as usize, tuplet: whole / 100 % 100, fraction: value.fract() }
     }
 }
 
+/// `[ "+" | "-" ] number [ "-" digits ]`, spaces passed over; `None` when no number
+/// follows, with a sign then taken. The digits after a `-` belong to the number: `1-2` is
+/// -12.
 fn endpoint(c: &mut Cursor, pass: Pass) -> Option<Endpoint> {
     let side = if c.eat(b'+') {
         Some(Side::Above)
@@ -95,6 +105,8 @@ fn endpoint(c: &mut Cursor, pass: Pass) -> Option<Endpoint> {
 /// An end 0: the builders take the next note.
 const NEXT_NOTE: Endpoint = Endpoint { side: None, note: 0, tuplet: 0, fraction: 0.0 };
 
+/// The connection between two endpoints; the second's tuplet number counts before the
+/// first's.
 fn connection(a: Endpoint, b: Endpoint) -> Connection {
     let tuplet = if b.tuplet != 0 { b.tuplet } else { a.tuplet };
     Connection { first: a.note, last: b.note, sides: [a.side, b.side], tuplet, fractions: [a.fraction, b.fraction] }
@@ -109,6 +121,7 @@ enum Parsed {
 }
 
 impl Parsed {
+    /// The first number, which the item before may take as its end; `None` for `Xk`.
     fn first(&self) -> Option<Endpoint> {
         match self {
             Parsed::Pair(a, _) => Some(*a),
@@ -117,6 +130,8 @@ impl Parsed {
     }
 }
 
+/// `endpoint [ endpoint ]`; what follows is ignored. `None` for an empty item. Fails with
+/// [`ErrorKind::ExpectedNumber`] for text that does not start with a number.
 fn pair(c: &mut Cursor, pass: Pass) -> Result<Option<Parsed>, InputError> {
     let Some(a) = endpoint(c, pass) else {
         return if c.at_end() { Ok(None) } else { Err(c.error_here(ErrorKind::ExpectedNumber)) };
@@ -127,7 +142,12 @@ fn pair(c: &mut Cursor, pass: Pass) -> Result<Option<Parsed>, InputError> {
     Ok(Some(Parsed::Pair(a, b)))
 }
 
-/// `Xk a b c`: the pairs (a, a + k - 1), (b, b + k - 1), ...
+/// `"X" k { endpoint }`, k a digit: the pairs (a, a + k - 1), (b, b + k - 1), ...
+///
+/// # Errors
+///
+/// [`ErrorKind::ExpectedNumber`] without k, [`ErrorKind::Unexpected`] for anything but
+/// numbers.
 fn groups(c: &mut Cursor, pass: Pass) -> Result<Vec<Connection>, InputError> {
     c.bump();
     let size = c.digit().ok_or_else(|| c.error_here(ErrorKind::ExpectedNumber))? as usize;
@@ -141,6 +161,8 @@ fn groups(c: &mut Cursor, pass: Pass) -> Result<Vec<Connection>, InputError> {
         .collect())
 }
 
+/// An entry: [`groups`] for one that starts with `X`, else a [`pair`]. `None` for an
+/// empty one.
 fn parse_entry(entry: &Entry, pass: Pass) -> Result<Option<Parsed>, InputError> {
     let mut c = entry.spaced_cursor(pass);
     if c.peek() == Some(b'X') {
@@ -149,6 +171,16 @@ fn parse_entry(entry: &Entry, pass: Pass) -> Result<Option<Parsed>, InputError> 
     pair(&mut c, pass)
 }
 
+/// The beams (`pass` is [`Pass::Beams`]) or slurs a text asks for, in order; see the
+/// module's text for the grammar. Note numbers are not checked. The automatic beams `B`
+/// and `A` follow the last meter in `motives`.
+///
+/// # Errors
+///
+/// - [`ErrorKind::MissingSemicolon`], and those of motives.
+/// - [`ErrorKind::ExpectedNumber`] for an entry that does not start with a number, or an
+///   `X` without its digit.
+/// - [`ErrorKind::Unexpected`] for anything but numbers after `Xk`.
 pub fn parse(text: &str, pass: Pass, motives: &mut Motives) -> Result<Vec<ConnectEntry>, InputError> {
     if pass == Pass::Beams {
         if let Some(automatic) = automatic_beams(text, motives.carried.last_meter) {
@@ -175,10 +207,11 @@ pub fn parse(text: &str, pass: Pass, motives: &mut Motives) -> Result<Vec<Connec
     Ok(connections.map(ConnectEntry::Pair).collect())
 }
 
-/// Pass 4's automatic beams: `B` or `A` as the first character beams by the last
-/// meter; otherwise a digit followed by `B` in the first 10 characters (not `B[`, not after
-/// `@`) makes the first item `n B p`, its first two numbers, signs ignored. Any further item
-/// leaves no beams at all. None when the pass is not automatic; Some(None) for no beams.
+/// Pass 4's automatic beams: `B` or `A` as the first character beams by `meter`;
+/// otherwise a digit followed by `B` in the first 10 characters (not `B[`, not after `@`)
+/// makes the first item `n B p`, its first two numbers, signs ignored. Any further item
+/// leaves no beams at all. `None` when the pass is not automatic, `Some(None)` for no
+/// beams.
 fn automatic_beams(text: &str, meter: Option<Meter>) -> Option<Option<ConnectEntry>> {
     let body: String = text.split(';').next().unwrap_or("").to_ascii_uppercase();
     match body.trim_start().bytes().next() {
@@ -206,8 +239,8 @@ fn automatic_beams(text: &str, meter: Option<Meter>) -> Option<Option<ConnectEnt
     Some(Some(ConnectEntry::EveryEighths { eighths, pickup }))
 }
 
-/// `B`/`A`: groups by the meter: 2 eighths in x/4 and common time, 4 in x/2 and
-/// cut time, 8 in x/1; in x/8, 2 for x = 2, 4, 8 and 3 for x = 3, 6, 9, 12. None: no beams.
+/// How many eighths `B` and `A` beam together: 2 in x/4 and common time, 4 in x/2 and cut
+/// time, 8 in x/1; in x/8, 2 for x = 2, 4, 8 and 3 for x = 3, 6, 9, 12. `None`: no beams.
 fn eighths_for_meter(meter: Meter) -> Option<u32> {
     match meter {
         Meter::Common => Some(2),
@@ -255,5 +288,29 @@ mod tests {
         assert_eq!(auto("+2B;"), [ConnectEntry::EveryEighths { eighths: 2, pickup: 0 }]);
         assert_eq!(auto("B;"), [ConnectEntry::EveryEighths { eighths: 2, pickup: 0 }]);
         assert!(auto("2B/1 2;").is_empty());
+    }
+
+    #[test]
+    fn automatic_beams_follow_the_meter() {
+        let eighths = |top, bottom| eighths_for_meter(Meter::Fraction(top, bottom));
+        assert_eq!([eighths(3, 4), eighths(3, 2), eighths(6, 8), eighths(4, 8), eighths(5, 8)], [Some(2), Some(4), Some(3), Some(2), None]);
+        assert_eq!([eighths_for_meter(Meter::Common), eighths_for_meter(Meter::Cut)], [Some(2), Some(4)]);
+    }
+
+    #[test]
+    fn errors_name_what_is_wrong() {
+        let kind = |text: &str| parse(text, Pass::Slurs, &mut Motives::new()).unwrap_err().kind;
+        assert_eq!(kind("1 2"), ErrorKind::MissingSemicolon);
+        assert_eq!(kind("Y;"), ErrorKind::ExpectedNumber);
+        assert_eq!(kind("XA 1;"), ErrorKind::ExpectedNumber);
+        assert_eq!(kind("X3 1 Y;"), ErrorKind::Unexpected("Y".into()));
+        assert!(parse("1 2 Y;", Pass::Slurs, &mut Motives::new()).is_ok(), "text after a pair is ignored");
+    }
+
+    #[test]
+    fn the_second_numbers_tuplet_counts_first() {
+        let connection = |first, last| connection(Endpoint::from_value(None, first), Endpoint::from_value(None, last));
+        assert_eq!(connection(306.5, 409.0), Connection { tuplet: 4, ..connection(6.5, 9.0) });
+        assert_eq!(connection(306.0, 9.0).tuplet, 3);
     }
 }

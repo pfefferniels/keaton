@@ -26,11 +26,14 @@ pub struct Head {
 }
 
 impl Head {
+    /// A head whose accidental, if any, has no parentheses.
     pub fn new(level: i32, accidental: Option<Accidental>) -> Self {
         Head { level, accidental, cautionary: false }
     }
 }
 
+/// What the builder makes of pass 1, in order: the elements of the line and the switches
+/// between them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Event {
     /// One or more note heads sounding together, sorted from the lowest level up.
@@ -60,9 +63,10 @@ impl Event {
     }
 }
 
-/// A note as R holds it: its step s (7 * octave + letter, C = 1), accidental and parentheses.
+/// A note as R holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Pitch {
+    /// 7 * octave + letter, C = 1.
     step: i32,
     accidental: Option<Accidental>,
     cautionary: bool,
@@ -133,12 +137,14 @@ struct Octaves {
 }
 
 impl Octaves {
-    /// A line starts in ordinary mode. (The engine starts it in the mode its typing-time parse
-    /// left, so a `P` item late in the line can change earlier notes; not imitated.)
+    /// The state at the start of a line: ordinary mode, octave 4. (The engine starts in
+    /// the mode its typing-time parse left, so a `P` item late in the line can change
+    /// earlier notes; not imitated.)
     fn new(carried: &Carried) -> Self {
         Octaves { base: START_BASE, proximity: None, last_step: carried.last_step, last_letter: carried.last_letter }
     }
 
+    /// Changes the mode if one is typed; `P` measures from the previous note.
     fn set_mode(&mut self, mode: Option<OctaveMode>) {
         match mode {
             Some(OctaveMode::Ordinary) => self.proximity = None,
@@ -147,8 +153,8 @@ impl Octaves {
         }
     }
 
-    /// Ends a note on `letter`: its step becomes the previous one, and the reference in
-    /// proximity mode.
+    /// Ends a note on `letter` (1 to 7) in the current octave and returns its step, which
+    /// becomes the previous one, and the reference in proximity mode.
     fn finish(&mut self, letter: i32) -> i32 {
         let step = self.base + letter;
         self.last_step = step;
@@ -157,7 +163,8 @@ impl Octaves {
         step
     }
 
-    /// The step of a note.
+    /// The step of the note, which becomes the previous one; its octave marks change the
+    /// register for the notes after it.
     fn step(&mut self, name: &NoteName) -> i32 {
         self.set_mode(name.mode);
         let letter = name.letter.step() + 1;
@@ -211,12 +218,15 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    /// Stores the motive being defined, if there is one.
     fn finish_definition(&mut self) {
         if let Some((name, entries)) = self.defining.take() {
             self.motives.store_notes(name, entries);
         }
     }
 
+    /// Reads one item, which starts, continues or ends a motive definition. Fails as
+    /// [`Resolver::entry`] does.
     fn spanned(&mut self, spanned: &Spanned<NoteEntry>) -> Result<(), InputError> {
         if self.defining.as_ref().map(|(name, _)| *name) != spanned.motive {
             self.finish_definition();
@@ -229,7 +239,13 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// Reads one item into R; returns it with explicit octaves, as a motive stores it.
+    /// Reads one item into R; returns it with explicit octaves, as a motive stores it. A
+    /// recall enters the motive's entries with its notes transposed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::NothingToRepeat`] when a repeat reaches back before the first item, and
+    /// [`ErrorKind::UnknownMotive`].
     fn entry(&mut self, value: &NoteEntry, span: crate::Span) -> Result<NoteEntry, InputError> {
         let error = |kind| InputError::new(Pass::Notes, span, kind);
         match value {
@@ -335,7 +351,8 @@ impl Resolver<'_> {
         (step, NoteName { octave: vec![OctaveMark::Digit(octave)], ..name.clone() })
     }
 
-    /// `]@X`: the definition's last note is lost; returns whether it continued a chord.
+    /// `]@X`: the definition's last note is lost; returns whether it continued a chord,
+    /// false when there is none.
     fn drop_last_note(&mut self) -> bool {
         match self.tokens.iter().rposition(|t| matches!(t, Token::Note { .. })) {
             Some(i) => matches!(self.tokens.remove(i), Token::Note { member: true, .. }),
@@ -343,8 +360,8 @@ impl Resolver<'_> {
         }
     }
 
-    /// `=`: past the last item of R (a whole chord), the nearest note or chord before it
-    /// (its tokens).
+    /// `=`: past the last item of R (a whole chord), the nearest note or chord before it,
+    /// as the range of its tokens; `None` when there is none.
     fn chord_before_last_item(&self) -> Option<(usize, usize)> {
         let is_head = |t: &Token| matches!(t, Token::Note { member: false, .. });
         let last = match self.tokens.last()? {
@@ -356,19 +373,21 @@ impl Resolver<'_> {
         Some((from, from + 1 + members))
     }
 
-    /// Where the last `units` items of R start, counting as the engine does.
+    /// Where the last `units` items of R start, counting as the engine does
+    /// ([`Token::counts`]); `None` for no units and for more than there are.
     fn unit_start(&self, units: usize) -> Option<usize> {
         let back = units.checked_sub(1)?;
         self.tokens.iter().enumerate().rev().filter(|(_, t)| t.counts()).nth(back).map(|(i, _)| i)
     }
 }
 
+/// The copies an `X` or `Z` repeat makes of `tokens`.
 fn copied(tokens: &[Token], keep_accidentals: bool) -> Vec<Token> {
     tokens.iter().map(|t| if keep_accidentals { t.clone() } else { t.without_accidental() }).collect()
 }
 
-/// The builder's reading of R: chords from a note and its members, levels for the clef in
-/// force (a clef resets an input clef).
+/// The builder's reading of R: chords from a note and its members, their heads sorted by
+/// level, levels for the clef in force (a clef resets an input clef).
 fn events(tokens: &[Token], staff_clef: Clef) -> Vec<Event> {
     let mut reading = staff_clef;
     let mut events: Vec<Event> = Vec::new();
@@ -417,6 +436,16 @@ fn misread_meter(value: i32) -> Meter {
     Meter::Fraction((value - 20000) / 100, value.rem_euclid(100))
 }
 
+/// The events of a parsed line on a staff that starts in `clef`. Stores in `motives` the
+/// definitions of the line and what the next line goes on from.
+///
+/// # Errors
+///
+/// Those of [`Resolver::entry`]; definitions before the mistake are stored.
+///
+/// # Complexity
+///
+/// Linear in the notes the line asks for; nothing limits the count of a repeat.
 pub fn resolve(entries: &[Spanned<NoteEntry>], clef: Clef, motives: &mut Motives) -> Result<Vec<Event>, InputError> {
     let octaves = Octaves::new(&motives.carried);
     let mut resolver = Resolver { octaves, reader: octaves, span: 1, tokens: Vec::new(), motives, defining: None };

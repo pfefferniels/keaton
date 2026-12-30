@@ -15,13 +15,14 @@ use score_format::Item;
 
 use crate::connect::{ConnectEntry, Connection};
 use crate::events::{Event, Head};
-use crate::line::{Line, Timed};
+use crate::line::{timed, Line};
 use crate::notes::{Accidental, StemMode};
-use crate::num::{amod, par, trunc};
+use crate::num::{amod, items_of, par, rows_of, trunc};
 use crate::rhythm::Rhythm;
 use crate::staves::Neighbours;
 use crate::{beams, marks, slurs, stems, Options};
 
+/// Item codes (P1).
 const NOTE: i32 = 1;
 const SLUR: i32 = 5;
 const BEAM: i32 = 6;
@@ -39,6 +40,7 @@ const BEAMABLE: f32 = 0.99;
 const FIRST_SYMBOL_MARK: i32 = 45;
 /// P1 to P11 are stored for every refitted note (shorter items are lengthened).
 const NOTE_WORDS: usize = 11;
+/// The parameters of a note that the refit writes.
 const WRITTEN: [usize; 6] = [4, 5, 8, 9, 10, 11];
 
 /// The stem directions a refit sets.
@@ -106,8 +108,17 @@ impl std::fmt::Display for RefitError {
 
 impl std::error::Error for RefitError {}
 
-/// Refits stems, beams and slurs of the notes on `staff` with P3 in `area`; returns the
-/// items in the same order.
+/// Refits stems, beams and slurs of the notes on `staff` with P3 in `area` (left, right);
+/// returns the items in the same order. `items` are sorted, as the layout commands leave
+/// them. A staff without notes in the area changes only by beam ends moved onto notes.
+///
+/// # Errors
+///
+/// The [`RefitErrorKind`] the engine stops at, with the items as they are then.
+///
+/// # Complexity
+///
+/// Linear in the number of items for each beam in the area; at most 100 notes are refitted.
 pub fn refit(items: &[Item], staff: i32, area: (f32, f32), mode: RefitMode) -> Result<Vec<Item>, RefitError> {
     let mut rows = rows_of(items);
     let outcome = Refit { rows: &mut rows, staff, left: area.0, right: area.1, mode }.run();
@@ -128,8 +139,9 @@ pub struct StavesRefit {
 }
 
 /// Refits each staff of `first..=last` in turn, as FLI/FLN/FLU/FLD do after sorting the
-/// items. Pass 1 sets an area's left end of 0 to 1.5 once a staff has had
-/// notes to refit, which the later staves see.
+/// items; a `last` below `first` counts as `first`. Never fails: a staff the engine gives
+/// up on goes to [`StavesRefit::problems`]. Pass 1 sets an area's left end of 0 to 1.5
+/// once a staff has had notes to refit, which the later staves see.
 pub fn refit_staves(items: &[Item], (first, last): (i32, i32), area: (f32, f32), mode: RefitMode) -> StavesRefit {
     let mut rows = rows_of(items);
     let mut problems = Vec::new();
@@ -144,14 +156,7 @@ pub fn refit_staves(items: &[Item], (first, last): (i32, i32), area: (f32, f32),
     StavesRefit { items: items_of(items, &rows), problems }
 }
 
-fn rows_of(items: &[Item]) -> Vec<Vec<f32>> {
-    items.iter().map(|item| item.values()).collect()
-}
-
-fn items_of(items: &[Item], rows: &[Vec<f32>]) -> Vec<Item> {
-    items.iter().zip(rows).map(|(item, row)| item.with_values(row)).collect()
-}
-
+/// Sets parameter `k` (from 1), storing the parameters before it as zeros if needed.
 fn set(row: &mut Vec<f32>, k: usize, value: f32) {
     if row.len() < k {
         row.resize(k, 0.0);
@@ -159,6 +164,7 @@ fn set(row: &mut Vec<f32>, k: usize, value: f32) {
     row[k - 1] = value;
 }
 
+/// Whether `a` and `b` are at most `within` apart.
 fn near(a: f32, b: f32, within: f32) -> bool {
     (f64::from(a) - f64::from(b)).abs() <= f64::from(within)
 }
@@ -172,25 +178,30 @@ struct BeamItem {
     saved: Vec<f32>,
 }
 
-/// What the scan of the staff found.
+/// What the scan of the staff found; rows are indices into [`Refit::rows`].
 #[derive(Default)]
 struct Found {
     /// (P3, row) of every note, in item order.
     notes: Vec<(f32, usize)>,
     beams: Vec<BeamItem>,
+    /// The rows of the slurs to refit.
     slurs: Vec<usize>,
 }
 
+/// The refit of one staff.
 struct Refit<'a> {
+    /// The parameters of every item of the score, sorted.
     rows: &'a mut [Vec<f32>],
     staff: i32,
+    /// The area, in P3 units.
     left: f32,
     right: f32,
     mode: RefitMode,
 }
 
 impl Refit<'_> {
-    /// Refits the staff; tells whether pass 1 ran (the staff had notes to refit).
+    /// Refits the staff; tells whether pass 1 ran (the staff had notes to refit). A
+    /// failure leaves the rows with the beam ends moved so far.
     fn run(&mut self) -> Result<bool, RefitErrorKind> {
         let found = self.scan()?;
         if found.notes.is_empty() {
@@ -204,7 +215,7 @@ impl Refit<'_> {
         marks::apply(&mut line, &stored, (0.0, self.staff_end())).map_err(unsupported)?;
         let beam_rows: Vec<usize> = found.beams.iter().map(|b| b.row).collect();
         let beam_pairs = note_pairs(self.rows, &beam_rows, &stream.chord_xs, Pass::Beams);
-        beams::apply(&mut line, &beam_pairs).map_err(|_| RefitErrorKind::Unsupported("a beam"))?;
+        beams::apply(&mut line, &beam_pairs);
         // Mode 2 (FLN, TR) leaves the slurs as they are.
         let slur_rows = if self.mode == RefitMode::Normal { Vec::new() } else { found.slurs.clone() };
         let slur_pairs = note_pairs(self.rows, &slur_rows, &stream.chord_xs, Pass::Slurs);
@@ -214,7 +225,8 @@ impl Refit<'_> {
     }
 
     /// The notes, beams and slurs of the staff within the area, in item order; the scan
-    /// stops at the first item right of the area.
+    /// stops at the first item right of the area. Moves the beams' ends as
+    /// [`Refit::take_beam`] does.
     fn scan(&mut self) -> Result<Found, RefitErrorKind> {
         let mut found = Found::default();
         let mut previous_beam_x: Option<f32> = None;
@@ -250,7 +262,13 @@ impl Refit<'_> {
         Ok(found)
     }
 
-    /// Checks a beam and moves its ends onto the notes they are at.
+    /// Adds the beam in row `i` to `found` and moves its ends (P3 and P6) onto the notes
+    /// less than 0.01 away. `segment` tells that it continues the beam before.
+    ///
+    /// # Errors
+    ///
+    /// [`RefitErrorKind::TremoloBeam`], [`RefitErrorKind::BeamPastArea`] and
+    /// [`RefitErrorKind::LongNoteUnderBeam`].
     fn take_beam(&mut self, i: usize, segment: bool, found: &mut Found) -> Result<(), RefitErrorKind> {
         let saved = self.rows[i].clone();
         let (x, end) = (par(&saved, 3), par(&saved, 6));
@@ -291,8 +309,10 @@ impl Refit<'_> {
         Ok(())
     }
 
-    /// The refit's write-back: every note takes the P4, P5 and P8 to P11 of the entry at its
-    /// place, the beams and slurs those of the new item with their P3.
+    /// The refit's write-back: every note takes the P4, P5 and P8 to P11 of the entry at
+    /// its place, the beams and slurs those of the new item with their P3. `order` has
+    /// the notes' rows in the order of the line's heads, `slurs` the rows of the refitted
+    /// slurs. Fits the stems to the staff's beams at the end.
     fn write_back(&mut self, line: &Line, order: &[usize], beams: &[BeamItem], slurs: &[usize]) -> Result<(), RefitErrorKind> {
         let produced = line.items();
         if produced.len() < order.len() || produced[..order.len()].iter().any(|it| it.code() != NOTE) {
@@ -377,6 +397,7 @@ impl Refit<'_> {
         }
     }
 
+    /// The parameters of the staff's code-8 item.
     fn staff_item(&self) -> Option<&Vec<f32>> {
         self.rows.iter().find(|r| trunc(par(r, 1)) == STAFF && trunc(par(r, 2)) == self.staff)
     }
@@ -392,6 +413,7 @@ impl Refit<'_> {
         self.staff_item().filter(|r| r.len() >= 6 && r[5] != 0.0).map_or(slurs::STAFF_END, |r| r[5])
     }
 
+    /// Puts a beam back as it was saved, but for its direction (tens of P7), P4 and P5.
     fn restore(&mut self, beam: &BeamItem, direction: i32, (p4, p5): (f32, f32)) {
         let row = &mut self.rows[beam.row];
         *row = beam.saved.clone();
@@ -407,6 +429,7 @@ fn slur_counts(row: &[f32]) -> bool {
     !(row.len() < 7 || (row.len() != 7 && (kind == 1 || kind == 2)) || par(row, 7) == 0.0)
 }
 
+/// The pass a list of note pairs is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pass {
     Beams,
@@ -468,7 +491,14 @@ struct Stream {
 }
 
 impl Stream {
-    /// The stream the refit builds from the notes (P3, row) in item order.
+    /// The stream the refit builds from the notes (P3, row) in item order. The chords'
+    /// heads end sorted from the lowest level up.
+    ///
+    /// # Errors
+    ///
+    /// What the engine cannot refit ([`RefitErrorKind::NoStem`],
+    /// [`RefitErrorKind::TwoStems`], [`RefitErrorKind::NoDuration`]) or this crate does
+    /// not ([`RefitErrorKind::Unsupported`]).
     fn build(rows: &[Vec<f32>], notes: &[(f32, usize)], mode: RefitMode) -> Result<Stream, RefitErrorKind> {
         let mut stream = Stream {
             events: Vec::new(),
@@ -597,7 +627,8 @@ impl Stream {
     }
 
     /// A stored mark goes to the chord being numbered: for a chord's further notes that
-    /// is already the next chord, as in the engine.
+    /// is already the next chord, as in the engine. Fails with
+    /// [`RefitErrorKind::Unsupported`] for codes from 45 on.
     fn take_mark(&mut self, row: &[f32], chord_number: usize) -> Result<(), RefitErrorKind> {
         let code = if row.len() > 10 { trunc(par(row, 11)) } else { 0 };
         if code.abs() >= FIRST_SYMBOL_MARK {
@@ -609,16 +640,12 @@ impl Stream {
         Ok(())
     }
 
+    /// The line that passes 1 and 2 make of the stream on `staff`, its notes at the P3
+    /// they had.
     fn line(&self, staff: i32, (left, right): (f32, f32)) -> Line {
-        let mut rhythms = self.rhythms.iter().copied();
-        let timed: Vec<Timed> = self
-            .events
-            .iter()
-            .map(|event| Timed { event, rhythm: if event.is_rhythmic() { rhythms.next() } else { None } })
-            .collect();
         let staff = staff.clamp(0, 255) as u8;
         let options = Options { staff, size: 1.0, begin: left, end: right, neighbours: Neighbours::defaults(staff), ..Options::default() };
-        let mut line = Line::new(&timed, &options);
+        let mut line = Line::new(&timed(&self.events, &self.rhythms), &options);
         for (chord, run, heads) in &self.interrupted {
             if let Some(note) = line.note_mut(chord + 1) {
                 note.set_pass1_chord(&heads[..*run], &heads[*run..]);
@@ -641,6 +668,8 @@ fn stem_code(mode: RefitMode, stem: i32) -> Option<StemMode> {
     }
 }
 
+/// The accidental with this code, `None` for 0. Fails with
+/// [`RefitErrorKind::Unsupported`] for the quarter tones (6 and up).
 fn accidental(code: i32) -> Result<Option<Accidental>, RefitErrorKind> {
     Ok(match code {
         0 => None,
@@ -659,4 +688,63 @@ fn rhythm_of(value: f32, dots: i32) -> Rhythm {
         return Rhythm::Grace;
     }
     Rhythm::from_token((dots * 1000) as f32 + value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameters_are_added_as_they_are_set() {
+        let mut row = vec![1.0, 2.0];
+        set(&mut row, 5, 3.0);
+        set(&mut row, 1, 4.0);
+        assert_eq!(row, [4.0, 2.0, 0.0, 0.0, 3.0]);
+    }
+
+    #[test]
+    fn stem_codes_follow_the_mode() {
+        assert_eq!(stem_code(RefitMode::Normal, 10), None);
+        assert_eq!(stem_code(RefitMode::Up, 20), Some(StemMode::Up));
+        assert_eq!([10, 20].map(|stem| stem_code(RefitMode::Invert, stem)), [Some(StemMode::Down), Some(StemMode::Up)]);
+    }
+
+    #[test]
+    fn quarter_tones_are_not_refitted() {
+        assert_eq!(accidental(0), Ok(None));
+        assert_eq!(accidental(5), Ok(Some(Accidental::DoubleSharp)));
+        assert!(matches!(accidental(6), Err(RefitErrorKind::Unsupported(_))));
+    }
+
+    #[test]
+    fn long_values_are_grace_notes() {
+        assert_eq!(rhythm_of(1.5, 1), Rhythm::Value { quarters: 1.5, dots: 1 });
+        assert_eq!(rhythm_of(65.0, 0), Rhythm::Grace);
+    }
+
+    #[test]
+    fn dashed_slurs_are_left_alone() {
+        assert!(slur_counts(&[5.0, 1.0, 10.0, 8.0, 8.0, 50.0, 2.0]));
+        assert!(slur_counts(&[5.0, 1.0, 10.0, 8.0, 8.0, 50.0, 2.0, -1.0]));
+        assert!(!slur_counts(&[5.0, 1.0, 10.0, 8.0, 8.0, 50.0, 2.0, 1.0]));
+        assert!(!slur_counts(&[5.0, 1.0, 10.0, 8.0, 8.0, 50.0, 0.0]));
+        assert!(!slur_counts(&[5.0, 1.0, 10.0]));
+    }
+
+    #[test]
+    fn beams_and_slurs_find_their_notes_by_position() {
+        let row = |start: f32, end: f32| vec![6.0, 1.0, start, 8.0, 8.0, end, 11.0];
+        let rows = [row(10.0, 51.5), row(10.0, 30.0), row(30.0, 80.0), row(31.0, 80.0)];
+        let pairs = |pass| {
+            note_pairs(&rows, &[0, 1, 2, 3], &[10.0, 30.0, 50.0], pass)
+                .into_iter()
+                .map(|entry| match entry {
+                    ConnectEntry::Pair(c) => (c.first, c.last),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pairs(Pass::Beams), [(1, 3)]);
+        assert_eq!(pairs(Pass::Slurs), [(1, 3), (1, 2), (2, 4)]);
+    }
 }

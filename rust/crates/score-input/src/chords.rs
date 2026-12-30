@@ -17,9 +17,10 @@ const CLEARANCE: [[[i32; 5]; 4]; 6] = [
 /// Steps an accidental reaches above and below its note, by P5 code 1-5.
 const REACH_ABOVE: [i32; 5] = [5, 4, 4, 5, 1];
 const REACH_BELOW: [i32; 5] = [1, 3, 3, 1, 1];
-/// Offset of the accidental of a head moved to the left of the stem.
+/// Offset of the accidental of a head moved to the left of the stem, in thousandths of P5.
 const LEFT_HEAD_OFFSET: i32 = 283;
 const DOUBLE_FLAT: i32 = 4;
+/// The largest offset an accidental gets.
 const MAX_OFFSET: i32 = 899;
 
 /// One head as the accidental layout sees it.
@@ -32,7 +33,7 @@ pub struct ChordHead {
     pub left_of_stem: bool,
 }
 
-/// Width of an accidental in the stacking sequence (240 or 440 for a double flat).
+/// Width of an accidental in the stacking sequence, in thousandths of P5.
 fn width(accidental: i32) -> i32 {
     if accidental == DOUBLE_FLAT {
         440
@@ -41,6 +42,8 @@ fn width(accidental: i32) -> i32 {
     }
 }
 
+/// What [`CLEARANCE`] holds for the accidental `this` (P5 code 1-5) above `other`, `gap`
+/// steps apart. At most 7 steps.
 fn clearance(this: i32, other: i32, gap: i32) -> i32 {
     let row = (gap - 1).max(1) as usize - 1;
     let column = match other {
@@ -52,7 +55,12 @@ fn clearance(this: i32, other: i32, gap: i32) -> i32 {
     CLEARANCE[row][column][this as usize - 1]
 }
 
-/// Leftward offset of each head's accidental in thousandths of P5, heads given from the top.
+/// Leftward offset of each head's accidental in thousandths of P5, 0 to 899, heads given
+/// from the top. Quadratic in the number of heads.
+///
+/// # Preconditions
+///
+/// Accidental codes are 0 to 5; the tables have no others.
 pub fn accidental_offsets(heads: &[ChordHead]) -> Vec<i32> {
     let n = heads.len();
     let acc = |i: usize| heads[i].accidental;
@@ -144,6 +152,7 @@ pub const DOT_BELOW: i32 = 100;
 /// P9 addition that moves a dot one head width to the right.
 const DOT_RIGHT: i32 = 1000;
 
+/// The addition `add` with the dot below its line.
 fn below(add: i32) -> i32 {
     if add >= DOT_BELOW {
         add

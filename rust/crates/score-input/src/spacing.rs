@@ -22,7 +22,9 @@ pub enum Entry {
 /// Spacing units of a grace note in the duration sum.
 pub const GRACE_DURATION: f32 = 0.1;
 
+/// The smallest gap between two entries, in P3 units.
 const MIN_GAP: f32 = 3.0;
+/// Gaps from here on shrink to make room; those between the two become `MIN_GAP`.
 const MIN_KEPT_GAP: f32 = 3.6;
 
 impl Entry {
@@ -38,6 +40,7 @@ impl Entry {
         }
     }
 
+    /// Whether it is a note or rest.
     fn is_timed(self) -> bool {
         self.code() <= 2
     }
@@ -59,11 +62,14 @@ fn big_meter(meter: Meter) -> bool {
     }
 }
 
+/// The number of accidentals, as a factor of the width.
 fn key_count(key: KeySignature) -> f32 {
     f32::from(key.count)
 }
 
-/// Width of a non-note entry (before scaling by the staff size); pass 2's widths loop.
+/// Width of entry `j`, which is no note or rest, before scaling by the staff size, as
+/// pass 2's widths loop gives it. `last` is the last entry before the trailing
+/// signatures.
 fn width(entries: &[Entry], j: usize, last: usize) -> f32 {
     let next = entries.get(j + 1).copied();
     let next_code = next.map_or(0, Entry::code);
@@ -97,6 +103,9 @@ fn width(entries: &[Entry], j: usize, last: usize) -> f32 {
 }
 
 /// P3 of every entry for the input range `begin..end` on a staff of size factor `size`.
+/// Key signatures, meters, clefs and barlines get fixed widths, and notes and rests share
+/// the rest of the range by their durations. The last entry before trailing signatures
+/// stands at the end of the range when it is no note or rest.
 pub fn positions(entries: &[Entry], begin: f32, end: f32, size: f32) -> Vec<f32> {
     let mut x = vec![0.0f32; entries.len()];
 
@@ -179,8 +188,10 @@ pub fn positions(entries: &[Entry], begin: f32, end: f32, size: f32) -> Vec<f32>
     x
 }
 
-/// Gaps below 3 become 3 at the expense of the wide gaps. The last entry is never
-/// moved (the engine's copy loop stops one short), so the gap before it may stay small.
+/// Gaps below 3.6 become 3 at the expense of the wider ones; gaps of 0 stay, and so does
+/// everything when no gap is below 3 or the wider ones have not enough room. The last
+/// entry is never moved (the engine's copy loop stops one short), so the gap before it
+/// may stay small.
 fn enforce_minimum_gaps(x: &mut [f32], begin: f32) {
     let gaps: Vec<f32> = x.windows(2).map(|w| w[1] - w[0]).collect();
     let ok: f32 = gaps.iter().filter(|g| **g >= MIN_GAP || **g == 0.0).sum();

@@ -6,7 +6,8 @@ use crate::connect::{ConnectEntry, Connection, Side};
 use crate::error::{ErrorKind, InputError, Pass, Span};
 use crate::line::{item, Line, Reached};
 
-/// Directions as the engine codes them (also a note's stem direction).
+/// The side of the notes a slur is on, as the engine codes it (also a note's stem
+/// direction).
 const ABOVE: i32 = 10;
 const BELOW: i32 = 20;
 /// Note numbers with a meaning of their own: from before the first note, to after the last.
@@ -94,7 +95,8 @@ fn tie_level(level: f32, direction: i32) -> f32 {
     level + if direction == BELOW { -offset } else { offset }
 }
 
-/// What decides where the two ends of a slur (not a tie) go.
+/// What decides where the two ends of a slur (not a tie) go: its side, and the level and
+/// stem direction of the notes at its ends.
 struct SlurEnds {
     direction: i32,
     levels: (f32, f32),
@@ -143,7 +145,7 @@ impl SlurEnds {
     }
 }
 
-/// The slur being built (P3..P9 of the item).
+/// The slur being built (P3 to P9 of the item).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Shape {
     x1: f32,
@@ -190,7 +192,7 @@ fn clear_mark(end: &mut f32, entry: &mut WorkEntry, stem: i32, direction: i32, t
 }
 
 /// Inner notes reaching the slur deepen its curve (or, for a tuplet bracket,
-/// move both ends).
+/// move both ends). `first` and `last` are the end notes in `entries`.
 fn clear_inner_notes(shape: &mut Shape, entries: &[WorkEntry], first: usize, last: usize, direction: i32) {
     let margin = if direction == BELOW { -2.5f32 } else { 2.5 };
     let mut start = first;
@@ -227,6 +229,7 @@ fn clear_inner_notes(shape: &mut Shape, entries: &[WorkEntry], first: usize, las
     }
 }
 
+/// What the slur builder works on: the line as [`Line::work_entries`] gives it.
 struct SlurInput<'a> {
     entries: &'a mut [WorkEntry],
     /// Work-table index of each note's stem entry, by note number.
@@ -241,14 +244,24 @@ struct SlurInput<'a> {
 }
 
 impl SlurInput<'_> {
+    /// The number of notes and chords.
     fn note_count(&self) -> usize {
         self.note_entry.len()
     }
 
+    /// P3 of note `number` (from 1), if it exists.
     fn note_x(&self, number: usize) -> Option<f32> {
         number.checked_sub(1).and_then(|i| self.note_entry.get(i)).map(|&e| self.entries[e].x)
     }
 
+    /// The items of one slur, tie or tuplet bracket; for a tie between chords one per
+    /// head of the first. None when it starts past the last note. Can move the marks of
+    /// the notes at its ends.
+    ///
+    /// It is a tie when it joins neighbours at the same level without a tuplet number,
+    /// starts at 0, or ends past the last note other than at 99; not when it is short
+    /// (below 10 units), unless it starts in a chord, nor when the second note has an
+    /// accidental.
     fn items(&mut self, connection: &Connection) -> Vec<score_format::Item> {
         let count = self.note_count() + 1;
         // Note numbers as the engine adjusts them.
@@ -415,6 +428,12 @@ impl SlurInput<'_> {
     }
 }
 
+/// Adds the slurs, ties and brackets to the line's attachments and moves the marks in
+/// their way. `begin..end` is the input range and `staff_end` the staff's right end (P3).
+///
+/// # Errors
+///
+/// [`ErrorKind::NoSuchNote`] for a slur that starts past the last note, except at 99.
 pub(crate) fn apply(line: &mut Line, entries: &[ConnectEntry], (begin, end): (f32, f32), staff_end: f32) -> Result<(), InputError> {
     let pairs: Vec<Connection> = entries
         .iter()
@@ -439,4 +458,22 @@ pub(crate) fn apply(line: &mut Line, entries: &[ConnectEntry], (begin, end): (f3
     line.take_marks(&work);
     line.attachments.extend(made);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slur_ends_leave_the_staff_lines() {
+        assert_eq!([off_line(7.0, ABOVE), off_line(7.0, BELOW), off_line(8.0, ABOVE)], [8.0, 6.0, 8.0]);
+        // Not outside the staff.
+        assert_eq!([off_line(13.0, ABOVE), off_line(1.0, BELOW)], [13.0, 1.0]);
+    }
+
+    #[test]
+    fn ties_stand_clear_of_heads_on_lines() {
+        assert_eq!([tie_level(7.0, ABOVE), tie_level(7.0, BELOW)], [8.2, 5.8]);
+        assert_eq!([tie_level(8.0, ABOVE), tie_level(8.0, BELOW)], [8.5, 7.5]);
+    }
 }
