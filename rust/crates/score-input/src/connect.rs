@@ -53,7 +53,8 @@ impl Connection {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConnectEntry {
     Pair(Connection),
-    /// `xB` / `xBy`: beam every `eighths` eighth notes, starting after `pickup` notes.
+    /// `xB` / `xBy`: beam every `eighths` (at least 1) eighth notes, starting after
+    /// `pickup` notes.
     /// Pass 4 only.
     EveryEighths { eighths: u32, pickup: u32 },
 }
@@ -142,7 +143,8 @@ fn pair(c: &mut Cursor, pass: Pass) -> Result<Option<Parsed>, InputError> {
     Ok(Some(Parsed::Pair(a, b)))
 }
 
-/// `"X" k { endpoint }`, k a digit: the pairs (a, a + k - 1), (b, b + k - 1), ...
+/// `"X" k { endpoint }`, k a digit: the pairs (a, a + k - 1), (b, b + k - 1), ...; 0 where
+/// that is below 0.
 ///
 /// # Errors
 ///
@@ -157,7 +159,7 @@ fn groups(c: &mut Cursor, pass: Pass) -> Result<Vec<Connection>, InputError> {
     }
     Ok(starts
         .into_iter()
-        .map(|s| Connection { sides: [s.side, None], tuplet: s.tuplet, ..Connection::new(s.note, s.note + size - 1) })
+        .map(|s| Connection { sides: [s.side, None], tuplet: s.tuplet, ..Connection::new(s.note, (s.note + size).saturating_sub(1)) })
         .collect())
 }
 
@@ -209,8 +211,8 @@ pub fn parse(text: &str, pass: Pass, motives: &mut Motives) -> Result<Vec<Connec
 
 /// Pass 4's automatic beams: `B` or `A` as the first character beams by `meter`;
 /// otherwise a digit followed by `B` in the first 10 characters (not `B[`, not after `@`)
-/// makes the first item `n B p`, its first two numbers, signs ignored. Any further item
-/// leaves no beams at all. `None` when the pass is not automatic, `Some(None)` for no
+/// makes the first item `n B p`, its first two numbers, signs ignored. Any further item,
+/// or n = 0, leaves no beams at all. `None` when the pass is not automatic, `Some(None)` for no
 /// beams.
 fn automatic_beams(text: &str, meter: Option<Meter>) -> Option<Option<ConnectEntry>> {
     let body: String = text.split(';').next().unwrap_or("").to_ascii_uppercase();
@@ -236,7 +238,7 @@ fn automatic_beams(text: &str, meter: Option<Meter>) -> Option<Option<ConnectEnt
     let mut numbers = first.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(|n| n.parse::<u32>().unwrap_or(0));
     let eighths = numbers.next().unwrap_or(0);
     let pickup = numbers.next().unwrap_or(0);
-    Some(Some(ConnectEntry::EveryEighths { eighths, pickup }))
+    Some((eighths > 0).then_some(ConnectEntry::EveryEighths { eighths, pickup }))
 }
 
 /// How many eighths `B` and `A` beam together: 2 in x/4 and common time, 4 in x/2 and cut
@@ -279,6 +281,7 @@ mod tests {
         assert_eq!(pairs("1/-4 7/3;", Pass::Beams), [(1, 4, Some(Side::Below), 0), (4, 7, Some(Side::Below), 0), (3, 0, None, 0)]);
         assert_eq!(pairs("1-2;", Pass::Slurs), [(12, 0, Some(Side::Below), 0)]);
         assert_eq!(pairs("X3 1 4 7;", Pass::Slurs), [(1, 3, None, 0), (4, 6, None, 0), (7, 9, None, 0)]);
+        assert_eq!(pairs("X0 0 3;", Pass::Slurs), [(0, 0, None, 0), (3, 2, None, 0)]);
     }
 
     #[test]
@@ -287,7 +290,7 @@ mod tests {
         assert_eq!(auto("2B2;"), [ConnectEntry::EveryEighths { eighths: 2, pickup: 2 }]);
         assert_eq!(auto("+2B;"), [ConnectEntry::EveryEighths { eighths: 2, pickup: 0 }]);
         assert_eq!(auto("B;"), [ConnectEntry::EveryEighths { eighths: 2, pickup: 0 }]);
-        assert!(auto("2B/1 2;").is_empty());
+        assert!(auto("2B/1 2;").is_empty() && auto("0B;").is_empty());
     }
 
     #[test]

@@ -23,11 +23,22 @@ const DOUBLE_FLAT: i32 = 4;
 /// The largest offset an accidental gets.
 const MAX_OFFSET: i32 = 899;
 
+/// The code 1 to 5 whose place in the tables an accidental takes: a quarter-tone sign (6 to
+/// 9) that of the sign it is drawn like.
+fn table_code(accidental: i32) -> i32 {
+    match accidental {
+        6 => 1,
+        7 => DOUBLE_FLAT,
+        8 | 9 => 2,
+        code => code,
+    }
+}
+
 /// One head as the accidental layout sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChordHead {
     pub level: i32,
-    /// P5 accidental code, 0 for none.
+    /// P5 accidental code, 0 to 9, 0 for none.
     pub accidental: i32,
     /// Moved to the left of a down stem (P10 = 20).
     pub left_of_stem: bool,
@@ -56,14 +67,11 @@ fn clearance(this: i32, other: i32, gap: i32) -> i32 {
 }
 
 /// Leftward offset of each head's accidental in thousandths of P5, 0 to 899, heads given
-/// from the top. Quadratic in the number of heads.
-///
-/// # Preconditions
-///
-/// Accidental codes are 0 to 5; the tables have no others.
+/// from the top. The engine's tables have no quarter-tone signs; see [`table_code`].
+/// Quadratic in the number of heads.
 pub fn accidental_offsets(heads: &[ChordHead]) -> Vec<i32> {
     let n = heads.len();
-    let acc = |i: usize| heads[i].accidental;
+    let acc = |i: usize| table_code(heads[i].accidental);
     let low = |i: usize| heads[i].level - REACH_BELOW[(acc(i) - 1) as usize];
     let high = |i: usize| heads[i].level + REACH_ABOVE[(acc(i) - 1) as usize];
     let base: Vec<i32> = heads.iter().map(|h| if h.left_of_stem { LEFT_HEAD_OFFSET } else { 0 }).collect();
@@ -219,6 +227,12 @@ mod tests {
         assert_eq!(accidental_offsets(&[head(5, 0), head(3, 1), head(1, 2)]), [0, 0, 240]);
         assert_eq!(accidental_offsets(&[head(2, 2), head(1, 2)]), [0, 290]);
         assert_eq!(accidental_offsets(&[head(12, 1), head(10, 0), head(8, 1)]), [0, 0, 155]);
+    }
+
+    #[test]
+    fn quarter_tone_signs_stack_like_those_they_look_like() {
+        let stacked = |codes: [i32; 2]| accidental_offsets(&[head(2, codes[0]), head(1, codes[1])]);
+        assert_eq!([stacked([6, 8]), stacked([9, 7])], [stacked([1, 2]), stacked([2, 4])]);
     }
 
     #[test]

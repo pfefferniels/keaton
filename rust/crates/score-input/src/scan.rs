@@ -7,6 +7,20 @@
 use crate::error::{ErrorKind, InputError, Pass, Span};
 use crate::motives::{augment, renumber, Motives};
 
+/// The most items a pass may come to with its repeats and motives. The engine's own arrays
+/// end far earlier.
+pub(crate) const MAX_ITEMS: usize = 10_000;
+
+/// Fails with [`ErrorKind::OutOfRange`] unless a pass of `len` items has room for `copies`
+/// times `items` more; see [`MAX_ITEMS`].
+pub(crate) fn room(len: usize, items: usize, copies: usize) -> Result<(), ErrorKind> {
+    if items.saturating_mul(copies).saturating_add(len) <= MAX_ITEMS {
+        Ok(())
+    } else {
+        Err(ErrorKind::OutOfRange("number of repeats".into()))
+    }
+}
+
 /// One entry: its upper-cased text without line breaks, and where it starts in the pass
 /// text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,12 +286,11 @@ impl Cursor<'_> {
         Some(digit - b'0')
     }
 
-    /// An unsigned integer, if one follows. Digits that make a number beyond u32 are
-    /// taken and give `None`.
+    /// An unsigned integer, if one follows; one beyond u32 is `u32::MAX`.
     pub fn integer(&mut self) -> Option<u32> {
         self.pass_spaces();
         let digits = self.take_while(|b| b.is_ascii_digit());
-        digits.parse().ok()
+        (!digits.is_empty()).then(|| digits.parse().unwrap_or(u32::MAX))
     }
 
     /// A number such as `12`, `.5` or `2.7`, if one follows; the cursor stays otherwise.
@@ -393,10 +406,16 @@ mod tests {
     }
 
     #[test]
+    fn repeats_have_room_up_to_the_limit() {
+        assert_eq!([room(0, 2, MAX_ITEMS / 2), room(1, 1, MAX_ITEMS - 1)], [Ok(()), Ok(())]);
+        assert!(room(1, 1, MAX_ITEMS).is_err() && room(1, usize::MAX, 2).is_err());
+    }
+
+    #[test]
     fn a_number_that_is_too_large_is_taken_all_the_same() {
         let entry = Entry { text: "99999999999A".into(), start: 0, motive: None };
         let mut c = entry.cursor(Pass::Notes);
-        assert_eq!((c.integer(), c.peek()), (None, Some(b'A')));
+        assert_eq!((c.integer(), c.peek(), c.integer()), (Some(u32::MAX), Some(b'A'), None));
         assert_eq!((c.number(), c.peek()), (None, Some(b'A')));
     }
 }

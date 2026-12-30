@@ -12,7 +12,7 @@
 use crate::error::{ErrorKind, InputError, Pass};
 use crate::motives::Motives;
 use crate::num::{amod, trunc};
-use crate::scan::{entries, Cursor, Entry};
+use crate::scan::{entries, room, Cursor, Entry};
 
 const PASS: Pass = Pass::Rhythms;
 
@@ -132,11 +132,8 @@ enum Item {
 /// - [`ErrorKind::ExpectedNumber`] for an `X` or `REP` without its counts (1 or more), or a
 ///   ratio without its second number.
 /// - [`ErrorKind::NothingToRepeat`] for a repeat that reaches back before the first value.
-/// - [`ErrorKind::OutOfRange`] for more than 255 dots.
-///
-/// # Complexity
-///
-/// Linear in the values the text asks for, unused ones included: nothing limits a count.
+/// - [`ErrorKind::OutOfRange`] for more than 255 dots, or repeats that make more than 10,000
+///   values.
 pub fn parse(text: &str, needed: usize, motives: &mut Motives) -> Result<Vec<Rhythm>, InputError> {
     let tokens = tokens(text, motives)?;
     let tokens = match tokens.as_slice() {
@@ -170,13 +167,21 @@ fn fills_all(text: &str) -> bool {
     (1..=2).contains(&typed) && !body.starts_with('@') && !body.contains('/')
 }
 
-/// The tokens of the items, repeats applied; `entries` are where they stand. Fails with
-/// [`ErrorKind::NothingToRepeat`] when a repeat reaches back before the first value.
+/// The tokens of the items, repeats applied; `entries` are where they stand.
+///
+/// # Errors
+///
+/// [`ErrorKind::NothingToRepeat`] when a repeat reaches back before the first value, and
+/// [`ErrorKind::OutOfRange`] when repeats make more than [`crate::scan::MAX_ITEMS`] values.
 fn expand(entries: &[Entry], items: &[Item]) -> Result<Vec<f32>, InputError> {
     let mut tokens: Vec<f32> = Vec::new();
     for (entry, item) in entries.iter().zip(items) {
+        let room = |len, items, copies| room(len, items, copies).map_err(|kind| entry.error(PASS, kind));
         match *item {
-            Item::Value { token, copies } => tokens.extend(std::iter::repeat_n(token, copies as usize)),
+            Item::Value { token, copies } => {
+                room(tokens.len(), 1, copies as usize)?;
+                tokens.extend(std::iter::repeat_n(token, copies as usize));
+            }
             Item::RepeatPrevious => {
                 let previous = *tokens.last().ok_or_else(|| entry.error(PASS, ErrorKind::NothingToRepeat))?;
                 tokens.push(previous);
@@ -186,8 +191,10 @@ fn expand(entries: &[Entry], items: &[Item]) -> Result<Vec<f32>, InputError> {
                 if items == 0 || items > tokens.len() {
                     return Err(entry.error(PASS, ErrorKind::NothingToRepeat));
                 }
+                let copies = times.saturating_sub(1) as usize;
+                room(tokens.len(), items, copies)?;
                 let group = tokens[tokens.len() - items..].to_vec();
-                tokens.extend(std::iter::repeat_n(group, times.saturating_sub(1) as usize).flatten());
+                tokens.extend(std::iter::repeat_n(group, copies).flatten());
             }
         }
     }
@@ -264,6 +271,9 @@ fn token(c: &mut Cursor) -> Result<f32, InputError> {
     let mut dots = 0;
     loop {
         let run = take_run(c);
+        if run.text.is_empty() {
+            return Err(c.unexpected());
+        }
         let (values, run_dots) = run_values(&run, parts.is_empty())?;
         if parts.is_empty() {
             dots = run_dots;
@@ -474,8 +484,11 @@ mod tests {
         assert_eq!(kind("4/8"), ErrorKind::MissingSemicolon);
         assert_eq!(kind("X2 2;"), ErrorKind::NothingToRepeat);
         assert_eq!(kind("4X;"), ErrorKind::ExpectedNumber);
+        assert_eq!(kind("Y;"), ErrorKind::Unexpected("Y".into()));
         assert_eq!(kind("4:;"), ErrorKind::ExpectedNumber);
         assert_eq!(kind(&format!("4{};", ".".repeat(256))), ErrorKind::OutOfRange("dots".into()));
+        let too_many = ["4X4000000000;", "4/8/X2 4000000000;", "4X9999/8/8;", "4X99999999999;"];
+        assert!(too_many.iter().all(|text| matches!(kind(text), ErrorKind::OutOfRange(_))));
     }
 
     #[test]

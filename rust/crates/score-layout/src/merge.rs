@@ -196,24 +196,32 @@ const ALIGNED: f32 = 0.01;
 const TOLERANCE: f32 = 0.004;
 
 impl DurationMerge<'_> {
+    /// Puts out an entry. Fails with [`LayoutErrorKind::NoEnd`] where the list is far longer
+    /// than the two lists merged can make it: the walk no longer gets anywhere.
+    fn put(&mut self, entry: f32) -> Result<(), LayoutErrorKind> {
+        if self.out.len() > LOOP_LIMIT + self.master.len() + self.staff.len() {
+            return Err(LayoutErrorKind::NoEnd);
+        }
+        self.out.push(entry);
+        Ok(())
+    }
+
     /// Reads the next master entry into `m` and counts a duration in `acc_m`. Markers go
     /// out as they are read; the call ends at a duration or, with `stop_at_marker`, at a
     /// marker or the end of the list (`m` = 0).
     ///
-    /// # Preconditions
-    ///
-    /// Without `stop_at_marker`, a duration is left in the master list.
-    fn next_master(&mut self, stop_at_marker: bool) {
+    /// Fails as [`DurationMerge::put`] does, as when no duration is left.
+    fn next_master(&mut self, stop_at_marker: bool) -> Result<(), LayoutErrorKind> {
         loop {
             self.i += 1;
             self.m = at(self.master, self.i);
             if self.m > 0.0 {
                 self.acc_m += self.m;
-                return;
+                return Ok(());
             }
-            self.out.push(self.m);
+            self.put(self.m)?;
             if stop_at_marker {
-                return;
+                return Ok(());
             }
         }
     }
@@ -235,7 +243,7 @@ impl DurationMerge<'_> {
         for _ in 0..LOOP_LIMIT {
             self.acc_m = 0.0;
             self.acc_s = 0.0;
-            self.next_master(true);
+            self.next_master(true)?;
             if self.m >= 0.0 {
                 self.next_staff();
                 let mut finished = false;
@@ -243,7 +251,7 @@ impl DurationMerge<'_> {
                     let mut aligned = false;
                     if self.s <= self.m {
                         loop {
-                            self.out.push(self.s);
+                            self.put(self.s)?;
                             if !self.apart() {
                                 finished = true;
                                 break;
@@ -259,7 +267,7 @@ impl DurationMerge<'_> {
                             if f64::from(self.acc_s) - f64::from(TOLERANCE) <= f64::from(self.acc_m) {
                                 continue;
                             }
-                            self.next_master(false);
+                            self.next_master(false)?;
                             if f64::from(self.s) + f64::from(TOLERANCE) >= f64::from(self.m) {
                                 break;
                             }
@@ -273,13 +281,13 @@ impl DurationMerge<'_> {
                         }
                     } else {
                         loop {
-                            self.out.push(self.m);
+                            self.put(self.m)?;
                             if !self.apart() {
                                 finished = true;
                                 break;
                             }
                             if self.acc_m <= self.acc_s {
-                                self.next_master(false);
+                                self.next_master(false)?;
                                 if f64::from(self.s) <= f64::from(self.m) + f64::from(TOLERANCE) {
                                     self.s = (f64::from(self.acc_s) - f64::from(self.acc_m) + f64::from(self.m)) as f32;
                                     aligned = true;
@@ -306,7 +314,7 @@ impl DurationMerge<'_> {
                     self.acc_m = self.m;
                 }
                 if !finished {
-                    self.out.push(self.m);
+                    self.put(self.m)?;
                 }
             }
             if self.master.len() <= self.i {
@@ -322,14 +330,11 @@ impl DurationMerge<'_> {
 /// of the list with the shorter durations remain, as in the engine: 6 6 and 4 4 4 give 4
 /// 4 4. `staff_durations` holds no markers.
 ///
-/// # Preconditions
-///
-/// Both lists last equally long to within [`ALIGNED`], and so do their parts between two
-/// markers of the master; the walk has no end otherwise.
-///
 /// # Errors
 ///
-/// [`LayoutErrorKind::NoEnd`] after [`LOOP_LIMIT`] rounds.
+/// [`LayoutErrorKind::NoEnd`] where the walk gets nowhere, as it may when the lists, or
+/// their parts between two markers of the master, do not last equally long to within
+/// [`ALIGNED`].
 pub fn merge_durations(master: &[f32], staff_durations: &[f32]) -> Result<Vec<f32>, LayoutErrorKind> {
     DurationMerge { master, staff: staff_durations, out: Vec::new(), i: 0, j: 0, m: 0.0, s: 0.0, acc_m: 0.0, acc_s: 0.0 }.run()
 }
@@ -357,6 +362,11 @@ mod tests {
         let thirds = [4.0, 4.0, 4.0];
         assert_eq!(merge_durations(&[6.0, 6.0, BARLINE], &thirds).unwrap(), [4.0, 4.0, 4.0, BARLINE]);
         assert_eq!(merge_durations(&[4.0, 4.0, 4.0, BARLINE], &[6.0, 6.0]).unwrap(), [4.0, 4.0, 4.0, BARLINE]);
+    }
+
+    #[test]
+    fn lists_that_never_meet_are_refused() {
+        assert_eq!(merge_durations(&[16.0, BARLINE], &[16.024]), Err(LayoutErrorKind::NoEnd));
     }
 
     #[test]

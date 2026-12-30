@@ -6,6 +6,7 @@
 
 use crate::error::{ErrorKind, InputError, Pass};
 use crate::motives::{transpose, Carried, Motives};
+use crate::scan::room;
 use crate::notes::{
     Accidental, BarStyle, Clef, Direction, Join, KeySignature, Meter, NoteEntry, NoteName, OctaveMark, OctaveMode, Rest,
     Spanned, StaffShift, StemMode,
@@ -215,6 +216,10 @@ struct Resolver<'a> {
     motives: &'a mut Motives,
     /// The motive being defined and its entries so far (octaves made explicit).
     defining: Option<(char, Vec<NoteEntry>)>,
+    /// The motives being recalled, each by an entry of the one before.
+    recalling: Vec<char>,
+    /// How many items have been entered, those of recalled motives included.
+    entered: usize,
 }
 
 impl Resolver<'_> {
@@ -244,10 +249,14 @@ impl Resolver<'_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::NothingToRepeat`] when a repeat reaches back before the first item, and
-    /// [`ErrorKind::UnknownMotive`].
+    /// [`ErrorKind::NothingToRepeat`] when a repeat reaches back before the first item,
+    /// [`ErrorKind::OutOfRange`] when repeats and recalls make more than
+    /// [`crate::scan::MAX_ITEMS`] items, and [`ErrorKind::UnknownMotive`], also for a motive
+    /// that recalls itself.
     fn entry(&mut self, value: &NoteEntry, span: crate::Span) -> Result<NoteEntry, InputError> {
         let error = |kind| InputError::new(Pass::Notes, span, kind);
+        room(self.tokens.len().max(self.entered), 1, 1).map_err(error)?;
+        self.entered += 1;
         match value {
             NoteEntry::Chord(names) => return Ok(NoteEntry::Chord(self.chord(names, false))),
             NoteEntry::Rest(rest) => self.tokens.push(Token::Rest(*rest)),
@@ -269,8 +278,9 @@ impl Resolver<'_> {
             NoteEntry::ZeroToken => self.tokens.push(Token::Misread(0)),
             NoteEntry::Repeat { items, times, keep_accidentals } => {
                 let start = self.unit_start(*items as usize).ok_or_else(|| error(ErrorKind::NothingToRepeat))?;
-                let block = copied(&self.tokens[start..], *keep_accidentals);
                 let copies = times.saturating_sub(1) as usize;
+                room(self.tokens.len(), self.tokens.len() - start, copies).map_err(error)?;
+                let block = copied(&self.tokens[start..], *keep_accidentals);
                 self.tokens.extend(std::iter::repeat_n(block, copies).flatten());
             }
             NoteEntry::RepeatChord { keep_accidentals } => {
@@ -282,7 +292,9 @@ impl Resolver<'_> {
                 self.tokens.extend(block);
             }
             NoteEntry::Recall { name, steps, joins } => {
-                let stored = self.motives.notes(*name).ok_or_else(|| error(ErrorKind::UnknownMotive(*name)))?.to_vec();
+                let stored = self.motives.notes(*name).filter(|_| !self.recalling.contains(name));
+                let stored = stored.ok_or_else(|| error(ErrorKind::UnknownMotive(*name)))?.to_vec();
+                self.recalling.push(*name);
                 let mut member = match joins {
                     Join::Separate => false,
                     Join::ChordMember => true,
@@ -299,6 +311,7 @@ impl Resolver<'_> {
                         }
                     }
                 }
+                self.recalling.pop();
             }
         }
         Ok(value.clone())
@@ -445,10 +458,10 @@ fn misread_meter(value: i32) -> Meter {
 ///
 /// # Complexity
 ///
-/// Linear in the notes the line asks for; nothing limits the count of a repeat.
+/// Linear in the notes the line asks for, at most 10,000 with repeats and motives.
 pub fn resolve(entries: &[Spanned<NoteEntry>], clef: Clef, motives: &mut Motives) -> Result<Vec<Event>, InputError> {
     let octaves = Octaves::new(&motives.carried);
-    let mut resolver = Resolver { octaves, reader: octaves, span: 1, tokens: Vec::new(), motives, defining: None };
+    let mut resolver = Resolver { octaves, reader: octaves, span: 1, tokens: Vec::new(), motives, defining: None, recalling: Vec::new(), entered: 0 };
     entries.iter().try_for_each(|spanned| resolver.spanned(spanned))?;
     resolver.finish_definition();
     resolver.motives.carried.last_step = resolver.octaves.last_step;
@@ -504,6 +517,18 @@ mod tests {
             })
             .collect();
         assert_eq!(accidentals, [Some(Accidental::Sharp), None, None, None]);
+    }
+
+    #[test]
+    fn repeats_and_motives_make_no_more_than_the_limit() {
+        let kind = |text: &str| {
+            let mut motives = Motives::new();
+            resolve(&parse(text, &mut motives).unwrap(), Clef::Treble, &mut motives).unwrap_err().kind
+        };
+        assert!(matches!(kind("C4X4000000000;"), ErrorKind::OutOfRange(_)));
+        assert!(matches!(kind("C4X200/X200 200;"), ErrorKind::OutOfRange(_)));
+        assert_eq!(kind("A[C4]/A[@A/D]/@A;"), ErrorKind::UnknownMotive('A'));
+        assert_eq!(kind("A[C4]/B[@A]/A[@B]/@A;"), ErrorKind::UnknownMotive('A'));
     }
 
     #[test]

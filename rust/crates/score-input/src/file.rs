@@ -185,8 +185,8 @@ impl InputLine {
 }
 
 impl InputFile {
-    /// Reads a whole file: blocks, which blank lines may follow, and lines that start
-    /// with `!`, in any order. The passes themselves are not read.
+    /// Reads a whole file: blocks and lines that start with `!`, in any order, with blank
+    /// lines between them. The passes themselves are not read.
     ///
     /// # Errors
     ///
@@ -197,14 +197,14 @@ impl InputFile {
         let mut rest = text.trim_start_matches('\n');
         let mut steps = Vec::new();
         while !rest.trim().is_empty() {
-            if let Some(command) = rest.strip_prefix('!') {
-                let (line, tail) = command.split_once('\n').unwrap_or((command, ""));
-                steps.push(Step::Command(line.trim().to_string()));
-                rest = tail;
-                continue;
-            }
-            let (line, tail) = InputLine::parse(rest)?;
-            steps.push(Step::Line(line));
+            let (step, tail) = match rest.strip_prefix('!') {
+                Some(command) => {
+                    let (line, tail) = command.split_once('\n').unwrap_or((command, ""));
+                    (Step::Command(line.trim().to_string()), tail)
+                }
+                None => InputLine::parse(rest).map(|(line, tail)| (Step::Line(line), tail))?,
+            };
+            steps.push(step);
             rest = tail.trim_start_matches(['\n', ' ']);
         }
         if steps.is_empty() {
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn commands_are_read_but_not_run() {
-        let file = InputFile::parse("!SP 2\nIN 1\n;\n;;;;;").unwrap();
+        let file = InputFile::parse("!SP 2\n\nIN 1\n;\n;;;;;").unwrap();
         assert_eq!(file.steps[0], Step::Command("SP 2".into()));
         assert_eq!(file.items().unwrap_err().kind, ErrorKind::Unsupported("SP 2".into()));
     }

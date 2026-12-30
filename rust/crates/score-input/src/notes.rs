@@ -664,11 +664,10 @@ fn key(c: &mut Cursor) -> Result<NoteEntry, InputError> {
         return if c.at_end() { Ok(NoteEntry::Key(none)) } else { Err(c.unexpected()) };
     };
     let count = u8::try_from(count).map_err(|_| c.error_here(ErrorKind::OutOfRange("number of accidentals".into())))?;
-    let sharps = match c.bump() {
-        Some(b'S') => true,
-        Some(b'F') => false,
-        _ => return Err(c.unexpected()),
-    };
+    let sharps = c.eat(b'S');
+    if !sharps && !c.eat(b'F') {
+        return Err(c.unexpected());
+    }
     let naturals = c.eat(b'N');
     Ok(NoteEntry::Key(KeySignature { count, sharps, naturals }))
 }
@@ -754,11 +753,11 @@ fn input_clef(c: &mut Cursor) -> NoteEntry {
 
 /// `=` or `==`, a `.` counting as `=`. Fails with [`ErrorKind::Unexpected`] for more.
 fn chord_repeat(c: &mut Cursor) -> Result<NoteEntry, InputError> {
-    let dots = std::iter::from_fn(|| (c.eat(b'=') || c.eat(b'.')).then_some(())).count();
-    match dots {
-        1 => Ok(NoteEntry::RepeatChord { keep_accidentals: false }),
-        2 => Ok(NoteEntry::RepeatChord { keep_accidentals: true }),
-        _ => Err(c.unexpected()),
+    c.bump();
+    let keep_accidentals = c.eat(b'=') || c.eat(b'.');
+    match c.peek() {
+        Some(b'=' | b'.') => Err(c.unexpected()),
+        _ => Ok(NoteEntry::RepeatChord { keep_accidentals }),
     }
 }
 
@@ -839,7 +838,7 @@ mod tests {
         assert_eq!(style("MRD;"), (BarStyle::DoubleRepeat, None));
         assert_eq!(style("MDD;"), (BarStyle::Heavy, None));
         assert_eq!(style("M2D;"), (BarStyle::Single, Some(2)));
-        assert_eq!(style("MI3;"), (BarStyle::Invisible, Some(3)));
+        assert_eq!((style("MI3;"), style("M99999999999;")), ((BarStyle::Invisible, Some(3)), (BarStyle::Single, Some(255))));
     }
 
     #[test]
@@ -861,7 +860,8 @@ mod tests {
         assert_eq!(kind("R256;"), ErrorKind::OutOfRange("measures".into()));
         assert_eq!(kind("REP;"), ErrorKind::ExpectedNumber);
         assert_eq!(kind("MX;"), unexpected("X"));
-        assert!(matches!(kind("===;"), ErrorKind::Unexpected(_)));
+        assert_eq!((kind("===;"), kind("K2A;")), (unexpected("="), unexpected("A")));
+        assert_eq!(kind("R99999999999;"), ErrorKind::OutOfRange("measures".into()));
     }
 
     #[test]
