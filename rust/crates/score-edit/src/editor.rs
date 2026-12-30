@@ -1,6 +1,8 @@
 //! The editing API for the browser shell: an open score, its selection,
 //! commands, drags and undo.
 
+use std::collections::HashSet;
+
 use score_format::{Item, MusError, MusFile};
 use score_layout::{Command as LayoutCommand, Options, StaffRange};
 use score_render::staff::Staff;
@@ -38,22 +40,27 @@ pub struct Change {
 impl Change {
     /// Classifies every touched id by whether it existed before the edits and after them.
     fn new(edits: &[Edit], selection: &[ItemId]) -> Self {
-        let mut ids: Vec<ItemId> = edits.iter().map(Edit::id).collect();
-        ids.sort_unstable();
-        ids.dedup();
+        let mut by_id: Vec<&Edit> = edits.iter().collect();
+        by_id.sort_by_key(|edit| edit.id());
         let mut change = Change { selection: selection.to_vec(), ..Change::default() };
-        ids.into_iter().for_each(|id| {
-            let touching = || edits.iter().filter(move |e| e.id() == id);
-            let existed = !matches!(touching().next(), Some(Edit::Insert { .. }));
-            let exists = !matches!(touching().next_back(), Some(Edit::Remove { .. }));
+        for touching in by_id.chunk_by(|a, b| a.id() == b.id()) {
+            let existed = !matches!(touching.first(), Some(Edit::Insert { .. }));
+            let exists = !matches!(touching.last(), Some(Edit::Remove { .. }));
+            let id = touching[0].id();
             match (existed, exists) {
                 (false, true) => change.inserted.push(id),
                 (true, false) => change.removed.push(id),
                 (true, true) => change.modified.push(id),
                 (false, false) => {}
             }
-        });
+        }
         change
+    }
+
+    /// What taking back `edits` does to the items.
+    fn undoing(edits: &[Edit], selection: &[ItemId]) -> Self {
+        let made = Self::new(edits, selection);
+        Change { inserted: made.removed, removed: made.inserted, ..made }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -440,7 +447,7 @@ impl Editor {
     }
 
     fn selected_items(&self) -> Vec<Item> {
-        let selected = self.selection();
+        let selected: HashSet<&ItemId> = self.selection().iter().collect();
         self.doc.entries().filter(|(id, _)| selected.contains(id)).map(|(_, item)| item.clone()).collect()
     }
 
@@ -564,19 +571,18 @@ impl Editor {
 
     pub fn undo(&mut self) -> Option<Change> {
         self.cancel_drag();
-        let step = self.history.undo()?.clone();
+        let step = self.history.undo()?;
         self.doc.revert_all(&step.edits);
         self.session.select(&self.doc, &step.selection_before);
-        let inverse: Vec<Edit> = step.edits.iter().rev().map(Edit::inverse).collect();
-        Some(Change::new(&inverse, self.selection()))
+        Some(Change::undoing(&step.edits, self.session.selection()))
     }
 
     pub fn redo(&mut self) -> Option<Change> {
         self.cancel_drag();
-        let step = self.history.redo()?.clone();
+        let step = self.history.redo()?;
         self.doc.apply_all(&step.edits);
         self.session.select(&self.doc, &step.selection_after);
-        Some(Change::new(&step.edits, self.selection()))
+        Some(Change::new(&step.edits, self.session.selection()))
     }
 
     /// A point in the history: the actions after it can be taken back with
@@ -590,14 +596,10 @@ impl Editor {
     /// Reverts the steps after `mark` and forgets them: they cannot be redone.
     pub fn rollback(&mut self, mark: usize) -> Change {
         self.cancel_drag();
-        let mut inverse: Vec<Edit> = Vec::new();
-        while self.history.depth() > mark {
-            let Some(step) = self.history.discard() else { break };
-            self.doc.revert_all(&step.edits);
-            self.session.select(&self.doc, &step.selection_before);
-            inverse.extend(step.edits.iter().rev().map(Edit::inverse));
-        }
-        Change::new(&inverse, self.selection())
+        let Some(step) = self.history.discard(mark) else { return Change::new(&[], self.selection()) };
+        self.doc.revert_all(&step.edits);
+        self.session.select(&self.doc, &step.selection_before);
+        Change::undoing(&step.edits, self.selection())
     }
 
     /// Makes the steps after `mark` one undo step called `label`; false when
@@ -623,7 +625,6 @@ impl Editor {
         self.history.redo_label()
     }
 }
-
 
 /// The edit that gives item `id` the content `after`, if that changes anything.
 fn replacement(doc: &Document, id: ItemId, after: Item) -> Option<Edit> {

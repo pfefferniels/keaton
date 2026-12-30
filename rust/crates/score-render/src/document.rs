@@ -139,7 +139,8 @@ impl<'a> Document<'a> {
         self.symbols
     }
 
-    pub fn items(&self) -> impl Iterator<Item = ItemRef<'a>> + '_ {
+    /// The items in file order.
+    pub fn items(&self) -> impl DoubleEndedIterator<Item = ItemRef<'a>> + ExactSizeIterator + '_ {
         refs(self.items)
     }
 
@@ -171,6 +172,7 @@ impl<'a> Document<'a> {
     }
 }
 
-fn refs(items: &[Item]) -> impl Iterator<Item = ItemRef<'_>> {
+/// `items` with their ids, in file order.
+fn refs(items: &[Item]) -> impl DoubleEndedIterator<Item = ItemRef<'_>> + ExactSizeIterator {
     items.iter().enumerate().map(|(i, item)| ItemRef { id: ItemId(i as u32), item })
 }

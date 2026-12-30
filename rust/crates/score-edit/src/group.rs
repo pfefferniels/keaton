@@ -3,7 +3,9 @@
 //! [top] [codes…]` (or drawn as a box in WinScore); the command then asks
 //! for what it needs, one line at a time.
 
-use score_format::MusFile;
+use std::cmp::Ordering;
+
+use score_format::{total_order, MusFile};
 use score_render::page::{page_offset, P3_UNIT};
 
 use crate::params::Draft;
@@ -286,15 +288,14 @@ impl Order {
     }
 
     /// Compares two items for this order; equal positions sort by P4.
-    pub fn compare(self, a: &Draft, b: &Draft) -> std::cmp::Ordering {
-        let staff_then_x = |d: &Draft| (d.get(2), d.get(3), d.get(4));
+    pub fn compare(self, a: &Draft, b: &Draft) -> Ordering {
         let key = |d: &Draft| match self {
-            Order::Staff => (0.0, staff_then_x(d)),
-            Order::Horizontal => (0.0, (d.get(3), d.get(2), d.get(4))),
-            Order::Text if d.code() == crate::params::TEXT_CODE => (0.0, (-d.get(2), d.get(3), d.get(4))),
-            Order::Text => (1.0, staff_then_x(d)),
+            Order::Staff => [0.0, d.get(2), d.get(3), d.get(4)],
+            Order::Horizontal => [0.0, d.get(3), d.get(2), d.get(4)],
+            Order::Text if d.code() == crate::params::TEXT_CODE => [0.0, -d.get(2), d.get(3), d.get(4)],
+            Order::Text => [1.0, d.get(2), d.get(3), d.get(4)],
         };
-        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+        key(a).into_iter().zip(key(b)).map(|(a, b)| total_order(a, b)).fold(Ordering::Equal, Ordering::then)
     }
 }
 

@@ -6,6 +6,7 @@
 //! have reported, if anything. Call [`Score::render`] to see the result.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use score_edit::clipboard::Placement;
 use score_edit::{Change, EditError};
@@ -20,6 +21,20 @@ use crate::Score;
 
 fn indices(items: &[ItemId]) -> Vec<u32> {
     items.iter().map(|id| id.0).collect()
+}
+
+/// The values given for each key, both in the order they first come.
+fn grouped<K: Copy + Eq + Hash, V>(pairs: impl Iterator<Item = (K, V)>) -> Vec<(K, Vec<V>)> {
+    let mut groups: Vec<(K, Vec<V>)> = Vec::new();
+    let mut places: HashMap<K, usize> = HashMap::new();
+    for (key, value) in pairs {
+        let place = *places.entry(key).or_insert(groups.len());
+        match groups.get_mut(place) {
+            Some((_, values)) => values.push(value),
+            None => groups.push((key, vec![value])),
+        }
+    }
+    groups
 }
 
 /// `items` as a `.mus` file of their own, the form copied items travel in.
@@ -100,16 +115,9 @@ impl Score {
         if indices.len() != values.len() || numbers.len() != values.len() {
             return Err(JsError::new("setParamsOf: as many items and parameter numbers as values"));
         }
-        let mut edits: Vec<(score_edit::ItemId, Vec<(usize, f32)>)> = Vec::new();
-        let mut slot: HashMap<score_edit::ItemId, usize> = HashMap::new();
-        for ((index, n), value) in indices.into_iter().zip(numbers).zip(values) {
-            let id = self.0.id(ItemId(index))?;
-            let at = *slot.entry(id).or_insert_with(|| {
-                edits.push((id, Vec::new()));
-                edits.len() - 1
-            });
-            edits[at].1.push((n as usize, value));
-        }
+        let changes = indices.into_iter().zip(numbers).zip(values).map(|((index, n), value)| (index, (n as usize, value)));
+        let edits = grouped(changes).into_iter().map(|(index, values)| Ok((self.0.id(ItemId(index))?, values)));
+        let edits: Vec<_> = edits.collect::<Result<_, JsError>>()?;
         let result = self.0.editor_mut().set_params_of(&edits, what);
         self.finish(result)
     }
@@ -469,6 +477,11 @@ mod tests {
         assert_eq!(note.param(4), score.0.item(ItemId(4)).unwrap().param(4));
         score.select(vec![]);
         assert!(score.copy_selection().is_empty());
+    }
+
+    #[test]
+    fn groups_keep_the_order_of_keys_and_values() {
+        assert_eq!(grouped([(7, 'a'), (2, 'b'), (7, 'c')].into_iter()), [(7, vec!['a', 'c']), (2, vec!['b'])]);
     }
 
     #[test]

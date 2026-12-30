@@ -3,6 +3,8 @@
 //! selected (for AB and C), the item last edited or entered, the move
 //! increments and the deleted items UND can bring back.
 
+use std::collections::HashSet;
+
 use score_format::Item;
 
 use crate::command::moves::Increments;
@@ -13,12 +15,8 @@ use crate::transpose::Leftover;
 
 /// The ids in their first-seen order, without repeats.
 fn unique(ids: impl Iterator<Item = ItemId>) -> Vec<ItemId> {
-    ids.fold(Vec::new(), |mut seen, id| {
-        if !seen.contains(&id) {
-            seen.push(id);
-        }
-        seen
-    })
+    let mut seen = HashSet::new();
+    ids.filter(|&id| seen.insert(id)).collect()
 }
 
 /// An item removed by DE, with where it was.
@@ -101,12 +99,9 @@ impl Session {
     /// Selects `ids` (duplicates and unknown ids dropped) and remembers their
     /// present state; the last one becomes the current item.
     pub fn select(&mut self, doc: &Document, ids: &[ItemId]) {
-        let chosen = unique(ids.iter().copied().filter(|&id| doc.contains(id)));
-        self.originals = chosen.iter().filter_map(|&id| doc.item(id).map(|item| (id, item.clone()))).collect();
-        if let Some(&last) = chosen.last() {
-            self.current = Some(last);
-        }
-        self.selection = chosen;
+        self.originals = unique(ids.iter().copied()).into_iter().filter_map(|id| Some((id, doc.item(id)?.clone()))).collect();
+        self.selection = self.originals.iter().map(|&(id, _)| id).collect();
+        self.current = self.selection.last().copied().or(self.current);
         self.drag_ends = Ends::All;
     }
 

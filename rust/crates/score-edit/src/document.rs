@@ -23,13 +23,6 @@ impl Edit {
         }
     }
 
-    pub fn inverse(&self) -> Edit {
-        match self.clone() {
-            Edit::Insert { index, id, item } => Edit::Remove { index, id, item },
-            Edit::Remove { index, id, item } => Edit::Insert { index, id, item },
-            Edit::Replace { index, id, before, after } => Edit::Replace { index, id, before: after, after: before },
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,31 +83,51 @@ impl Document {
         id
     }
 
-    /// Applies an edit produced for this document (by a transaction or as an inverse).
-    pub(crate) fn apply(&mut self, edit: &Edit) {
+    /// Puts `item` before the one at `index`, or at the end.
+    fn put(&mut self, index: usize, id: ItemId, item: &Item) {
+        self.ids.insert(index, id);
+        self.file.items.insert(index, item.clone());
+    }
+
+    /// Takes away the item at `index`, which is `id`.
+    fn take(&mut self, index: usize, id: ItemId) {
+        debug_assert_eq!(self.ids[index], id);
+        self.ids.remove(index);
+        self.file.items.remove(index);
+    }
+
+    /// Gives the item at `index`, which is `id`, the content of `item`.
+    fn set(&mut self, index: usize, id: ItemId, item: &Item) {
+        debug_assert_eq!(self.ids[index], id);
+        self.file.items[index] = item.clone();
+    }
+
+    /// Makes `edit`, whose indices count in the document as it is now.
+    fn apply(&mut self, edit: &Edit) {
         match edit {
-            Edit::Insert { index, id, item } => {
-                self.ids.insert(*index, *id);
-                self.file.items.insert(*index, item.clone());
-            }
-            Edit::Remove { index, id, .. } => {
-                debug_assert_eq!(self.ids[*index], *id);
-                self.ids.remove(*index);
-                self.file.items.remove(*index);
-            }
-            Edit::Replace { index, id, after, .. } => {
-                debug_assert_eq!(self.ids[*index], *id);
-                self.file.items[*index] = after.clone();
-            }
+            Edit::Insert { index, id, item } => self.put(*index, *id, item),
+            Edit::Remove { index, id, .. } => self.take(*index, *id),
+            Edit::Replace { index, id, after, .. } => self.set(*index, *id, after),
         }
     }
 
-    pub(crate) fn apply_all(&mut self, edits: &[Edit]) {
-        edits.iter().for_each(|e| self.apply(e));
+    /// Takes back `edit`, the last one made.
+    fn revert(&mut self, edit: &Edit) {
+        match edit {
+            Edit::Insert { index, id, .. } => self.take(*index, *id),
+            Edit::Remove { index, id, item } => self.put(*index, *id, item),
+            Edit::Replace { index, id, before, .. } => self.set(*index, *id, before),
+        }
     }
 
+    /// Makes `edits`, each in the document the ones before it leave.
+    pub(crate) fn apply_all(&mut self, edits: &[Edit]) {
+        edits.iter().for_each(|edit| self.apply(edit));
+    }
+
+    /// Takes back `edits`, the last ones made, in the order they were made.
     pub(crate) fn revert_all(&mut self, edits: &[Edit]) {
-        edits.iter().rev().for_each(|e| self.apply(&e.inverse()));
+        edits.iter().rev().for_each(|edit| self.revert(edit));
     }
 }
 

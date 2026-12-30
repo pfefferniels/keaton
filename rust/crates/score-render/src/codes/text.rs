@@ -93,11 +93,10 @@ pub fn text_call<'a>(doc: &Document<'_>, item: ItemRef<'_>, text: &'a [u8], curr
 /// file order, several passes in a row, so that is the font loaded by the
 /// nearest item before it, or failing that after it, that loads one.
 pub fn font_before(doc: &Document<'_>, item: ItemRef<'_>) -> Font {
-    let items: Vec<ItemRef<'_>> = doc.items().collect();
-    let at = (item.id.0 as usize).min(items.len());
-    let (before, after) = items.split_at(at);
-    let after = after.get(1..).unwrap_or_default();
-    before.iter().rev().chain(after.iter().rev()).find_map(|&other| font_loaded_by(doc, other)).unwrap_or(Font::TIMES)
+    let at = item.id.0 as usize;
+    let before = doc.items().take(at).rev();
+    let after = doc.items().skip(at + 1).rev();
+    before.chain(after).find_map(|other| font_loaded_by(doc, other)).unwrap_or(Font::TIMES)
 }
 
 /// The font an item leaves loaded, if it loads one.

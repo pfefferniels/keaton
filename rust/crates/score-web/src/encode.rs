@@ -16,15 +16,16 @@
 //! `coords` (`Int32Array`) holds `x, y` of every point of every path, in the
 //! same order, in page coordinates (engine units, y up).
 //!
-//! `texts` is the JSON document of the text runs alone
-//! (`{"shapes":[],"texts":[…]}`, see `json.rs`); a run's `item` is its source
-//! item index.
+//! `texts` is a JSON array of the text runs with the fields of [`TextRun`];
+//! a run's `source` is its item's index or null, its `colour` `[r, g, b]`.
 
-use score_render::{Colour, DisplayList, ItemId, Shape, ShapeKind};
-use crate::json::display_to_json;
+use score_render::{Colour, DisplayList, ItemId, Shape, ShapeKind, TextRun};
+use serde::Serialize;
 
+/// Bit 0 of a record's flags: the shape is filled.
 pub const FLAG_FILL: u32 = 1;
 
+/// A display list in the form the module describes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Encoded {
     pub shapes: Vec<u32>,
@@ -32,14 +33,61 @@ pub struct Encoded {
     pub texts: String,
 }
 
+/// A text run as JavaScript reads it.
+#[derive(Serialize)]
+struct RunRow<'a> {
+    font: &'a str,
+    height: f32,
+    width: f32,
+    escapement: i32,
+    colour: [u8; 3],
+    opacity: f32,
+    weight: i32,
+    italic: bool,
+    underline: bool,
+    outline: bool,
+    strings: Vec<StringRow<'a>>,
+    source: Option<u32>,
+}
+
+/// One string of a run, from the origin (`x`, `y`).
+#[derive(Serialize)]
+struct StringRow<'a> {
+    text: &'a str,
+    x: i32,
+    y: i32,
+}
+
+impl<'a> From<&'a TextRun> for RunRow<'a> {
+    fn from(run: &'a TextRun) -> Self {
+        RunRow {
+            font: &run.font,
+            height: run.height,
+            width: run.width,
+            escapement: run.escapement,
+            colour: [run.colour.r, run.colour.g, run.colour.b],
+            opacity: run.opacity,
+            weight: run.weight,
+            italic: run.italic,
+            underline: run.underline,
+            outline: run.outline,
+            strings: run.strings.iter().map(|s| StringRow { text: &s.text, x: s.origin.x, y: s.origin.y }).collect(),
+            source: run.source.map(|id| id.0),
+        }
+    }
+}
+
+/// `colour` as `0xRRGGBB`.
 fn rgb(colour: Colour) -> u32 {
     u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b)
 }
 
+/// The index of the source item + 1, or 0 for none.
 fn source_word(source: Option<ItemId>) -> u32 {
     source.map_or(0, |id| id.0 + 1)
 }
 
+/// A shape's record without its coordinates.
 fn header(shape: &Shape) -> impl Iterator<Item = u32> + '_ {
     let flags = match shape.kind {
         ShapeKind::Fill => FLAG_FILL,
@@ -52,16 +100,18 @@ fn header(shape: &Shape) -> impl Iterator<Item = u32> + '_ {
         .chain(shape.paths.iter().map(|path| path.len() as u32))
 }
 
+/// x, y of every point of a shape.
 fn coords(shape: &Shape) -> impl Iterator<Item = i32> + '_ {
     shape.paths.iter().flatten().flat_map(|p| [p.x, p.y])
 }
 
+/// Encodes `list` for JavaScript, in time linear in its points and characters.
 pub fn encode(list: &DisplayList) -> Encoded {
-    let texts_only = DisplayList { shapes: Vec::new(), texts: list.texts.clone() };
+    let texts: Vec<RunRow<'_>> = list.texts.iter().map(RunRow::from).collect();
     Encoded {
         shapes: list.shapes.iter().flat_map(header).collect(),
         coords: list.shapes.iter().flat_map(coords).collect(),
-        texts: display_to_json(&texts_only),
+        texts: serde_json::to_string(&texts).expect("strings and numbers serialise"),
     }
 }
 
@@ -99,23 +149,30 @@ mod tests {
     }
 
     #[test]
-    fn texts_keep_their_source_items() {
-        let run = |source| TextRun {
+    fn texts_are_rows_with_the_fields_of_a_run() {
+        let run = TextRun {
             font: "Times".into(),
-            height: 487.2,
+            height: 487.25,
             width: 201.0,
             escapement: 0,
-            colour: Colour::BLACK,
-            opacity: 0.4,
+            colour: Colour { r: 0, g: 115, b: 51 },
+            opacity: 0.5,
             weight: 400,
             italic: false,
             underline: false,
-            outline: false,
-            strings: vec![PlacedText { origin: Point::new(10, 20), text: "A".into() }],
-            source,
+            outline: true,
+            strings: vec![PlacedText { origin: Point::new(10, -20), text: "\"é\"".into() }],
+            source: Some(ItemId(2)),
         };
-        let list = DisplayList { shapes: vec![], texts: vec![run(Some(ItemId(2))), run(None)] };
-        let back = crate::json::display_from_json(&encode(&list).texts).unwrap();
-        assert_eq!(back.texts, list.texts);
+        let list = DisplayList { shapes: vec![], texts: vec![run.clone(), TextRun { source: None, strings: vec![], ..run }] };
+        let rows: serde_json::Value = serde_json::from_str(&encode(&list).texts).unwrap();
+        let strings = serde_json::json!([{ "text": "\"é\"", "x": 10, "y": -20 }]);
+        let row = |source: Option<u32>, strings| {
+            serde_json::json!({
+                "font": "Times", "height": 487.25, "width": 201.0, "escapement": 0, "colour": [0, 115, 51], "opacity": 0.5, "weight": 400,
+                "italic": false, "underline": false, "outline": true, "strings": strings, "source": source,
+            })
+        };
+        assert_eq!(rows, serde_json::json!([row(Some(2), strings), row(None, serde_json::json!([]))]));
     }
 }

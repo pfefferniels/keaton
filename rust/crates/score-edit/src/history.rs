@@ -43,27 +43,25 @@ impl History {
         self.done.len()
     }
 
-    /// The last step, taken off without moving it to the redo side.
-    pub fn discard(&mut self) -> Option<Step> {
-        self.done.pop()
+    /// Takes off the steps after the first `depth`, without moving them to
+    /// the redo side, as one: their edits in order, the selection before the
+    /// first and after the last, the label of the first. `None` when there
+    /// are none.
+    pub fn discard(&mut self, depth: usize) -> Option<Step> {
+        let steps = self.done.split_off(depth.min(self.done.len()));
+        steps.into_iter().reduce(|mut joined, step| {
+            joined.edits.extend(step.edits);
+            Step { selection_after: step.selection_after, ..joined }
+        })
     }
 
-    /// Makes the steps after the first `depth` one step called `label`:
-    /// their edits in order, the selection before the first and after the
-    /// last. False when there are none.
+    /// Makes the steps after the first `depth` one step called `label`.
+    /// False when there are none.
     pub fn combine(&mut self, depth: usize, label: &str) -> bool {
-        if self.done.len() <= depth {
-            return false;
-        }
-        let mut steps = self.done.split_off(depth).into_iter();
-        let mut combined = steps.next().unwrap_or_else(|| unreachable!("at least one step after depth"));
-        for step in steps {
-            combined.edits.extend(step.edits);
-            combined.selection_after = step.selection_after;
-        }
-        combined.label = label.to_owned();
-        self.done.push(combined);
-        true
+        let joined = self.discard(depth);
+        let any = joined.is_some();
+        self.done.extend(joined.map(|step| Step { label: label.to_owned(), ..step }));
+        any
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -104,9 +102,9 @@ mod tests {
         h.record(Step { selection_after: vec![ItemId(2)], ..step("c") });
         assert!(h.combine(depth, "b and c"));
         assert_eq!(h.depth(), 2);
-        let last = h.discard().unwrap();
+        let last = h.discard(1).unwrap();
         assert_eq!((last.label.as_str(), last.selection_before, last.selection_after), ("b and c", vec![ItemId(1)], vec![ItemId(2)]));
-        assert!(!h.combine(1, "nothing after a"));
+        assert!(!h.combine(1, "nothing after a") && h.discard(1).is_none());
         assert_eq!(h.redo_label(), None);
     }
 

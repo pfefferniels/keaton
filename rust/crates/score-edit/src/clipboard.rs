@@ -23,7 +23,8 @@ pub enum Placement {
 
 /// `items` moved together to `place`, right ends (P6 of lines, slurs,
 /// beams and trills) along, then [`STEP`] by [`STEP`] to the right until
-/// they no longer all coincide with items of `existing`.
+/// they no longer all coincide with items of `existing` (far off the page,
+/// where a step is lost in rounding, they may).
 pub fn placed(items: &[Item], place: Placement, existing: &[Item]) -> Vec<Item> {
     let drafts: Vec<Draft> = items.iter().map(Draft::of).collect();
     let lowest = |n: usize| drafts.iter().map(|d| d.get(n)).fold(f32::INFINITY, f32::min);
@@ -32,8 +33,8 @@ pub fn placed(items: &[Item], place: Placement, existing: &[Item]) -> Vec<Item> 
         Placement::At { staff, p3 } => (staff - lowest(2), p3 - lowest(3)),
     };
     let existing: Vec<Draft> = existing.iter().map(normalized).collect();
-    let moved = |tries: u16| -> Vec<Item> {
-        let distance = f64::from(steps) + f64::from(tries) * f64::from(STEP);
+    let moved = |tries: usize| -> Vec<Item> {
+        let distance = f64::from(steps) + tries as f64 * f64::from(STEP);
         drafts
             .iter()
             .map(|draft| {
@@ -45,7 +46,9 @@ pub fn placed(items: &[Item], place: Placement, existing: &[Item]) -> Vec<Item> 
             .collect()
     };
     let covers = |copies: &[Item]| copies.iter().all(|copy| existing.contains(&normalized(copy)));
-    (0..=u16::MAX).map(moved).find(|copies| copies.is_empty() || !covers(copies)).unwrap_or_default()
+    // An existing item lies under the first copy at one distance only, so
+    // one of this many is free.
+    (0..existing.len()).map(moved).find(|copies| !covers(copies)).unwrap_or_else(|| moved(existing.len()))
 }
 
 /// The parameters as the engine would store them, for comparing items.
@@ -77,6 +80,13 @@ mod tests {
         assert_eq!(params(&next, &[3]), [[120.0], [122.0]]);
         let partly = placed(&group(), Placement::InPlace, &group()[..1]);
         assert_eq!(partly, group());
+    }
+
+    /// So far out a step to the right is lost in rounding, and no copy lies beside the item.
+    #[test]
+    fn copies_are_made_even_where_they_cannot_step_aside() {
+        let far = [Draft::new(&[1.0, 1.0, 1e12, 6.0]).to_item()];
+        assert_eq!(placed(&far, Placement::InPlace, &far), far);
     }
 
     #[test]
