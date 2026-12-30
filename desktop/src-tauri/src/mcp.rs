@@ -28,7 +28,7 @@ use crate::{lock, settings, MAIN};
 pub const DEFAULT_PORT: u16 = 7341;
 /// The endpoint's path.
 const PATH: &str = "/mcp";
-/// The bytes of a request's body that are read.
+/// The longest body of a request in bytes.
 const MAX_BODY: u64 = 32 << 20;
 /// How long a tool may take in the page (a large file opening, a page rendering).
 const PAGE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -145,7 +145,7 @@ fn origin_allowed(origin: &str) -> bool {
 }
 
 /// The JSON-RPC error answer to request `id`, null when it is not known.
-fn error(id: Option<Value>, code: i64, message: &str) -> Value {
+pub(crate) fn error(id: Option<Value>, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id.unwrap_or(Value::Null), "error": { "code": code, "message": message } })
 }
 
@@ -191,11 +191,14 @@ fn answer<R: Runtime>(app: &AppHandle<R>, mut request: Request) {
     if !kind.is_some_and(|kind| kind.to_ascii_lowercase().starts_with("application/json")) {
         return respond(request, 415, None);
     }
-    let mut body = String::new();
-    if request.as_reader().take(MAX_BODY).read_to_string(&mut body).is_err() {
-        return respond(request, 400, None);
+    let mut body = Vec::new();
+    // A byte more than allowed tells a body that is too long from one that ends there.
+    match request.as_reader().take(MAX_BODY + 1).read_to_end(&mut body) {
+        Ok(length) if length as u64 > MAX_BODY => return respond(request, 413, None),
+        Ok(_) => {}
+        Err(_) => return respond(request, 400, None),
     }
-    let parsed: Value = match serde_json::from_str(&body) {
+    let parsed: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(err) => return respond(request, 400, Some(error(None, -32700, &format!("Parse error: {err}")).to_string())),
     };
@@ -212,13 +215,20 @@ fn answer<R: Runtime>(app: &AppHandle<R>, mut request: Request) {
     }
 }
 
+/// Whether `message` is a client's answer to a request of ours, which there
+/// are none of.
+fn is_answer(message: &Value) -> bool {
+    message.get("result").or(message.get("error")).is_some()
+}
+
 /// Hands a message to the page and waits for its answer to a request: up to
 /// [`STARTUP_WAIT`] for the page to start and [`PAGE_TIMEOUT`] for the
 /// answer, an error answer after that. `None` for a notification.
 fn forward<R: Runtime>(app: &AppHandle<R>, message: Value) -> Option<Value> {
-    // Without a method it is a client's answer to a request of ours: there are none.
-    message.get("method")?;
     let id = message.get("id").filter(|id| !id.is_null()).cloned();
+    if message.get("method").is_none() {
+        return (!is_answer(&message)).then(|| error(id, -32600, "Invalid Request: no method"));
+    }
     let request = id.is_some();
     let mcp = app.state::<Mcp>();
     let started = Instant::now();
@@ -300,5 +310,12 @@ mod tests {
         assert!(origin_allowed("tauri://localhost"));
         assert!(!origin_allowed("https://evil.example"));
         assert!(!origin_allowed("null"));
+    }
+
+    #[test]
+    fn answers_are_told_from_messages_that_make_no_sense() {
+        assert!(is_answer(&json!({ "id": 1, "result": null })));
+        assert!(is_answer(&json!({ "id": 1, "error": {} })));
+        assert!([json!({ "id": 1 }), json!(5), json!([])].iter().all(|message| !is_answer(message)));
     }
 }
