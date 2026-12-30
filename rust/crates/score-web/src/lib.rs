@@ -199,8 +199,7 @@ impl Score {
         EncodedList::from(self.0.render_selection())
     }
 
-    /// Code, P2 and P3 of every item, three numbers per item in file order,
-    /// for the item list.
+    /// Code, P2 and P3 of every item, three numbers per item in file order.
     #[wasm_bindgen(js_name = itemSummaries)]
     pub fn item_summaries(&self) -> Vec<f32> {
         self.0.items().iter().flat_map(|item| [item.code() as f32, item.param(2), item.param(3)]).collect()

@@ -951,10 +951,12 @@ impl Score {
     }
 
     /// Takes hold of handle `handle` of item `index` at page point (`x`,
-    /// `y`), giving up a drag still under way; false, changing nothing, if
-    /// the item has no such handle.
+    /// `y`), giving up a drag still under way; false if the item has no such
+    /// handle.
     #[wasm_bindgen(js_name = handleBegin)]
     pub fn handle_begin(&mut self, index: u32, handle: u32, x: f64, y: f64) -> Result<bool, JsError> {
+        self.0.editor_mut().cancel_drag();
+        self.0.grab = None;
         let found = handles(self.0.file(), index as usize);
         let Some(chosen) = found.handles.get(handle as usize).cloned() else { return Ok(false) };
         let id = self.0.id(ItemId(index))?;
@@ -1025,6 +1027,24 @@ mod tests {
     }
 
     const STAFF: &[f32] = &[8.0, 1.0, 0.0];
+
+    #[test]
+    fn a_handle_taken_during_a_drag_gives_the_drag_up() {
+        let file = file_with(&[STAFF, &[12.0, 1.0, 50.0, 10.0, 0.0, 2.0, 1.0]]);
+        let mut score = Score(crate::Document::new(file.clone()));
+        let at = handles(&file, 1).handles[0].at;
+        score.select(vec![1]);
+        score.drag_begin_at(0.0, 0.0);
+        score.drag_to_point(3000.0, 0.0, false);
+        assert!(score.handle_begin(1, 0, at.x, at.y).is_ok_and(|held| held));
+        score.handle_to(at.x, at.y, false, 0.0);
+        score.handle_end(false);
+        assert_eq!((&score.0.file().items, score.undo_label()), (&file.items, None));
+        score.drag_begin_at(0.0, 0.0);
+        score.drag_to_point(3000.0, 0.0, false);
+        assert!(score.handle_begin(1, 99, 0.0, 0.0).is_ok_and(|held| !held));
+        assert_eq!(score.0.file().items, file.items);
+    }
 
     #[test]
     fn numbers_read_without_needless_digits() {

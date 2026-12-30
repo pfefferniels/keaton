@@ -239,9 +239,9 @@ impl Score {
     }
 
     /// Starts dragging the selection, taken hold of at page point (`x`,
-    /// `y`); `dragToPoint` moves it and `dragEnd` ends the drag, which must
-    /// come before the next one begins. After the commands LFT and RGT only
-    /// that end of lines, slurs, beams and trills moves.
+    /// `y`); `dragToPoint` moves it and `dragEnd` ends the drag. Gives up a
+    /// drag still under way. After the commands LFT and RGT only that end
+    /// of lines, slurs, beams and trills moves.
     #[wasm_bindgen(js_name = dragBeginAt)]
     pub fn drag_begin_at(&mut self, x: f64, y: f64) {
         self.0.editor_mut().drag_begin_at(x, y);
