@@ -2,6 +2,7 @@
 //! `IF condition THEN changes` applied to every item of the score, e.g.
 //! `IF P3 > 100 AND (P1=9 OR P1=18) THEN P3=P3-20, P11=5` or `… THEN DEL`.
 
+use crate::command::parse::number;
 use crate::params::{Draft, MAX_PARAM};
 
 /// An arithmetic expression over the parameters of an item.
@@ -146,12 +147,19 @@ enum Token {
 /// The signs of a statement, a longer one before the one it starts with.
 const SYMBOLS: [&str; 15] = ["<>", "<=", ">=", "=", "<", ">", "~", "{", "}", "+", "-", "*", "/", "(", ")"];
 
-/// The tokens of `text`, or `None` if a character in it starts none. P and a
-/// number that is no parameter is a word.
+/// The most tokens a statement may have: reading and evaluating it calls
+/// itself at most that deep.
+const MAX_TOKENS: usize = 400;
+
+/// The tokens of `text`, or `None` if a character in it starts none or there
+/// are more than [`MAX_TOKENS`]. P and a number that is no parameter is a word.
 fn tokens(text: &str) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     let mut rest = text.trim_start();
     while !rest.is_empty() {
+        if out.len() == MAX_TOKENS {
+            return None;
+        }
         let token;
         if let Some(sym) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) {
             token = Token::Symbol(sym);
@@ -167,8 +175,8 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
             let word = &rest[..end];
             rest = &rest[end..];
             let upper = word.to_ascii_uppercase();
-            token = match (upper.strip_prefix('P').map(str::parse::<usize>), word.parse::<f32>()) {
-                (_, Ok(n)) => Token::Number(n),
+            token = match (upper.strip_prefix('P').map(str::parse::<usize>), number(word)) {
+                (_, Some(n)) => Token::Number(n),
                 (Some(Ok(n)), _) if (1..=MAX_PARAM).contains(&n) => Token::Param(n),
                 _ => Token::Word(upper),
             };
@@ -352,6 +360,15 @@ mod tests {
         assert_eq!(s.actions.len(), 2);
         assert!(parse("IF P3 > 100").is_none());
         assert!(parse("NOTE 1").is_none());
+    }
+
+    #[test]
+    fn statements_too_long_or_with_words_for_numbers_are_refused() {
+        let nested = |n: usize| format!("IF {}P3{}=1 THEN DEL", "(".repeat(n), ")".repeat(n));
+        assert!(parse(&nested(150)).is_some_and(|s| !s.condition.holds(&note())));
+        assert!(parse(&nested(100_000)).is_none());
+        assert!(parse(&format!("IF P3={}1 THEN DEL", "1+".repeat(100_000))).is_none());
+        assert!(["NAN", "INF", "1E3"].iter().all(|n| parse(&format!("IF P3={n} THEN DEL")).is_none()));
     }
 
     #[test]

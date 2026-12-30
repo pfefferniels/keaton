@@ -1,5 +1,6 @@
 //! Command-line front end of the SCORE renderer.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -160,11 +161,13 @@ fn run(args: &Args) -> Result<(), String> {
     };
     match &args.output {
         Some(path) => std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display())),
-        None => {
-            print!("{text}");
-            Ok(())
-        }
+        None => written(io::stdout().write_all(text.as_bytes())).map_err(|e| format!("standard output: {e}")),
     }
+}
+
+/// `result`, a reader that has seen enough (`| head`) being no error.
+fn written(result: io::Result<()>) -> io::Result<()> {
+    result.or_else(|e| if e.kind() == io::ErrorKind::BrokenPipe { Ok(()) } else { Err(e) })
 }
 
 /// Does what the command line asks; on an error, prints it and fails.
@@ -199,6 +202,12 @@ mod tests {
     fn faulty_arguments_are_errors() {
         let faulty = ["", "render", "draw in.mus", "render in.mus -o", "render in.mus --stroke wide", "render in.mus --big", "render a.mus b.mus"];
         assert!(faulty.iter().all(|line| parsed(line).is_err()), "{faulty:?}");
+    }
+
+    #[test]
+    fn a_reader_may_stop_early() {
+        assert!(written(Err(io::ErrorKind::BrokenPipe.into())).is_ok());
+        assert!(written(Err(io::ErrorKind::StorageFull.into())).is_err());
     }
 
     #[test]

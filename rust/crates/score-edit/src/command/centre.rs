@@ -18,6 +18,9 @@ use crate::params::Draft;
 const RIGHT: f32 = 200.0;
 /// How far right the search for an end moves on.
 const RETRY_STEP: f32 = 2.0;
+/// The search moves on to here at least: far left of the page, but where a step
+/// still counts.
+const SEARCH_LEFT: f32 = -1000.0;
 /// A slur ending at the staff's first note starts this far before it (ties further).
 const LEAD: f32 = 4.0;
 const TIE_LEAD: f32 = 5.0;
@@ -368,7 +371,7 @@ impl<'a> Search<'a> {
                 self.put((param, value));
                 return Some(found);
             }
-            x += RETRY_STEP;
+            x = (x + RETRY_STEP).max(SEARCH_LEFT);
             if x > RIGHT {
                 self.put((param, self.item.get(6).min(RIGHT)));
                 return Some(found);

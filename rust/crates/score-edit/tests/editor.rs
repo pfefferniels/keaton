@@ -300,6 +300,30 @@ fn a_drag_is_one_undo_step() {
 }
 
 #[test]
+fn a_drag_begun_during_another_takes_that_one_back() {
+    let mut e = small();
+    let note = e.id_at(1).unwrap();
+    e.select(&[note]);
+    e.drag_begin_at(0.0, 0.0);
+    e.drag_to_point(150.0, 0.0, false);
+    e.drag_begin_at(0.0, 0.0);
+    e.drag_end(false);
+    assert_eq!((p(&e, note, 3), e.can_undo()), (100.0, false));
+}
+
+#[test]
+fn numbers_out_of_all_proportion_end_a_command_all_the_same() {
+    let mut e = editor_with(&[&[8.0, 1.0, 0.0], &[14.0, 1.0, 100.0, 1.0], &[5.0, 1.0, 100.0, 5.0, 5.0, -1e9, 0.0, 2.0]]);
+    let ending = e.id_at(2).unwrap();
+    e.select(&[ending]);
+    e.execute("CN").unwrap();
+    assert_eq!(p(&e, ending, 6), -1e9, "there is no barline for its right end");
+    let mut e = small();
+    e.execute("TR 2 1 0 200 2000000000").unwrap();
+    assert_eq!(p(&e, e.id_at(1).unwrap(), 4), 7.0);
+}
+
+#[test]
 fn a_cancelled_drag_leaves_no_trace() {
     let mut e = small();
     let note = e.id_at(1).unwrap();

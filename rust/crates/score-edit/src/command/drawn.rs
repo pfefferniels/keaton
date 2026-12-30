@@ -9,6 +9,7 @@ use score_render::codes::rest;
 use score_render::{Document as RenderDocument, ItemRef};
 
 use crate::codes::REST;
+use crate::command::parse::number;
 use crate::command::Run;
 use crate::params::Draft;
 
@@ -29,7 +30,7 @@ pub fn centred_staves(word: &str, args: &[f32]) -> Option<Option<f32>> {
     match word {
         "CWA" => Some(None),
         "CW" => args.first().map(|&staff| Some(staff)),
-        _ => word.strip_prefix("CW")?.parse::<f32>().ok().map(Some),
+        _ => number(word.strip_prefix("CW")?).map(Some),
     }
 }
 

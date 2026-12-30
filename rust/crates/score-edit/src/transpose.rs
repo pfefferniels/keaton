@@ -12,6 +12,8 @@
 //! the slurs are refitted. Last, it justifies every staff of the area (J,
 //! score-layout). Not done here: the enharmonic change (±99 half steps).
 
+use std::collections::BTreeSet;
+
 use score_format::{total_order, Item};
 use score_input::RefitMode;
 use score_layout::{self as layout, Layout, LayoutErrorKind, Options, StaffRange};
@@ -162,7 +164,7 @@ pub struct Arranged {
 /// left. An error when the interval is not supported or the file cannot be
 /// sorted.
 ///
-/// Each staff of the region takes a pass over all items.
+/// Each staff of the region that has items takes a pass over all items.
 pub fn transpose(
     items: &[Item],
     region: &Region,
@@ -176,10 +178,10 @@ pub fn transpose(
     }
     let mut rows = sorted(items)?;
     let area = Area { left: region.left, right: region.right };
-    let first = region.bottom.round() as i32;
-    let last = region.top.round() as i32;
-    (first..=last).for_each(|staff| transpose_staff(&mut rows, staff, area, how, &mut leftover));
-    let rows = justify_staves(rows, first, last);
+    let range = region.bottom.round() as i32..=region.top.round() as i32;
+    let staves: BTreeSet<i32> = rows.iter().map(Row::staff).filter(|staff| range.contains(staff)).collect();
+    staves.iter().for_each(|&staff| transpose_staff(&mut rows, staff, area, how, &mut leftover));
+    let rows = justify_staves(rows, &staves);
     let (items, source) = rows
         .into_iter()
         .filter(|row| row.draft.get(1) != DELETED)
@@ -231,10 +233,10 @@ fn rows_of(layout: Layout, source_of: impl Fn(usize) -> Option<usize>) -> Vec<Ro
     layout.source.into_iter().zip(layout.items).map(|(i, item)| Row { draft: Draft::of(&item), source: source_of(i) }).collect()
 }
 
-/// J on each staff `first..=last` over the whole width, as TR ends (once per
-/// staff). A staff J gives up on stays as J leaves it.
-fn justify_staves(rows: Vec<Row>, first: i32, last: i32) -> Vec<Row> {
-    (first..=last).fold(rows, |rows, staff| {
+/// J on each of `staves` over the whole width, as TR ends (once per staff). A
+/// staff J gives up on stays as J leaves it.
+fn justify_staves(rows: Vec<Row>, staves: &BTreeSet<i32>) -> Vec<Row> {
+    staves.iter().fold(rows, |rows, &staff| {
         let items: Vec<Item> = rows.iter().map(|row| row.draft.to_item()).collect();
         let range = StaffRange { first: staff, last: staff };
         let layout = layout::justify(&items, range, &Options::default()).unwrap_or_else(|error| error.layout);

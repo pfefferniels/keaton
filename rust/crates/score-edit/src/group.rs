@@ -144,8 +144,7 @@ impl Destination {
 
     /// `draft` moved from `region` to here: its staff by the difference of
     /// the bottom staves, and each horizontal position inside the area
-    /// (P3, a right end in P6) shifted or scaled. To be scaled, `region` has some
-    /// width.
+    /// (P3, a right end in P6) shifted or scaled.
     pub fn moved(&self, region: &Region, draft: &Draft) -> Draft {
         let mut moved = draft.clone();
         moved.add(2, self.bottom - region.bottom);
@@ -156,10 +155,11 @@ impl Destination {
         moved
     }
 
-    /// The P3 `x` of `region`, moved to here.
+    /// The P3 `x` of `region`, moved to here; from a region without any width, to the left edge.
     fn x(&self, region: &Region, x: f32) -> f32 {
         match self.placement {
             Placement::Shift(steps) => x + steps,
+            Placement::Span { left, .. } if region.right == region.left => left,
             Placement::Span { left, right } => {
                 let scale = (f64::from(right) - f64::from(left)) / (f64::from(region.right) - f64::from(region.left));
                 (f64::from(left) + (f64::from(x) - f64::from(region.left)) * scale) as f32
@@ -344,6 +344,9 @@ mod tests {
         let narrow = Region::parse(&[1.0, 90.0, 110.0]).unwrap();
         let shifted = Destination::parse(&[1.0, 5.0]).unwrap().moved(&narrow, &line);
         assert_eq!((shifted.get(3), shifted.get(6)), (105.0, 120.0));
+        let point = Region { left: 100.0, right: 100.0, ..region };
+        let moved = Destination::parse(&[2.0, 50.0, 90.0]).unwrap().moved(&point, &line);
+        assert_eq!((moved.get(3), moved.get(6)), (50.0, 120.0), "an area without width");
     }
 
     #[test]

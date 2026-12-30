@@ -511,9 +511,10 @@ impl Editor {
 
     /// Starts dragging the selection, taken hold of at page point (`x`, `y`)
     /// (engine units, origin at the paper's bottom-left corner, y up). LFT or
-    /// RGT before it make the drag move only that end of a two-point item. No drag
-    /// may be going on.
+    /// RGT before it make the drag move only that end of a two-point item. A drag
+    /// or adjustment that is going on is taken back first.
     pub fn drag_begin_at(&mut self, x: f64, y: f64) {
+        self.cancel_drag();
         let staves = RenderDocument::new(self.doc.file()).staves;
         let items = self
             .selection()
@@ -574,7 +575,7 @@ impl Editor {
     }
 
     /// Takes back a drag or adjustment that is going on.
-    fn cancel_drag(&mut self) {
+    pub fn cancel_drag(&mut self) {
         if self.drag.is_some() {
             self.drag_end(false);
         }

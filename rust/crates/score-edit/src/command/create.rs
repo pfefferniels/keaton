@@ -6,7 +6,8 @@
 //! word fill P2, P3, … and a zero keeps the default. P2 defaults to the staff
 //! of the item last edited or entered, P3 to 100.
 
-use crate::params::Draft;
+use crate::command::parse::number;
+use crate::params::{Draft, MAX_PARAM};
 
 /// Where a new item goes when no P3 is typed.
 pub const DEFAULT_P3: f32 = 100.0;
@@ -40,13 +41,12 @@ impl Template {
         Self { params, staff: StaffChoice::Current, fixed_p3: false }
     }
 
-    /// The item on `staff`, with the typed numbers `args` (P2, P3, …, at most up
-    /// to P45) over the defaults; a 0 keeps the default.
+    /// The item on `staff`, with the typed numbers `args` (P2, P3, … up to P45, more
+    /// are passed over) over the defaults; a 0 keeps the default.
     pub fn place(&self, staff: f32, args: &[f32]) -> Draft {
         let mut draft = Draft::new(&self.params);
         draft.set(2, staff);
-        args.iter().enumerate().filter(|(_, &v)| v != 0.0).for_each(|(i, &v)| {
-            let n = i + 2;
+        (2..=MAX_PARAM).zip(args).filter(|(_, &v)| v != 0.0).for_each(|(n, &v)| {
             if !(n == 3 && self.fixed_p3) {
                 draft.set(n, v);
             }
@@ -207,12 +207,12 @@ fn clef(word: &str) -> Option<Template> {
 }
 
 /// The digits after `prefix` in a word like BAR2 or METER34, or `None` if the
-/// word is not `prefix` with at least one digit and nothing else.
+/// word is not `prefix` with one to nine digits and nothing else.
 fn numbered<'a>(word: &'a str, prefix: &str) -> Option<&'a str> {
-    word.strip_prefix(prefix).filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    word.strip_prefix(prefix).filter(|d| (1..10).contains(&d.len()) && d.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// The number a row of digits means; 0 for none or for one too large.
+/// The number that at most nine digits mean; 0 for none.
 fn digit_value(digits: &str) -> f32 {
     digits.parse::<u32>().map_or(0.0, |n| n as f32)
 }
@@ -242,7 +242,7 @@ fn key_signature(word: &str) -> Option<Template> {
         "T" => 3.0,
         _ => return None,
     };
-    let count: f32 = count.parse().ok()?;
+    let count = number(count)?;
     Some(Template::new(17.0, &[DEFAULT_P3, 0.0, count, clef]))
 }
 
@@ -361,6 +361,12 @@ mod tests {
         assert_eq!(meter("METER128"), [12.0, 8.0]);
         assert_eq!(meter("METER316"), [3.0, 16.0]);
         assert_eq!(meter("METER1216"), [12.0, 16.0]);
+    }
+
+    #[test]
+    fn numbers_past_p45_and_overlong_or_worded_ones_make_nothing() {
+        assert_eq!(made("BAR", 1.0, &[7.0; 60]).len(), MAX_PARAM);
+        assert!(["BAR9999999999", "KSIGINF", "KSIGNAN", "KSIG1E9"].iter().all(|word| template(word).is_none()));
     }
 
     #[test]
